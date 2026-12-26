@@ -4,9 +4,9 @@ Fast, low-memory self-hosting for old hardware, laptops, desktops, and Raspberry
 
 Walkabout is a minimal, modular PHP 8.5 web framework and admin shell paired with a zero-unsafe Rust CLI (`walkabout`) and optional lightweight Rust companion services (`dropbear-httpd`, `bunyip-dns`, `sinbin`). No Docker required, no heavy framework bloat, and built around strict security defaults, low RAM usage, and RFC compliance.
 
-**Current status:** Pre-1.0 (`v0.1.0`) | **Core License:** Source-Available Non-Commercial (`LICENSE-CORE`) | **Extensions, SDK & Configs:** MIT (`LICENSE-MIT`)
+**Current status:** Pre-1.0 (`v0.1.0`) | **Core License:** Source-Available Non-Commercial (`LICENSE-CORE`) | **Extensions, SDK & Configs:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
-[Install](INSTALL.md) | [CLI Commands](COMMANDS.md) | [Extensions](docs/EXTENSIONS.md) | [SDK Stubs](stubs/walkabout-sdk.php) | [AI Agent Guide](AGENTS.md) | [Security](SECURITY.md) | [Roadmap](TODO.md) | [Changelog](CHANGELOG.md)
+[Install](INSTALL.md) | [CLI Commands](COMMANDS.md) | [Extensions](docs/EXTENSIONS.md) | [Benchmarks](BENCHMARKS.md) | [Testing](TESTING.md) | [SDK Stubs](stubs/walkabout-sdk.php) | [AI Agent Guide](AGENTS.md) | [Security](SECURITY.md) | [Roadmap](TODO.md) | [Changelog](CHANGELOG.md)
 
 ---
 
@@ -21,7 +21,7 @@ Most self-hosted stacks assume you have 4 GB of spare RAM and a container orches
 
 Pick the whole suite or install just one piece (for example, Walkabout Core plus the `bunyip-dns` UI). Every service stays small, respects standard configs and RFCs, and keeps your data in plain local files you control.
 
-*(One honest trade-off: `dropbear-httpd`, `bunyip-dns`, `sinbin`, and all Walkabout extensions, SDK stubs, and deploy configs are MIT-licensed; Walkabout Core itself uses a source-available non-commercial license.)*
+*(One honest trade-off: `dropbear-httpd`, `bunyip-dns`, `sinbin`, and all Walkabout extensions, SDK stubs, and deploy configs are dual-licensed MIT or Apache-2.0; Walkabout Core itself uses a source-available non-commercial license.)*
 
 ---
 
