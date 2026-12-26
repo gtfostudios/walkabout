@@ -10,14 +10,14 @@ WA_USER="walkabout"
 echo "=== Walkabout Installer ==="
 echo "Target directory: ${TARGET}"
 
-# 1. Verify PHP >= 8.5 and required extensions
+# 1. Verify PHP >= 8.3 and required extensions
 if ! command -v php >/dev/null 2>&1; then
-    echo "ERROR: PHP 8.5+ is required (php8.5-cli, php8.5-fpm, php8.5-sqlite3 or php8.5-mysql)." >&2
+    echo "ERROR: PHP 8.3+ is required (php-cli, php-fpm, php-sqlite3 or php-mysql)." >&2
     exit 1
 fi
 PHP_VER="$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;')"
-if ! php -r 'exit(version_compare(PHP_VERSION, "8.5.0", ">=") ? 0 : 1);'; then
-    echo "ERROR: PHP 8.5+ required, found PHP ${PHP_VER}." >&2
+if ! php -r 'exit(version_compare(PHP_VERSION, "8.3.0", ">=") ? 0 : 1);'; then
+    echo "ERROR: PHP 8.3+ required, found PHP ${PHP_VER}." >&2
     exit 1
 fi
 for ext in pdo phar zlib; do
@@ -60,7 +60,11 @@ if ! command -v cloudflared >/dev/null 2>&1; then
 fi
 
 if command -v walkabout >/dev/null 2>&1; then
-    WALKABOUT_ROOT="${TARGET}" walkabout setup
+    if [ -f "${TARGET}/current/walkabout-core.phar" ] || [ -f "${TARGET}/walkabout-core.phar" ]; then
+        WALKABOUT_ROOT="${TARGET}" walkabout setup
+    else
+        echo "Next: install Walkabout Core with: WALKABOUT_ROOT=${TARGET} walkabout update --channel stable"
+    fi
     WALKABOUT_ROOT="${TARGET}" walkabout doctor
 else
     echo "Next: install the 'walkabout' binary into /usr/local/bin/walkabout and run:"
