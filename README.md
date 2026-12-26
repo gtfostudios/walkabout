@@ -6,7 +6,7 @@ Walkabout ships as a minimal core paired with a zero-unsafe Rust CLI (`walkabout
 
 **Current status:** Pre-1.0 (`v0.1.0`) | **Core License:** Source-Available Non-Commercial (`LICENSE-CORE`) | **Extensions, SDK & Configs:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
-[Install](INSTALL.md) | [CLI Commands](COMMANDS.md) | [Extensions](docs/EXTENSIONS.md) | [Benchmarks](BENCHMARKS.md) | [Testing](TESTING.md) | [SDK Stubs](stubs/walkabout-sdk.php) | [AI Agent Guide](AGENTS.md) | [Security](SECURITY.md) | [Roadmap](TODO.md) | [Changelog](CHANGELOG.md)
+[Install](INSTALL.md) | [Modules](MODULES.md) | [CLI Commands](COMMANDS.md) | [Extensions](docs/EXTENSIONS.md) | [Benchmarks](BENCHMARKS.md) | [Testing](TESTING.md) | [SDK Stubs](stubs/walkabout-sdk.php) | [AI Agent Guide](AGENTS.md) | [Security](SECURITY.md) | [Roadmap](TODO.md) | [Changelog](CHANGELOG.md)
 
 ---
 
