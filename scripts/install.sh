@@ -1,28 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Walkabout Linux Bootstrap Installer (prefers dropbear-httpd, supports Apache 2.4).
-# Detects OS distro, optionally installs PHP 8.3+ and DB extensions, creates the isolated
-# `walkabout` user, and initializes /var/www/walkabout safely (never overwrites config.php).
+# Walkabout Linux Bootstrap Installer (dropbear-httpd recommended default, Apache 2.4 supported).
+# Detects OS distro, installs PHP 8.3+ and DB extensions, optionally installs and wires
+# dropbear-httpd or Apache 2.4 + an isolated PHP-FPM pool, and initializes /var/www/walkabout.
 #
 # Usage:
-#   sudo bash scripts/install.sh [target_dir] [--auto-install] [--db sqlite|mariadb] [--bin <walkabout>] [--phar <walkabout-core.phar>]
+#   sudo bash scripts/install.sh [target_dir] [--auto-install] [--db sqlite|mariadb] \
+#     [--webserver dropbear|apache|none] [--bin <walkabout>] [--phar <walkabout-core.phar>] \
+#     [--dropbear-bin <dropbear-httpd>]
 
 TARGET="/var/www/walkabout"
 AUTO_INSTALL=0
 DB_ENGINE="sqlite"
+WEBSERVER=""
 BIN_SRC=""
 PHAR_SRC=""
+DROPBEAR_BIN_SRC=""
 WA_USER="walkabout"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --auto-install|-y) AUTO_INSTALL=1; shift ;;
         --db) DB_ENGINE="${2:-sqlite}"; shift 2 ;;
+        --webserver) WEBSERVER="${2:-dropbear}"; shift 2 ;;
         --bin) BIN_SRC="${2:-}"; shift 2 ;;
         --phar) PHAR_SRC="${2:-}"; shift 2 ;;
+        --dropbear-bin) DROPBEAR_BIN_SRC="${2:-}"; shift 2 ;;
         -h|--help)
-            echo "Usage: sudo bash scripts/install.sh [target_dir] [--auto-install] [--db sqlite|mariadb] [--bin <path>] [--phar <path>]"
+            echo "Usage: sudo bash scripts/install.sh [target_dir] [--auto-install] [--db sqlite|mariadb] [--webserver dropbear|apache|none] [--bin <path>] [--phar <path>] [--dropbear-bin <path>]"
             exit 0
             ;;
         *) TARGET="$1"; shift ;;
@@ -34,11 +42,9 @@ detect_os() {
         # shellcheck disable=SC1091
         . /etc/os-release
         OS_ID="${ID:-unknown}"
-        OS_LIKE="${ID_LIKE:-}"
         OS_VER="${VERSION_ID:-}"
     else
         OS_ID="unknown"
-        OS_LIKE=""
         OS_VER=""
     fi
 }
@@ -52,7 +58,7 @@ install_php_packages() {
                 echo "NOTE: Debian 12 ships PHP 8.2 by default. Add packages.sury.org for PHP 8.3+ or upgrade to Debian 13." >&2
                 exit 1
             fi
-            local pkgs="php-cli php-fpm php-curl coreutils"
+            local pkgs="php-cli php-fpm php-curl coreutils curl"
             if [ "${db}" = "mariadb" ] || [ "${db}" = "mysql" ]; then
                 pkgs="${pkgs} php-mysql"
             else
@@ -63,7 +69,7 @@ install_php_packages() {
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ${pkgs}
             ;;
         fedora|rhel|rocky|almalinux)
-            local pkgs="php-cli php-fpm php-pdo php-curl"
+            local pkgs="php-cli php-fpm php-pdo php-curl curl"
             if [ "${db}" = "mariadb" ] || [ "${db}" = "mysql" ]; then
                 pkgs="${pkgs} php-mysqlnd"
             fi
@@ -71,7 +77,7 @@ install_php_packages() {
             dnf install -y -q ${pkgs}
             ;;
         alpine)
-            local pkgs="bash shadow coreutils php83 php83-fpm php83-phar php83-pdo php83-curl php83-session php83-openssl"
+            local pkgs="bash shadow coreutils curl php83 php83-fpm php83-phar php83-pdo php83-curl php83-session php83-openssl"
             if [ "${db}" = "mariadb" ] || [ "${db}" = "mysql" ]; then
                 pkgs="${pkgs} php83-pdo_mysql"
             else
@@ -84,7 +90,7 @@ install_php_packages() {
             fi
             ;;
         *)
-            echo "ERROR: Unsupported distro '${OS_ID}' for automatic package installation. Install PHP 8.3+ (cli, fpm, pdo_sqlite/pdo_mysql, curl) manually." >&2
+            echo "ERROR: Unsupported distro '${OS_ID}' for automatic package installation." >&2
             exit 1
             ;;
     esac
@@ -101,6 +107,114 @@ php_ready() {
         php -m | grep -iq "^${ext}$" || return 1
     done
     return 0
+}
+
+configure_php_fpm_pool() {
+    local web_group="$1"
+    local php_mm
+    php_mm="$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;')"
+    FPM_SOCK="/run/php/php${php_mm}-fpm-walkabout.sock"
+    local pool_dir=""
+
+    if [ -d "/etc/php/${php_mm}/fpm/pool.d" ]; then
+        pool_dir="/etc/php/${php_mm}/fpm/pool.d"
+        mkdir -p /run/php
+    elif [ -d "/etc/php-fpm.d" ]; then
+        pool_dir="/etc/php-fpm.d"
+        FPM_SOCK="/run/php-fpm/walkabout.sock"
+        mkdir -p /run/php-fpm
+    elif [ -d "/etc/php83/php-fpm.d" ]; then
+        pool_dir="/etc/php83/php-fpm.d"
+        FPM_SOCK="/run/php-fpm-walkabout.sock"
+    fi
+
+    if [ -n "${pool_dir}" ]; then
+        cat > "${pool_dir}/walkabout.conf" <<EOF
+[walkabout]
+user = ${WA_USER}
+group = ${WA_USER}
+listen = ${FPM_SOCK}
+listen.owner = ${WA_USER}
+listen.group = ${web_group}
+listen.mode = 0660
+
+pm = ondemand
+pm.max_children = 8
+pm.process_idle_timeout = 30s
+
+env[WALKABOUT_ROOT] = ${TARGET}
+php_admin_value[open_basedir] = ${TARGET}:/tmp
+php_admin_flag[expose_php] = off
+php_admin_flag[display_errors] = off
+php_admin_flag[log_errors] = on
+EOF
+        echo "Configured isolated PHP-FPM pool at ${pool_dir}/walkabout.conf (socket: ${FPM_SOCK})."
+    fi
+}
+
+install_dropbear() {
+    echo ""
+    echo "Installing dropbear-httpd (recommended Rust web server)..."
+    echo "  Why dropbear-httpd:"
+    echo "  - Written in memory-safe Rust (#![forbid(unsafe_code)]) with strict RFC 9112/3986 parsing."
+    echo "  - Reads Apache 2.4 configs and .htaccess rules while using ~20 MiB RAM (~8x to 13x less than Apache)."
+    echo "  - ~2x faster on PHP-FPM with native HTTP/2 and HTTP/3, actively patched against upstream HTTP/Apache CVEs."
+
+    if [ -n "${DROPBEAR_BIN_SRC}" ] && [ -f "${DROPBEAR_BIN_SRC}" ]; then
+        cp "${DROPBEAR_BIN_SRC}" /usr/local/bin/dropbear-httpd
+        chmod 0755 /usr/local/bin/dropbear-httpd
+        echo "Installed /usr/local/bin/dropbear-httpd from local binary."
+    elif ! command -v dropbear-httpd >/dev/null 2>&1; then
+        local arch
+        arch="$(uname -m)"
+        local rel_url="https://github.com/gtfostudios/dropbear-httpd/releases/latest/download/dropbear-httpd-linux-${arch}"
+        echo "Downloading dropbear-httpd (${arch}) from GitHub Releases..."
+        if curl -fsSL -o /usr/local/bin/dropbear-httpd "${rel_url}"; then
+            chmod 0755 /usr/local/bin/dropbear-httpd
+            echo "Installed /usr/local/bin/dropbear-httpd."
+        else
+            echo "NOTE: Pre-built binary not found at ${rel_url}. Build from https://github.com/gtfostudios/dropbear-httpd or pass --dropbear-bin." >&2
+            return 1
+        fi
+    fi
+
+    local web_group="www-data"
+    getent group "${web_group}" >/dev/null 2>&1 || web_group="${WA_USER}"
+    configure_php_fpm_pool "${web_group}"
+
+    mkdir -p /etc/dropbear-httpd/sites-enabled /var/log/dropbear-httpd
+    if [ ! -f /etc/dropbear-httpd/dropbear.conf ]; then
+        cat > /etc/dropbear-httpd/dropbear.conf <<EOF
+Listen 80
+ErrorLog /var/log/dropbear-httpd/error.log
+IncludeOptional /etc/dropbear-httpd/sites-enabled/*.conf
+EOF
+    fi
+
+    cat > /etc/dropbear-httpd/sites-enabled/walkabout.conf <<EOF
+<VirtualHost *:80>
+    ServerName localhost
+    DocumentRoot ${TARGET}/current/public
+
+    <Directory ${TARGET}/current/public>
+        AllowOverride None
+        Require all granted
+        RewriteEngine On
+        RewriteCond %{REQUEST_FILENAME} !-f
+        RewriteCond %{REQUEST_FILENAME} !-d
+        RewriteRule ^ /index.php [L]
+    </Directory>
+
+    <FilesMatch "\.php$">
+        SetHandler "proxy:unix:${FPM_SOCK}|fcgi://localhost"
+    </FilesMatch>
+
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+</VirtualHost>
+EOF
+    echo "Wrote /etc/dropbear-httpd/sites-enabled/walkabout.conf."
 }
 
 detect_os
@@ -128,8 +242,7 @@ if ! php_ready; then
     echo "ERROR: PHP 8.3+ prerequisite check still failed after installation." >&2
     exit 1
 fi
-PHP_VER="$(php -r 'echo PHP_VERSION;')"
-echo "PHP ${PHP_VER} and core extensions verified."
+echo "PHP $(php -r 'echo PHP_VERSION;') and core extensions verified."
 
 # 2. Create dedicated unprivileged system user if running as root
 if [ "$(id -u)" -eq 0 ] && ! id -u "${WA_USER}" >/dev/null 2>&1; then
@@ -143,32 +256,55 @@ fi
 mkdir -p "${TARGET}"/{config,extensions,releases,storage,storage/locks}
 touch "${TARGET}/.walkabout-managed-release"
 
-# 4. Install static walkabout CLI binary if provided
+# 4. Install static walkabout CLI binary + initial walkabout-core.phar if provided
 if [ -n "${BIN_SRC}" ] && [ -f "${BIN_SRC}" ]; then
     cp "${BIN_SRC}" /usr/local/bin/walkabout
     chmod 0755 /usr/local/bin/walkabout
     echo "Installed /usr/local/bin/walkabout."
 fi
 
-# 5. Install initial walkabout-core.phar release if provided
 if [ -n "${PHAR_SRC}" ] && [ -f "${PHAR_SRC}" ] && command -v walkabout >/dev/null 2>&1; then
     WALKABOUT_ROOT="${TARGET}" walkabout update --from "${PHAR_SRC}" --version 0.1.0
     WALKABOUT_ROOT="${TARGET}" walkabout setup
 fi
 
-if [ "$(id -u)" -eq 0 ]; then
-    chown -R "${WA_USER}:${WA_USER}" "${TARGET}"
-    chmod 0750 "${TARGET}" "${TARGET}/config" "${TARGET}/extensions" "${TARGET}/releases" "${TARGET}/storage" "${TARGET}/storage/locks"
+# 5. Choose & configure web server (dropbear-httpd is the encouraged default)
+if [ -z "${WEBSERVER}" ]; then
+    if [ "${AUTO_INSTALL}" -eq 1 ]; then
+        WEBSERVER="dropbear"
+    else
+        echo ""
+        echo "Select a web server for Walkabout:"
+        echo "  [1] dropbear-httpd (Recommended default) - Memory-safe Rust Apache 2.4 replacement"
+        echo "      ~20 MiB RAM (8x to 13x less than Apache), ~2x faster PHP-FPM, HTTP/2 + HTTP/3,"
+        echo "      strict RFC parsing, actively patched against upstream HTTP/Apache CVEs."
+        echo "  [2] Apache HTTP Server 2.4 (supported fallback)"
+        echo "  [3] Skip web server setup (configure manually later)"
+        read -r -p "Choice [1]: " ws_choice
+        case "${ws_choice:-1}" in
+            2) WEBSERVER="apache" ;;
+            3) WEBSERVER="none" ;;
+            *) WEBSERVER="dropbear" ;;
+        esac
+    fi
 fi
 
-# 6. Report web server & companion tools
-if command -v dropbear-httpd >/dev/null 2>&1; then
-    echo "Web server: dropbear-httpd detected (recommended) -> deploy/dropbear-httpd/walkabout.conf"
-elif command -v apache2 >/dev/null 2>&1 || command -v httpd >/dev/null 2>&1; then
-    echo "Web server: Apache 2.4 detected -> deploy/apache2/walkabout.conf"
-    echo "  Tip: Try dropbear-httpd (https://github.com/gtfostudios/dropbear-httpd) for ~8x lower RAM usage."
-else
-    echo "Web server: none detected. Install dropbear-httpd (recommended) or apache2."
+if [ "$(id -u)" -eq 0 ]; then
+    case "${WEBSERVER}" in
+        dropbear)
+            install_dropbear || true
+            ;;
+        apache)
+            configure_php_fpm_pool "www-data"
+            echo "Apache 2.4 selected: copy ${REPO_ROOT}/deploy/apache2/walkabout.conf into sites-available and enable mod_headers + mod_proxy_fcgi."
+            ;;
+        none)
+            echo "Skipped web server setup (--webserver none)."
+            ;;
+    esac
+
+    chown -R "${WA_USER}:${WA_USER}" "${TARGET}"
+    chmod 0750 "${TARGET}" "${TARGET}/config" "${TARGET}/extensions" "${TARGET}/releases" "${TARGET}/storage" "${TARGET}/storage/locks"
 fi
 
 if command -v walkabout >/dev/null 2>&1; then

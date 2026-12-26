@@ -15,7 +15,7 @@ Walkabout is a minimal, modular PHP 8.5 web framework and admin shell paired wit
 Most self-hosted stacks assume you have 4 GB of spare RAM and a container orchestrator to babysit. We built Walkabout and its companion suite to run smoothly on hardware people already own, from an old laptop or spare desktop to a Raspberry Pi or small VPS:
 
 - **Walkabout (`walkabout-core.phar` + `walkabout` CLI):** Minimal PHP 8.5 core (~16 tables on SQLite WAL or MariaDB), atomic one-step updates with pre-swap smoke tests and instant rollback, and opt-in modules for DNS, chat, RSS reading, VPN, and web analytics.
-- **[dropbear-httpd](https://github.com/gtfostudios/dropbear-httpd):** Zero-unsafe Rust web server reading Apache 2.4 configs and `.htaccess` rules, with HTTP/1.1, HTTP/2, and HTTP/3 support in ~20 MiB of RAM.
+- **[dropbear-httpd](https://github.com/gtfostudios/dropbear-httpd):** Zero-unsafe Rust web server (`#![forbid(unsafe_code)]`) reading Apache 2.4 configs and `.htaccess` rules, with HTTP/1.1, HTTP/2, and HTTP/3 support in ~20 MiB of RAM, strict RFC 9112/3986 parsing, and active tracking against upstream HTTP and Apache CVEs.
 - **[bunyip-dns](https://github.com/gtfostudios/bunyip-dns):** Single Rust binary combining a recursive DNSSEC resolver, blocklist engine, split-horizon local DNS, DoT/DoH transport, DHCPv4 server, and Pi-hole v6 API.
 - **rgate:** Rootless Rust intrusion-ban daemon reading logs and `journald`, enforcing timed kernel `nftables` bans backed by SQLite.
 
