@@ -1,0 +1,10 @@
+<?php /** @var bool $configured */ ?>
+<h1>Web Analytics</h1>
+<div class="card">
+  <p>Cookie-free traffic, cache hit ratio, and threat metrics powered by Cloudflare GraphQL Analytics.</p>
+  <?php if (!$configured): ?>
+    <p class="muted">Not configured yet. Run <code>walkabout web-analytics setup</code> with a least-privilege Cloudflare Analytics Read token.</p>
+  <?php else: ?>
+    <p class="muted">Cloudflare Analytics token configured.</p>
+  <?php endif; ?>
+</div>

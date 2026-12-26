@@ -1,0 +1,35 @@
+{
+  "slug": "bunyip-dns",
+  "name": "Bunyip DNS",
+  "version": "0.1.0",
+  "license": "MIT",
+  "enabled": true,
+  "requires": {
+    "core": ">=0.1.0",
+    "php_extensions": ["pdo", "curl"],
+    "extensions": [],
+    "bins": [],
+    "services": ["bunyip-dns"]
+  },
+  "namespace": "WalkaboutExt\\BunyipDns\\",
+  "src_dir": "src",
+  "bootstrap": "bootstrap.php",
+  "routes": "routes.php",
+  "views_dir": "views",
+  "cli": "cli.php",
+  "setup_command": "walkabout bunyip-dns setup",
+  "menu": {
+    "section": "main",
+    "folder": "infrastructure",
+    "solo_behavior": "unwrap"
+  },
+  "module": {
+    "slug": "bunyip-dns",
+    "name": "Bunyip DNS",
+    "description": "Live DNS query log, blocklists, local DNS records, and DHCP device management powered by Bunyip DNS.",
+    "category": "infrastructure",
+    "route_prefixes": ["/network", "/api/bunyip"],
+    "privileges": ["access_network", "network_super_admin"],
+    "sort_order": 20
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "slug": "friends",
+  "name": "Friends",
+  "version": "0.1.0",
+  "license": "MIT",
+  "enabled": true,
+  "requires": {
+    "core": ">=0.1.0",
+    "php_extensions": ["pdo"],
+    "extensions": [],
+    "bins": []
+  },
+  "namespace": "WalkaboutExt\\Friends\\",
+  "src_dir": "src",
+  "bootstrap": "bootstrap.php",
+  "routes": "routes.php",
+  "views_dir": "views",
+  "migrations_dir": "migrations",
+  "menu": {
+    "section": "main",
+    "folder": "",
+    "solo_behavior": "inherit"
+  },
+  "module": {
+    "slug": "friends",
+    "name": "Friends",
+    "description": "Friend requests, user blocks, and social connections.",
+    "category": "social",
+    "route_prefixes": ["/friends", "/api/friends"],
+    "privileges": ["use_friends"],
+    "sort_order": 35
+  }
+}

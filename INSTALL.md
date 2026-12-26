@@ -1,0 +1,39 @@
+# Installing Walkabout
+
+Walkabout runs on Linux with PHP 8.5 (FPM + CLI) and either [dropbear-httpd](https://github.com/gtfostudios/dropbear-httpd) (recommended) or Apache HTTP Server 2.4.
+
+## Prerequisites
+
+- Linux (x86_64 or ARM64)
+- PHP 8.5 with `pdo_sqlite` (default) or `pdo_mysql` (MariaDB)
+- `dropbear-httpd` (recommended, ~20 MiB RAM, native HTTP/3) or Apache 2.4
+- Optional: `cloudflared` if exposing Walkabout via Cloudflare Tunnel
+
+## Quick Install
+
+```bash
+# Run the interactive setup script
+sudo bash scripts/install.sh /var/www/walkabout
+
+# Verify your environment
+WALKABOUT_ROOT=/var/www/walkabout walkabout doctor
+
+# Create your first admin account
+WALKABOUT_ROOT=/var/www/walkabout walkabout user add admin admin@example.com 'strong-passphrase' --admin
+```
+
+## Web Server Configuration
+
+1. Install the isolated PHP 8.5-FPM pool from [deploy/php-fpm/walkabout.conf](deploy/php-fpm/walkabout.conf) to `/etc/php/8.5/fpm/pool.d/walkabout.conf` and reload `php8.5-fpm`.
+2. **Recommended (`dropbear-httpd`):** Copy [deploy/dropbear-httpd/walkabout.conf](deploy/dropbear-httpd/walkabout.conf) into `/etc/dropbear-httpd/sites-enabled/` and reload `dropbear-httpd`.
+3. **Fallback (Apache 2.4):** Copy [deploy/apache2/walkabout.conf](deploy/apache2/walkabout.conf) into `/etc/apache2/sites-available/`, enable it with `a2ensite walkabout`, and reload `apache2`.
+
+## Atomic Updates and Rollback
+
+```bash
+# Apply a downloaded core release atomically (never touches config/, storage/, or extensions/)
+WALKABOUT_ROOT=/var/www/walkabout walkabout update --from ./walkabout-core.phar --version 0.1.1
+
+# Instant rollback to the previous release
+WALKABOUT_ROOT=/var/www/walkabout walkabout rollback
+```

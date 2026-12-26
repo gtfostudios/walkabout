@@ -1,0 +1,26 @@
+{
+  "slug": "example",
+  "name": "Example Module",
+  "version": "0.1.0",
+  "license": "MIT",
+  "enabled": true,
+  "requires": {
+    "core": ">=0.1.0",
+    "php_extensions": ["pdo"],
+    "extensions": [],
+    "bins": []
+  },
+  "namespace": "WalkaboutExt\\Example\\",
+  "src_dir": "src",
+  "bootstrap": "bootstrap.php",
+  "cli": "cli.php",
+  "migrations_dir": "migrations",
+  "module": {
+    "slug": "example",
+    "name": "Example",
+    "description": "Minimal reference module demonstrating EventBus hooks, migrations, and dynamic CLI commands.",
+    "category": "general",
+    "route_prefixes": ["/example"],
+    "privileges": ["example_view"]
+  }
+}

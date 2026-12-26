@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Walkabout Core Unattended Update Timer (disabled by default)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=45m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

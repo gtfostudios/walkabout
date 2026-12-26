@@ -1,0 +1,34 @@
+{
+  "slug": "reader",
+  "name": "Reader",
+  "version": "0.1.0",
+  "license": "MIT",
+  "enabled": true,
+  "requires": {
+    "core": ">=0.1.0",
+    "php_extensions": ["pdo", "curl"],
+    "extensions": [],
+    "bins": []
+  },
+  "namespace": "WalkaboutExt\\Reader\\",
+  "src_dir": "src",
+  "bootstrap": "bootstrap.php",
+  "routes": "routes.php",
+  "views_dir": "views",
+  "cli": "cli.php",
+  "migrations_dir": "migrations",
+  "menu": {
+    "section": "main",
+    "folder": "",
+    "solo_behavior": "inherit"
+  },
+  "module": {
+    "slug": "reader",
+    "name": "Reader",
+    "description": "RSS, Atom, and JSON feed reader with folders, stars, and optional Rust feed fetcher.",
+    "category": "productivity",
+    "route_prefixes": ["/reader", "/api/v1/reader"],
+    "privileges": ["reader_use", "reader_admin"],
+    "sort_order": 40
+  }
+}

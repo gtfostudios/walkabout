@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-26",
+  "modules": [
+    {
+      "slug": "bunyip-dns",
+      "name": "Bunyip DNS",
+      "version": "0.1.0",
+      "path": "modules/bunyip-dns",
+      "requires": "bunyip-dns daemon",
+      "setup_command": "walkabout bunyip-dns setup",
+      "description": "Live DNS query log, blocklists, local DNS records, and DHCP devices powered by Bunyip DNS."
+    },
+    {
+      "slug": "chat",
+      "name": "Chat",
+      "version": "0.1.0",
+      "path": "modules/chat",
+      "requires": "optional Cloudflare TURN / coturn for voice/video",
+      "setup_command": "walkabout chat setup-cloudflare",
+      "description": "Direct messaging, group chats, and WebRTC voice/video calls with extensible EventBus hooks."
+    },
+    {
+      "slug": "friends",
+      "name": "Friends",
+      "version": "0.1.0",
+      "path": "modules/friends",
+      "requires": "none",
+      "setup_command": "",
+      "description": "Friend requests, user blocks, and social connections."
+    },
+    {
+      "slug": "reader",
+      "name": "Reader",
+      "version": "0.1.0",
+      "path": "modules/reader",
+      "requires": "php-curl",
+      "setup_command": "",
+      "description": "RSS, Atom, and JSON feed reader with folders and optional Rust fetcher."
+    },
+    {
+      "slug": "vpn",
+      "name": "VPN",
+      "version": "0.1.0",
+      "path": "modules/vpn",
+      "requires": "qrencode, companion WireGuard VPN daemon",
+      "setup_command": "walkabout vpn setup",
+      "description": "Self-service WireGuard VPN peer provisioning with QR codes."
+    },
+    {
+      "slug": "web-analytics",
+      "name": "Web Analytics",
+      "version": "0.1.0",
+      "path": "modules/web-analytics",
+      "requires": "Cloudflare Analytics Read API token",
+      "setup_command": "walkabout web-analytics setup",
+      "description": "Cookie-free traffic, cache hit ratio, and threat metrics via Cloudflare GraphQL Analytics."
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=Walkabout Core Unattended Update (opt-in)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=walkabout
+Group=walkabout
+Environment=WALKABOUT_ROOT=/var/www/walkabout
+Environment=WALKABOUT_FPM_SERVICE=php8.5-fpm
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=256M
+ExecStart=/usr/bin/flock -n /var/www/walkabout/storage/locks/update.lock /usr/local/bin/walkabout update --channel stable --unattended

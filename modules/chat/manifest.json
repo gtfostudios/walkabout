@@ -1,0 +1,35 @@
+{
+  "slug": "chat",
+  "name": "Chat",
+  "version": "0.1.0",
+  "license": "MIT",
+  "enabled": true,
+  "requires": {
+    "core": ">=0.1.0",
+    "php_extensions": ["pdo"],
+    "extensions": [],
+    "bins": []
+  },
+  "namespace": "WalkaboutExt\\Chat\\",
+  "src_dir": "src",
+  "bootstrap": "bootstrap.php",
+  "routes": "routes.php",
+  "views_dir": "views",
+  "cli": "cli.php",
+  "migrations_dir": "migrations",
+  "setup_command": "walkabout chat setup-cloudflare",
+  "menu": {
+    "section": "main",
+    "folder": "",
+    "solo_behavior": "inherit"
+  },
+  "module": {
+    "slug": "chat",
+    "name": "Chat",
+    "description": "Direct messaging, group chats, and WebRTC voice/video calling with extensible EventBus hooks.",
+    "category": "communications",
+    "route_prefixes": ["/chat", "/api/chat", "/api/calls"],
+    "privileges": ["chat_use", "chat_calls"],
+    "sort_order": 30
+  }
+}

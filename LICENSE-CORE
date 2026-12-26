@@ -1,0 +1,24 @@
+Walkabout Core Source-Available Non-Commercial License (v1.0)
+
+Copyright (c) 2026 GTFO Studios. All rights reserved.
+
+This license applies exclusively to Walkabout Core (`walkabout-core.phar`).
+Public extensions under `extensions/`, SDK stubs under `stubs/`, deployment
+configs under `deploy/`, and installation scripts under `scripts/` are licensed
+separately under the MIT License (see `LICENSE-MIT`).
+
+1. Permitted Uses
+You may download, install, self-host, and inspect Walkabout Core free of charge
+for personal, educational, or non-commercial use. You may write, run, and
+distribute extensions that call the Walkabout Core API under any license.
+
+2. Restrictions
+You may not:
+- Redistribute modified versions of Walkabout Core (`walkabout-core.phar`).
+- Rebrand, sell, or offer Walkabout Core as a paid or commercial hosted service
+  without a separate written commercial license from GTFO Studios.
+
+3. Warranty Disclaimer
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.

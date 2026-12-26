@@ -1,0 +1,36 @@
+{
+  "slug": "vpn",
+  "name": "VPN",
+  "version": "0.1.0",
+  "license": "MIT",
+  "enabled": true,
+  "requires": {
+    "core": ">=0.1.0",
+    "php_extensions": ["pdo"],
+    "extensions": [],
+    "bins": ["qrencode"],
+    "services": ["walkabout-vpn"]
+  },
+  "namespace": "WalkaboutExt\\Vpn\\",
+  "src_dir": "src",
+  "bootstrap": "bootstrap.php",
+  "routes": "routes.php",
+  "views_dir": "views",
+  "cli": "cli.php",
+  "migrations_dir": "migrations",
+  "setup_command": "walkabout vpn setup",
+  "menu": {
+    "section": "main",
+    "folder": "security",
+    "solo_behavior": "unwrap"
+  },
+  "module": {
+    "slug": "vpn",
+    "name": "VPN",
+    "description": "Self-service WireGuard VPN peer provisioning with QR codes (requires companion VPN daemon).",
+    "category": "security",
+    "route_prefixes": ["/vpn", "/admin/vpn"],
+    "privileges": ["vpn_split", "vpn_full", "vpn_admin"],
+    "sort_order": 50
+  }
+}

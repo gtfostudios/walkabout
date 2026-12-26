@@ -1,0 +1,10 @@
+<?php /** @var bool $chatActive */ ?>
+<h1>Friends</h1>
+<div class="card">
+  <p>Manage friend requests and blocked users.</p>
+  <?php if ($chatActive): ?>
+    <p class="muted">Chat module detected: direct message links are active.</p>
+  <?php else: ?>
+    <p class="muted">Install the optional <code>chat</code> module to enable direct messaging.</p>
+  <?php endif; ?>
+</div>
