@@ -11,9 +11,9 @@ All first-party public modules below are dual-licensed under [MIT](LICENSE-MIT) 
 | Module | Category | Prerequisites | Setup Command | Summary |
 | :--- | :--- | :--- | :--- | :--- |
 | **`bunyip-dns`** | Infrastructure | [`bunyip-dns`](https://github.com/gtfostudios/bunyip-dns) daemon | `walkabout bunyip-dns setup` | Live DNS query log, blocklists, local DNS records, and DHCP device management. |
-| **`chat`** | Communications | Optional Cloudflare TURN or `coturn` for voice/video | `walkabout chat setup-cloudflare` | Direct messaging, group chats, and WebRTC voice/video calls with neutral `EventBus` hooks. |
+| **`chat`** | Communications | [`cooee`](https://github.com/gtfostudios/cooee) signaling relay; optional Cloudflare TURN or `coturn` for voice/video | `walkabout chat setup-cooee` / `setup-cloudflare` | Direct messaging, group chats, and WebRTC voice/video calls with neutral `EventBus` hooks. |
 | **`friends`** | Social | None (Core only) | None | Friend requests, user blocks, and social connections; integrates with `chat` when installed. |
-| **`reader`** | Productivity | `php-curl` | None | RSS, Atom, and JSON feed reader (`WalkaboutReader/1.0`) with folders and optional Rust fetcher. |
+| **`reader`** | Productivity | [`tucker`](https://github.com/gtfostudios/tucker) Rust feed CLI | `walkabout reader status` | RSS, Atom, and JSON feed reader powered by the SSRF-safe `tucker` parser (`walkabout reader fetch <url>`). |
 | **`vpn`** | Security | `qrencode`, companion WireGuard VPN daemon | `walkabout vpn setup` | Self-service WireGuard VPN peer provisioning with QR codes. |
 | **`web-analytics`** | Infrastructure | Cloudflare Analytics Read API token | `walkabout web-analytics setup` | Cookie-free traffic, cache hit ratio, and threat metrics via Cloudflare GraphQL Analytics. |
 | **`example`** | Reference | None (Core only) | None | Minimal starter extension demonstrating `manifest.json`, `EventBus` hooks, and dynamic CLI commands. |

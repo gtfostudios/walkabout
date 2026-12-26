@@ -8,7 +8,7 @@
     "core": ">=0.1.0",
     "php_extensions": ["pdo", "curl"],
     "extensions": [],
-    "bins": []
+    "bins": ["tucker"]
   },
   "namespace": "WalkaboutExt\\Reader\\",
   "src_dir": "src",

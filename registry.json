@@ -16,7 +16,7 @@
       "name": "Chat",
       "version": "0.1.0",
       "path": "modules/chat",
-      "requires": "optional Cloudflare TURN / coturn for voice/video",
+      "requires": "cooee signaling relay; optional Cloudflare TURN / coturn for voice/video",
       "setup_command": "walkabout chat setup-cloudflare",
       "description": "Direct messaging, group chats, and WebRTC voice/video calls with extensible EventBus hooks."
     },
@@ -34,9 +34,9 @@
       "name": "Reader",
       "version": "0.1.0",
       "path": "modules/reader",
-      "requires": "php-curl",
-      "setup_command": "",
-      "description": "RSS, Atom, and JSON feed reader with folders and optional Rust fetcher."
+      "requires": "tucker RSS/Atom/JSON parser CLI (https://github.com/gtfostudios/tucker)",
+      "setup_command": "walkabout reader status",
+      "description": "RSS, Atom, and JSON feed reader powered by the standalone tucker Rust fetcher and parser."
     },
     {
       "slug": "vpn",

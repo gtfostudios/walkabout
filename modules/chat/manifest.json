@@ -8,7 +8,8 @@
     "core": ">=0.1.0",
     "php_extensions": ["pdo"],
     "extensions": [],
-    "bins": []
+    "bins": ["cooee"],
+    "services": ["cooee"]
   },
   "namespace": "WalkaboutExt\\Chat\\",
   "src_dir": "src",
