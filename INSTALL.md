@@ -1,11 +1,11 @@
 # Installing Walkabout
 
-Walkabout runs on Linux with PHP 8.5 (FPM + CLI) and either [dropbear-httpd](https://github.com/gtfostudios/dropbear-httpd) (recommended) or Apache HTTP Server 2.4.
+Walkabout runs on Linux with PHP 8.3+ (PHP 8.4/8.5 recommended) and either [dropbear-httpd](https://github.com/gtfostudios/dropbear-httpd) (recommended) or Apache HTTP Server 2.4.
 
 ## Prerequisites
 
 - Linux (x86_64 or ARM64)
-- PHP 8.5 with `pdo_sqlite` (default) or `pdo_mysql` (MariaDB)
+- PHP 8.3+ with `pdo_sqlite` (default) or `pdo_mysql` (MariaDB) - installed automatically by `scripts/install.sh --auto-install` on Ubuntu, Debian 13+, Fedora, and Alpine
 - `dropbear-httpd` (recommended, ~20 MiB RAM, native HTTP/3) or Apache 2.4
 - Optional: `cloudflared` if exposing Walkabout via Cloudflare Tunnel
 
