@@ -1,8 +1,8 @@
 # Walkabout
 
-Fast, low-memory self-hosting for old hardware, laptops, desktops, and Raspberry Pis.
+A fast, lightweight, modular PHP 8.3+ web framework and admin shell built for low-memory hardware, from Raspberry Pis and old laptops to desktops and small VPS boxes.
 
-Walkabout is a minimal, modular PHP 8.5 web framework and admin shell paired with a zero-unsafe Rust CLI (`walkabout`) and optional lightweight Rust companion services (`dropbear-httpd`, `bunyip-dns`, `sinbin`). No Docker required, no heavy framework bloat, and built around strict security defaults, low RAM usage, and RFC compliance.
+Walkabout ships as a minimal core paired with a zero-unsafe Rust CLI (`walkabout`) and optional Rust companion services (`dropbear-httpd`, `bunyip-dns`, `sinbin`). No Docker required, no heavy framework bloat, and built around strict security defaults, low RAM usage, and RFC compliance.
 
 **Current status:** Pre-1.0 (`v0.1.0`) | **Core License:** Source-Available Non-Commercial (`LICENSE-CORE`) | **Extensions, SDK & Configs:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
