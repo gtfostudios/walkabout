@@ -347,8 +347,13 @@ if [ "${AUTO_INSTALL}" -eq 0 ] && [ -t 0 ] && command -v walkabout >/dev/null 2>
         echo "No Walkabout users exist yet. Create your first admin account:"
         read -r -p "  Admin username [admin]: " admin_user
         admin_user="${admin_user:-admin}"
-        read -r -p "  Admin email [admin@localhost]: " admin_email
-        admin_email="${admin_email:-admin@localhost}"
+        while true; do
+            read -r -p "  Admin email (e.g. you@gmail.com): " admin_email
+            if [[ "${admin_email}" == *@*.* ]]; then
+                break
+            fi
+            echo "  Please enter a valid email address (used for login and notifications)."
+        done
         while true; do
             read -r -s -p "  Admin password: " admin_pass
             echo ""
