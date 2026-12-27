@@ -256,15 +256,47 @@ fi
 mkdir -p "${TARGET}"/{config,extensions,releases,storage,storage/locks}
 touch "${TARGET}/.walkabout-managed-release"
 
-# 4. Install static walkabout CLI binary + initial walkabout-core.phar if provided
+# 4. Install static walkabout CLI binary (local --bin or auto-download from GitHub Releases)
 if [ -n "${BIN_SRC}" ] && [ -f "${BIN_SRC}" ]; then
     cp "${BIN_SRC}" /usr/local/bin/walkabout
     chmod 0755 /usr/local/bin/walkabout
-    echo "Installed /usr/local/bin/walkabout."
+    echo "Installed /usr/local/bin/walkabout from local binary."
+elif ! command -v walkabout >/dev/null 2>&1; then
+    ARCH="$(uname -m)"
+    case "${ARCH}" in
+        x86_64|amd64) BIN_ASSET="walkabout-linux-x86_64" ;;
+        aarch64|arm64) BIN_ASSET="walkabout-linux-aarch64" ;;
+        *)
+            echo "ERROR: Unsupported architecture '${ARCH}' for pre-built walkabout binary." >&2
+            exit 1
+            ;;
+    esac
+    REL_BASE="https://github.com/gtfostudios/walkabout/releases/latest/download"
+    TMP_BIN="$(mktemp)"
+    TMP_SHA="$(mktemp)"
+    echo "Downloading ${BIN_ASSET} from GitHub Releases..."
+    curl -fsSL -o "${TMP_BIN}" "${REL_BASE}/${BIN_ASSET}"
+    curl -fsSL -o "${TMP_SHA}" "${REL_BASE}/${BIN_ASSET}.sha256"
+    EXPECTED_SHA="$(awk '{print $1}' "${TMP_SHA}")"
+    ACTUAL_SHA="$(sha256sum "${TMP_BIN}" | awk '{print $1}')"
+    rm -f "${TMP_SHA}"
+    if [ -z "${EXPECTED_SHA}" ] || [ "${EXPECTED_SHA}" != "${ACTUAL_SHA}" ]; then
+        rm -f "${TMP_BIN}"
+        echo "ERROR: SHA-256 verification failed for ${BIN_ASSET}." >&2
+        exit 1
+    fi
+    install -m 0755 "${TMP_BIN}" /usr/local/bin/walkabout
+    rm -f "${TMP_BIN}"
+    echo "Installed /usr/local/bin/walkabout (SHA-256 verified)."
 fi
 
-if [ -n "${PHAR_SRC}" ] && [ -f "${PHAR_SRC}" ] && command -v walkabout >/dev/null 2>&1; then
-    WALKABOUT_ROOT="${TARGET}" walkabout update --from "${PHAR_SRC}" --version 0.1.0
+# 5. Install initial walkabout-core.phar release (local --phar or GitHub Releases)
+if command -v walkabout >/dev/null 2>&1; then
+    if [ -n "${PHAR_SRC}" ] && [ -f "${PHAR_SRC}" ]; then
+        WALKABOUT_ROOT="${TARGET}" walkabout update --from "${PHAR_SRC}" --version 0.1.0
+    elif [ ! -f "${TARGET}/current/walkabout-core.phar" ]; then
+        WALKABOUT_ROOT="${TARGET}" walkabout update --channel stable
+    fi
     WALKABOUT_ROOT="${TARGET}" walkabout setup
 fi
 

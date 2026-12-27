@@ -12,14 +12,16 @@ Walkabout runs on Linux with PHP 8.3+ (PHP 8.4/8.5 recommended) and either [drop
 ## Quick Install
 
 ```bash
-# Run the interactive setup script
+# Clone and run the installer (auto-installs PHP 8.3+, walkabout CLI, walkabout-core.phar, and dropbear-httpd)
+git clone https://github.com/gtfostudios/walkabout.git
+cd walkabout
 sudo bash scripts/install.sh /var/www/walkabout
 
 # Verify your environment
 WALKABOUT_ROOT=/var/www/walkabout walkabout doctor
 
-# Create your first admin account
-WALKABOUT_ROOT=/var/www/walkabout walkabout user add admin admin@example.com 'strong-passphrase' --admin
+# Create your first admin account (password read from STDIN)
+printf '%s' 'strong-passphrase' | WALKABOUT_ROOT=/var/www/walkabout walkabout user add admin admin@example.com --password-stdin --admin
 ```
 
 ## Web Server Configuration
