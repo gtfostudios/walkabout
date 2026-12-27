@@ -339,6 +339,34 @@ if [ "$(id -u)" -eq 0 ]; then
     chmod 0750 "${TARGET}" "${TARGET}/config" "${TARGET}/extensions" "${TARGET}/releases" "${TARGET}/storage" "${TARGET}/storage/locks"
 fi
 
+# 6. Offer to create the first admin user during interactive installs
+if [ "${AUTO_INSTALL}" -eq 0 ] && [ -t 0 ] && command -v walkabout >/dev/null 2>&1; then
+    USER_COUNT="$(WALKABOUT_ROOT="${TARGET}" walkabout user list 2>/dev/null | grep -c '"username"' || true)"
+    if [ "${USER_COUNT}" -eq 0 ]; then
+        echo ""
+        echo "No Walkabout users exist yet. Create your first admin account:"
+        read -r -p "  Admin username [admin]: " admin_user
+        admin_user="${admin_user:-admin}"
+        read -r -p "  Admin email [admin@localhost]: " admin_email
+        admin_email="${admin_email:-admin@localhost}"
+        while true; do
+            read -r -s -p "  Admin password: " admin_pass
+            echo ""
+            read -r -s -p "  Confirm password: " admin_pass2
+            echo ""
+            if [ -z "${admin_pass}" ]; then
+                echo "  Password cannot be empty."
+            elif [ "${admin_pass}" != "${admin_pass2}" ]; then
+                echo "  Passwords do not match. Try again."
+            else
+                break
+            fi
+        done
+        printf '%s' "${admin_pass}" | WALKABOUT_ROOT="${TARGET}" walkabout user add "${admin_user}" "${admin_email}" --password-stdin --admin
+        unset admin_pass admin_pass2
+    fi
+fi
+
 if command -v walkabout >/dev/null 2>&1; then
     WALKABOUT_ROOT="${TARGET}" walkabout doctor
 fi
