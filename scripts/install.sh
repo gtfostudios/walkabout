@@ -191,6 +191,12 @@ IncludeOptional /etc/dropbear-httpd/sites-enabled/*.conf
 EOF
     fi
 
+    # Disable default placeholder vhost if present so Walkabout serves as the default site
+    if [ -L /etc/dropbear-httpd/sites-enabled/000-default.conf ] || [ -f /etc/dropbear-httpd/sites-enabled/000-default.conf ]; then
+        rm -f /etc/dropbear-httpd/sites-enabled/000-default.conf
+        echo "Disabled /etc/dropbear-httpd/sites-enabled/000-default.conf."
+    fi
+
     cat > /etc/dropbear-httpd/sites-enabled/walkabout.conf <<EOF
 <VirtualHost *:80>
     ServerName localhost
@@ -215,6 +221,27 @@ EOF
 </VirtualHost>
 EOF
     echo "Wrote /etc/dropbear-httpd/sites-enabled/walkabout.conf."
+
+    # Grant dropbear-httpd read/traverse access to Walkabout docroot and PHP-FPM socket
+    if [ -d /etc/systemd/system ] && systemctl list-unit-files dropbear-httpd.service >/dev/null 2>&1; then
+        local sup_groups="${web_group}"
+        if [ "${WA_USER}" != "${web_group}" ]; then
+            sup_groups="${web_group} ${WA_USER}"
+        fi
+        install -d -m 0755 /etc/systemd/system/dropbear-httpd.service.d
+        cat > /etc/systemd/system/dropbear-httpd.service.d/10-walkabout.conf <<EOF
+[Service]
+SupplementaryGroups=${sup_groups}
+EOF
+        echo "Configured dropbear-httpd.service drop-in (SupplementaryGroups=${sup_groups})."
+        if command -v dropbear-httpd >/dev/null 2>&1; then
+            dropbear-httpd test-config -f /etc/dropbear-httpd/dropbear.conf
+        fi
+        systemctl daemon-reload
+        if systemctl is-active --quiet dropbear-httpd.service; then
+            systemctl restart dropbear-httpd.service
+        fi
+    fi
 }
 
 detect_os
