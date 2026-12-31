@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.2 (2026-12-31)
+- Bundled Walkabout's self-hosted `Google Sans Flex` and `Google Sans Code` fonts (`public/assets/css/fonts.css` + `public/assets/fonts/*.woff2`) inside `walkabout-core.phar` and loaded them in both `standalone.phtml` and `app.phtml` layouts.
+- Raised readable body typography across Walkabout Core components: `Card` (`default`/`lg` subheaders now `14px`/`16px` without aggressive truncation), standard `Alert` descriptions (`14px`), and `CopyButton` (`snippet` variant now honors `'size' => 'md'|'lg'` up to `16px` monospace and uses Tailwind named group `group/copy` so enclosing `Card` hovers never leak accent color onto the copy button).
+- Upgraded `/auth/google/cli-code`, `/login`, `/setup`, and `/admin/settings/identity` to readable `14px` to `16px` typography (`Card size => 'lg'`, standard `Alert`, `Kbd` command chip, and pill Google Sign-In button with the 4-color Google SVG).
+
 ## v0.5.1 (2026-12-31)
 - Added Walkabout's standalone AI-friendly SDK toolkit inside the zero-dependency Rust `walkabout` CLI (`walkabout sdk search|get|blueprint|new|check|routes|db|errors` with Human, `--json`, and compact `--ai` TSV modes, multi-symbol Mentor Cards, and Levenshtein typo suggestions).
 - Added a sub-10ms deterministic `PostToolUse` guardrail (`walkabout hook post-edit`) enforcing 31 Walkabout `UI-*`, `PHP-*`, and `EXT-*` anti-reinvention and extension-boundary rules with inline override support.
