@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.4.3 (2026-12-31)
+- Reset `TMPDIR`/`TMP`/`TEMP`/`TEMPDIR` to `/tmp` when `walkabout` drops root privileges via `runuser`, fixing PHP Phar decompression failures on hosts hardened with `libpam-tmpdir` (`/tmp/user/0`).
+
 ## v0.4.2 (2026-12-31)
 - Auto-discovered standard installed Walkabout roots (`/var/www/walkabout`, `/srv/walkabout`, `/opt/walkabout`, and Windows `%ProgramData%\Walkabout` / `%LOCALAPPDATA%\Walkabout`) in the `walkabout` CLI so `walkabout init`, `walkabout setup-token`, and other commands work from any directory without `WALKABOUT_ROOT`.
 - Automatically dropped privileges via `runuser` when running `sudo walkabout <cmd>` against a service-user-owned install (preventing root-owned SQLite WAL/config files) and added actionable permission guidance when invoked unprivileged.
