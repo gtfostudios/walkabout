@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.1 (2026-12-31)
+- Fixed Debian/Ubuntu package `postinstall.sh` to enable required PHP extensions (`phar`, `pdo`, `pdo_sqlite`, `sqlite3`, `curl`, `mbstring`) in both `fpm` and `cli` SAPIs when present in `mods-available`, restarting `php-fpm` when FPM modules change so first-run `/setup` never hits `503 Database connection failed` on hosts with stripped FPM configs.
+- Added `php-curl` to Debian package `Recommends` for Google OIDC HTTPS requests.
+
 ## v0.4.0 (2026-12-31)
 - Added terminal-first onboarding wizard (`walkabout init`) with hidden cross-platform password prompts (Linux/Windows) and optional terminal Google OAuth 2.0 verification (PKCE loopback + SSH copy-paste code/URL, RFC 8628 Device Flow, or deferred first-login lock-in).
 - Added one-time Setup Claim Token (`walkabout setup-token [--rotate]`) printed automatically by `walkabout setup` / package installs while `users === 0`, gating the browser first-run `/setup` wizard against unauthorized takeovers and permanently returning `404` once the initial admin exists.
