@@ -4,7 +4,7 @@ A fast, lightweight, modular PHP 8.3+ web framework and admin shell built for lo
 
 Walkabout ships as a minimal core paired with a zero-unsafe Rust CLI (`walkabout`) and optional Rust companion services (`dropbear-httpd`, `bunyip-dns`, `sinbin`, `cooee`, `tucker`). No Docker required, no heavy framework bloat, and built around strict security defaults, low RAM usage, and RFC compliance.
 
-**Current status:** Pre-1.0 (`v0.1.0`) | **Core License:** Source-Available Non-Commercial (`LICENSE-CORE`) | **Extensions, SDK & Configs:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
+**Current status:** Pre-1.0 (`v0.3.0`) | **Core License:** Source-Available Non-Commercial (`LICENSE-CORE`) | **Extensions, SDK & Configs:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
 [Install](INSTALL.md) | [Modules](MODULES.md) | [CLI Commands](COMMANDS.md) | [Extensions](docs/EXTENSIONS.md) | [Benchmarks](BENCHMARKS.md) | [Testing](TESTING.md) | [SDK Stubs](stubs/walkabout-sdk.php) | [AI Agent Guide](AGENTS.md) | [Security](SECURITY.md) | [Roadmap](TODO.md) | [Changelog](CHANGELOG.md)
 
@@ -40,13 +40,15 @@ Pick the whole suite or install just one piece (for example, Walkabout Core plus
 
 ## Quickstart
 
+Prebuilt Debian/Ubuntu (`.deb`), Fedora/RHEL (`.rpm`), and portable Windows (`x86_64` `.zip`) packages are published on [GitHub Releases](https://github.com/gtfostudios/walkabout/releases).
+
 ```bash
-# 1. Inspect environment (PHP 8.5, dropbear-httpd / apache2, bunyip-dns, wg, cloudflared)
+# 1. Inspect environment (PHP 8.3+, web server, scheduler, companion services)
 walkabout doctor
 
-# 2. Browse and install first-party modules
+# 2. Browse and install first-party modules (with automatic OS dependency provisioning)
 walkabout module search
-walkabout module install bunyip-dns
+sudo walkabout module install bunyip-dns --with-deps
 
 # 3. Create an admin user without putting the password in shell argv
 printf '%s' 'strong-passphrase' | walkabout user add admin admin@example.com --password-stdin --admin
