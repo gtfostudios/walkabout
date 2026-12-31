@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.5 (2026-12-31)
+- Added step-by-step Google Auth Platform setup guides with direct console URLs, exact JavaScript origin and redirect URIs (`/auth/google/callback` and `/auth/google/cli-code`), and `client_secret_*.json` import in `walkabout init`, `walkabout auth google`, Web `/setup`, and `/admin/settings/identity`.
+- Simplified terminal Google verification to a single plain-English browser link + paste-code flow using `/auth/google/cli-code` by default (preventing `redirect_uri_mismatch` on Google Web application clients) and added the standalone `sudo walkabout auth google` wizard.
+
 ## v0.4.4 (2026-12-31)
 - Made Google Sign-In only (no web password prompt; random unguessable hash + `password_login_disabled = 1`) the default choice in `walkabout init` and `/setup`, and automatically hid the `/login` password form when all active users are Google-only.
 - Enforced strict handle-only usernames (`^[A-Za-z][A-Za-z0-9_-]{2,31}$`) in `walkabout init`, `walkabout user add`, and `/setup`, immediately rejecting email addresses and domains (`@`, `.`) with a clear re-prompt error.
