@@ -1,15 +1,28 @@
 {
   "slug": "reader",
   "name": "Reader",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "enabled": true,
   "requires": {
-    "core": ">=0.1.0",
+    "core": ">=0.3.0",
     "php_extensions": ["pdo", "curl"],
     "extensions": [],
     "bins": ["tucker"]
   },
+  "provision": {
+    "local_platforms": ["linux", "windows"],
+    "remote_platforms": ["linux", "windows"],
+    "gtfo_packages": ["tucker"]
+  },
+  "schedules": [
+    {
+      "id": "poll-feeds",
+      "description": "Poll subscribed RSS, Atom, and JSON feeds via tucker",
+      "interval_seconds": 900,
+      "handler": "tasks/poll_feeds.php"
+    }
+  ],
   "namespace": "WalkaboutExt\\Reader\\",
   "src_dir": "src",
   "bootstrap": "bootstrap.php",
@@ -17,6 +30,7 @@
   "views_dir": "views",
   "cli": "cli.php",
   "migrations_dir": "migrations",
+  "setup_command": "walkabout reader status",
   "menu": {
     "section": "main",
     "folder": "",

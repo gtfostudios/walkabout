@@ -1,15 +1,49 @@
 {
   "slug": "bunyip-dns",
   "name": "Bunyip DNS",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "enabled": true,
   "requires": {
-    "core": ">=0.1.0",
+    "core": ">=0.3.0",
     "php_extensions": ["pdo", "curl"],
     "extensions": [],
     "bins": [],
     "services": ["bunyip-dns"]
+  },
+  "provision": {
+    "local_platforms": ["linux"],
+    "remote_platforms": ["linux", "windows"],
+    "gtfo_packages": ["bunyip-dns"],
+    "capabilities": [
+      {
+        "kind": "firewall_port",
+        "proto": "udp",
+        "port": 53,
+        "comment": "Bunyip DNS UDP",
+        "mode": "local"
+      },
+      {
+        "kind": "firewall_port",
+        "proto": "tcp",
+        "port": 53,
+        "comment": "Bunyip DNS TCP",
+        "mode": "local"
+      },
+      {
+        "kind": "service_enable",
+        "os": "linux",
+        "name": "bunyip-dns",
+        "mode": "local"
+      }
+    ],
+    "optional_capabilities": [
+      {
+        "kind": "openssh_server",
+        "mode": "local",
+        "reason": "Remote SSH administration of the DNS server"
+      }
+    ]
   },
   "namespace": "WalkaboutExt\\BunyipDns\\",
   "src_dir": "src",

@@ -1,15 +1,37 @@
 {
   "slug": "chat",
   "name": "Chat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "enabled": true,
   "requires": {
-    "core": ">=0.1.0",
+    "core": ">=0.3.0",
     "php_extensions": ["pdo"],
     "extensions": [],
     "bins": ["cooee"],
     "services": ["cooee"]
+  },
+  "provision": {
+    "local_platforms": ["linux"],
+    "remote_platforms": ["linux", "windows"],
+    "gtfo_packages": ["cooee"],
+    "capabilities": [
+      {
+        "kind": "service_enable",
+        "os": "linux",
+        "name": "cooee",
+        "mode": "local"
+      }
+    ],
+    "optional_capabilities": [
+      {
+        "kind": "firewall_port",
+        "proto": "tcp",
+        "port": 8085,
+        "comment": "Cooee WebSocket signaling",
+        "mode": "local"
+      }
+    ]
   },
   "namespace": "WalkaboutExt\\Chat\\",
   "src_dir": "src",
@@ -18,7 +40,7 @@
   "views_dir": "views",
   "cli": "cli.php",
   "migrations_dir": "migrations",
-  "setup_command": "walkabout chat setup-cloudflare",
+  "setup_command": "walkabout chat setup-cooee",
   "menu": {
     "section": "main",
     "folder": "",

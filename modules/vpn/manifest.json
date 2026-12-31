@@ -1,15 +1,55 @@
 {
   "slug": "vpn",
   "name": "VPN",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "enabled": true,
   "requires": {
-    "core": ">=0.1.0",
+    "core": ">=0.3.0",
     "php_extensions": ["pdo"],
     "extensions": [],
-    "bins": ["qrencode"],
+    "bins": ["wg", "qrencode"],
     "services": ["walkabout-vpn"]
+  },
+  "provision": {
+    "local_platforms": ["linux"],
+    "remote_platforms": ["linux", "windows"],
+    "packages": {
+      "apt": ["wireguard-tools", "qrencode"],
+      "dnf": ["wireguard-tools", "qrencode"],
+      "apk": ["wireguard-tools", "libqrencode-tools"],
+      "pacman": ["wireguard-tools", "qrencode"]
+    },
+    "remote_packages": {
+      "apt": ["qrencode", "openssh-client"],
+      "dnf": ["qrencode", "openssh-clients"],
+      "apk": ["libqrencode-tools", "openssh-client"],
+      "pacman": ["qrencode", "openssh"],
+      "winget": ["WireGuard.WireGuard"]
+    },
+    "capabilities": [
+      {
+        "kind": "firewall_port",
+        "proto": "udp",
+        "port": 51820,
+        "comment": "WireGuard VPN",
+        "mode": "local"
+      },
+      {
+        "kind": "sysctl",
+        "os": "linux",
+        "key": "net.ipv4.ip_forward",
+        "value": "1",
+        "mode": "local"
+      }
+    ],
+    "optional_capabilities": [
+      {
+        "kind": "openssh_server",
+        "mode": "local",
+        "reason": "Remote SSH management of the WireGuard gateway"
+      }
+    ]
   },
   "namespace": "WalkaboutExt\\Vpn\\",
   "src_dir": "src",
