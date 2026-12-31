@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.3.1 (2026-12-31)
+- Fixed RFC 9110 §9.3.2 `HEAD` request handling in `App\Core\Router::dispatch()` so `HEAD` requests match `GET` routes and emit identical status/headers without a response body.
+
 ## v0.3.0 (2026-12-31)
 - Made the Rust `walkabout` CLI cross-platform (`linux` `amd64`/`arm64` and `windows` `x86_64`) with zero external crates and `#![forbid(unsafe_code)]`.
 - Added declarative cross-platform module dependency provisioning (`walkabout module provision <slug> [--mode local|remote] [--dry-run] [-y]` and `walkabout module doctor <slug>`, plus `--with-deps` on `walkabout module install`) covering `apt`, `dnf`, `apk`, `pacman`, `winget`, `choco`, GTFO package repos, `openssh_server` (`sshd`), firewall ports (`ufw`/`firewalld`/Windows Firewall), `sysctl`, and system services.
