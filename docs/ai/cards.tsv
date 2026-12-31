@@ -2475,7 +2475,7 @@ Database	method	driver	Database::driver(): string	Active database driver: `'dink
 Database	method	isDinky	Database::isDinky(): bool	-
 Database	method	isSqlite	Database::isSqlite(): bool	-
 Database	method	isMysql	Database::isMysql(): bool	-
-Database	method	connect	Database::connect($config): PDO|DinkyConnection	Establish the singleton database connection from typed DB config.
+Database	method	normalizeDriver	Database::normalizeDriver($driver): string	Normalize a configured driver alias (`dinky` -> `dinkydb`, `mariadb` -> `mysql`).
 Database	rule	avoid	Never instantiate new PDO() directly or interpolate variables into SQL; never ALTER/DROP Core tables.	-
 Database	example	php	$rows = \App\Core\Database::query('SELECT id, name FROM ext_items WHERE user_id = ?', [$uid])->fetchAll();	-
 MigrationRunner	meta	kind	php	db

@@ -143,7 +143,7 @@ pm.max_children = 8
 pm.process_idle_timeout = 30s
 
 env[WALKABOUT_ROOT] = ${TARGET}
-php_admin_value[open_basedir] = ${TARGET}:/tmp
+php_admin_value[open_basedir] = ${TARGET}:/tmp:/run/dinkydb
 php_admin_flag[expose_php] = off
 php_admin_flag[display_errors] = off
 php_admin_flag[log_errors] = on

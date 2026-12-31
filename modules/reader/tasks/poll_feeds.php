@@ -46,7 +46,7 @@ return static function (array $context = []): array {
     }
 
     $pdo = Database::getInstance();
-    $sources = $pdo->query('SELECT id, feed_url FROM reader_sources ORDER BY COALESCE(last_fetched_at, "") ASC LIMIT 25')
+    $sources = $pdo->query("SELECT id, feed_url FROM reader_sources ORDER BY COALESCE(last_fetched_at, '') ASC LIMIT 25")
         ->fetchAll(PDO::FETCH_ASSOC);
 
     if (empty($sources)) {
@@ -57,11 +57,17 @@ return static function (array $context = []): array {
     $added = 0;
     $errors = 0;
 
-    $insertSql = Database::isSqlite()
-        ? 'INSERT OR IGNORE INTO reader_items (source_id, guid, title, link_url, summary, published_at, created_at)
-           VALUES (:sid, :guid, :title, :link, :summary, :pub, :created)'
-        : 'INSERT IGNORE INTO reader_items (source_id, guid, title, link_url, summary, published_at, created_at)
+    if (Database::isDinky()) {
+        $insertSql = 'INSERT INTO reader_items (source_id, guid, title, link_url, summary, published_at, created_at)
+           VALUES (:sid, :guid, :title, :link, :summary, :pub, :created)
+           ON CONFLICT DO NOTHING';
+    } elseif (Database::isSqlite()) {
+        $insertSql = 'INSERT OR IGNORE INTO reader_items (source_id, guid, title, link_url, summary, published_at, created_at)
            VALUES (:sid, :guid, :title, :link, :summary, :pub, :created)';
+    } else {
+        $insertSql = 'INSERT IGNORE INTO reader_items (source_id, guid, title, link_url, summary, published_at, created_at)
+           VALUES (:sid, :guid, :title, :link, :summary, :pub, :created)';
+    }
     $insStmt = $pdo->prepare($insertSql);
     $updStmt = $pdo->prepare('UPDATE reader_sources SET last_fetched_at = :ts WHERE id = :id');
 

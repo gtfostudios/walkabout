@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.6 (2026-12-31)
+- Fixed `DinkyConnection::connectServer()`, `findFfiLibrary()`, and `detectCapabilities()` under PHP-FPM `open_basedir` restrictions by invoking `DinkyDb\Client::unix()` directly instead of gating on `file_exists()` and avoiding out-of-bounds filesystem probes.
+- Added `DinkyConnection::ensureServerDatabase()` with strict database identifier validation (`CREATE DATABASE IF NOT EXISTS <name>` via `'default'`), wired into opt-in `auto_create => true` DB configs, `walkabout init`, and `walkabout db migrate-engine`.
+- Added first-class `walkabout db migrate-engine` (`cli/src/main.rs`, `bin/walkabout-php`, and `App\Core\Database\EngineMigrator`) supporting `--to=dinkydb|sqlite|mysql`, `--mode=auto|server|embedded`, automatic SQLite pre-migration backups, FK-safe topological row copy preserving explicit IDs, exact per-table row-count verification, and atomic `config/config.php` `db` block replacement while preserving `app.secret_key` and all other top-level sections.
+- Updated `packaging/postinstall.sh`, `deploy/php-fpm/walkabout.conf`, and `scripts/install.sh` to include `:/run/dinkydb` in PHP-FPM `open_basedir`, idempotently upgrade existing `/etc/php/*/fpm/pool.d/walkabout.conf` pools, add the `walkabout` user to the `dinkydb` group when present, and cleanly reload or restart active `php*-fpm` services.
+- Fixed DinkyDB SQL compatibility in the bundled `reader` module (`modules/reader/tasks/poll_feeds.php`) by replacing empty double-quoted string literal `""` with `''` in `COALESCE(last_fetched_at, '')` and using `ON CONFLICT DO NOTHING` on DinkyDB.
+
 ## v0.5.5 (2026-12-31)
 - Added native DinkyDB as a first-class Walkabout Core database engine alongside SQLite and MySQL/MariaDB (`Database::driver() === 'dinkydb'`, `Database::isDinky()`, `DinkyConnection`, and `DinkyStatement`).
 - Supported dual DinkyDB transports cleanly: native `dinkydb.so` (`DinkyDb\Client::unix()` / `::tcp()`) in server mode with automatic fallback to embedded `libdinkydb_ffi.so` / `dinkydb_ffi.dll` via PHP `FFI` using parameterized `dinky_exec_params_json()` bindings and PDO-compatible `:name` placeholder translation.

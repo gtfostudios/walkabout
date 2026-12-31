@@ -46,6 +46,8 @@ namespace App\Core {
         public static function isDinky(): bool {}
         public static function isSqlite(): bool {}
         public static function isMysql(): bool {}
+        public static function normalizeDriver(string $driver): string {}
+        public static function createConnection(array $config): \PDO|\App\Core\Database\DinkyConnection {}
         public static function connect(array $config): \PDO|\App\Core\Database\DinkyConnection {}
         public static function getInstance(): \PDO|\App\Core\Database\DinkyConnection {}
         public static function reconnect(): \PDO|\App\Core\Database\DinkyConnection {}
@@ -184,6 +186,8 @@ namespace App\Core\Database {
     {
         public static function connect(array $config): \App\Core\Database\DinkyConnection {}
         public static function detectCapabilities(?string $socket = NULL, ?string $ffiLib = NULL): array {}
+        public static function validateDatabaseName(string $dbName): string {}
+        public static function ensureServerDatabase(string $dbName, array $config = array ()): void {}
         public static function findFfiLibrary(?string $configured = NULL): ?string {}
         public static function translatePlaceholders(string $sql, array $params): array {}
         public function transport(): string {}
@@ -229,6 +233,17 @@ namespace App\Core\Database {
         public function columnCount(): int {}
         public function closeCursor(): bool {}
         public function getIterator(): \Traversable {}
+    }
+
+    /**
+     * Engine-to-engine database migrator (`walkabout db migrate-engine`) with automatic SQLite backups,
+     * DinkyDB server DB auto-creation, FK-safe topological row copy preserving explicit IDs,
+     * exact per-table row-count verification, and atomic `config/config.php` `'db'` block swapping.
+     */
+    final class EngineMigrator
+    {
+        public static function writeConfigDb(array $dbConfig): string {}
+        public static function migrate(array $options): array {}
     }
 
     /**
