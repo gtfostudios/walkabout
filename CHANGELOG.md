@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.5 (2026-12-31)
+- Added native DinkyDB as a first-class Walkabout Core database engine alongside SQLite and MySQL/MariaDB (`Database::driver() === 'dinkydb'`, `Database::isDinky()`, `DinkyConnection`, and `DinkyStatement`).
+- Supported dual DinkyDB transports cleanly: native `dinkydb.so` (`DinkyDb\Client::unix()` / `::tcp()`) in server mode with automatic fallback to embedded `libdinkydb_ffi.so` / `dinkydb_ffi.dll` via PHP `FFI` using parameterized `dinky_exec_params_json()` bindings and PDO-compatible `:name` placeholder translation.
+- Added native DinkyDB Core migrations (`0001_walkabout_core.dinky.sql`, `0002_identity_google_lock.dinky.sql`) and updated `MigrationRunner` to auto-adapt extension `.sqlite.sql` migrations on DinkyDB when an extension does not yet ship `.dinky.sql`.
+- Added an interactive Database Engine picker (DinkyDB default, SQLite, MySQL/MariaDB) and non-interactive `--db-driver`/`--db-mode`/`--db-path`/`--db-socket`/`--db-name`/`--db-host`/`--db-port`/`--db-user`/`--db-pass` flags to `walkabout init`, updating only the `db` block in `config/config.php` while preserving `app.secret_key` and other sections.
+- Updated `walkabout sdk check` migration parity rules to accept `.dinky.sql`, added DinkyDB runtime checks to `walkabout doctor`, and added `dinkydb` to package `Recommends`.
+
 ## v0.5.4 (2026-12-31)
 - Added native OSC 8 clickable terminal hyperlinks (`Ctrl+Click` / `Cmd+Click`, automatically disabled on non-TTY pipes or `NO_COLOR`/`TERM=dumb`) to `walkabout init` and `walkabout auth google` for Google Sign-In verification, Google Auth Platform guide links, and final sign-in URLs.
 - Added short-lived (10-minute) single-line OAuth redirect tokens (`/auth/google/go/{token}`, strictly constrained to Google's OAuth authorize endpoint) so terminal verification links never wrap across lines even in SSH clients without OSC 8 support.

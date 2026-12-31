@@ -1,7 +1,7 @@
 <?php
 
 /**
- * Walkabout Core SDK Stubs (Auto-generated — type signatures only, zero implementation).
+ * Walkabout Core SDK Stubs (Auto-generated - type signatures only, zero implementation).
  * Include in your IDE / static analyzer when developing Walkabout extensions.
  */
 
@@ -34,23 +34,23 @@ namespace App\Core {
     }
 
     /**
-     * Dual-engine PDO database layer supporting SQLite (WAL + STRICT) and MariaDB/MySQL (InnoDB/utf8mb4).
-     *
-     * SQLite is the zero-config default for single-box appliances (e.g. Bunyip DNS UI); MariaDB is
-     * supported for multi-user production deployments.
+     * Multi-engine database layer supporting DinkyDB (native `dinkydb.so` server or embedded FFI),
+     * SQLite (WAL + STRICT), and MariaDB/MySQL (InnoDB/utf8mb4).
      */
     class Database
     {
         public static function enableTelemetry(bool $enabled = true, float $slowThresholdMs = 50.0): void {}
         public static function isConnected(): bool {}
-        public static function tryGetInstance(): ?PDO {}
+        public static function tryGetInstance(): \PDO|\App\Core\Database\DinkyConnection|null {}
         public static function driver(): string {}
+        public static function isDinky(): bool {}
         public static function isSqlite(): bool {}
-        public static function connect(array $config): PDO {}
-        public static function getInstance(): PDO {}
-        public static function reconnect(): PDO {}
+        public static function isMysql(): bool {}
+        public static function connect(array $config): \PDO|\App\Core\Database\DinkyConnection {}
+        public static function getInstance(): \PDO|\App\Core\Database\DinkyConnection {}
+        public static function reconnect(): \PDO|\App\Core\Database\DinkyConnection {}
         public static function disconnect(): void {}
-        public static function query(string $sql, array $params = array ()): PDOStatement {}
+        public static function query(string $sql, array $params = array ()): \PDOStatement|\App\Core\Database\DinkyStatement {}
         public static function transaction(callable $fn): mixed {}
     }
 
@@ -100,7 +100,7 @@ namespace App\Core {
     }
 
     /**
-     * Dual-engine (SQLite + MariaDB) module registry backed by `ExtensionLoader` and `modules` table.
+     * Multi-engine (DinkyDB + SQLite + MariaDB) module registry backed by `ExtensionLoader` and `modules` table.
      * Supports dynamic folder unwrapping (`solo_behavior = 'unwrap'`) for sidebar navigation.
      */
     final class ModuleRegistry
@@ -168,5 +168,81 @@ namespace App\Core {
         public static function issue(int $userId, string $deviceName, array $scopes = array ( 0 => 'core',), int $ttlDays = 90, string $prefix = 'wlk_'): array {}
         public static function verify(string $rawToken, ?string $requiredScope = NULL): ?array {}
         public static function revoke(int $tokenId, int $userId): bool {}
+    }
+}
+
+namespace App\Core\Database {
+
+    /**
+     * PDO-compatible DinkyDB connection supporting both native `dinkydb.so` (`DinkyDb\Client` over
+     * Unix socket/TCP) and embedded `libdinkydb_ffi.so` / `dinkydb_ffi.dll` via PHP `FFI`.
+     *
+     * Contract: matches `crates/dinkydb-ffi/include/dinkydb.h` (`dinky_exec_params_json` + JSON envelope)
+     * and `crates/dinkydb-php` (`DinkyDb\Client::unix()` / `::tcp()`).
+     */
+    class DinkyConnection
+    {
+        public static function connect(array $config): \App\Core\Database\DinkyConnection {}
+        public static function detectCapabilities(?string $socket = NULL, ?string $ffiLib = NULL): array {}
+        public static function findFfiLibrary(?string $configured = NULL): ?string {}
+        public static function translatePlaceholders(string $sql, array $params): array {}
+        public function transport(): string {}
+        public function prepare(string $query, array $options = array ()): \App\Core\Database\DinkyStatement {}
+        public function query(string $query, ?int $fetchMode = NULL, mixed ...$fetchModeArgs): \App\Core\Database\DinkyStatement {}
+        public function exec(string $statement): int|false {}
+        public function lastInsertId(?string $name = NULL): string|false {}
+        public function beginTransaction(): bool {}
+        public function commit(): bool {}
+        public function rollBack(): bool {}
+        public function inTransaction(): bool {}
+        public function getAttribute(int $attribute): mixed {}
+        public function setAttribute(int $attribute, mixed $value): bool {}
+        public function quote(string $string, int $type = 2): string|false {}
+        public function errorCode(): ?string {}
+        public function errorInfo(): array {}
+        public function checkpoint(): int {}
+        public function close(): void {}
+        public function __destruct() {}
+        public function executeTranslated(string $sql, array $params): array {}
+    }
+
+    /**
+     * PDOStatement-compatible statement wrapper for DinkyDB (both native `dinkydb.so` and FFI embedded).
+     *
+     * Implements the statement surface relied upon by Walkabout Core and extensions:
+     * `bindValue`, `bindParam`, `execute`, `fetch`, `fetchAll`, `fetchColumn`, `rowCount`,
+     * `columnCount`, `setFetchMode`, `closeCursor`, and `IteratorAggregate`.
+     *
+     * @implements IteratorAggregate<int, mixed>
+     */
+    class DinkyStatement
+    {
+        public function __construct(\App\Core\Database\DinkyConnection $connection, string $sql, int $defaultFetchMode = 2) {}
+        public function bindValue(string|int $param, mixed $value, int $type = 2): bool {}
+        public function bindParam(string|int $param, mixed &$var, int $type = 2, int $maxLength = 0, mixed $driverOptions = NULL): bool {}
+        public function execute(?array $params = NULL): bool {}
+        public function setFetchMode(int $mode, mixed ...$args): bool {}
+        public function fetch(int $mode = 0, int $cursorOrientation = 0, int $cursorOffset = 0): mixed {}
+        public function fetchAll(int $mode = 0, mixed ...$args): array {}
+        public function fetchColumn(int $column = 0): mixed {}
+        public function rowCount(): int {}
+        public function columnCount(): int {}
+        public function closeCursor(): bool {}
+        public function getIterator(): \Traversable {}
+    }
+
+    /**
+     * Multi-engine (DinkyDB + SQLite + MariaDB) migration runner with per-extension tracking and file locking.
+     *
+     * Supports engine-specific SQL files (`NNNN_name.dinky.sql` / `NNNN_name.sqlite.sql` / `NNNN_name.mysql.sql`)
+     * as well as PHP migration classes (`NNNN_name.php`) in both Core and `extensions/<slug>/migrations/`.
+     * When running on DinkyDB, extensions that do not yet ship `.dinky.sql` automatically fall back to
+     * `.sqlite.sql` with SQLite-only `STRICT` stripped and `INTEGER PRIMARY KEY` upgraded to `AUTO_INCREMENT`.
+     */
+    class MigrationRunner
+    {
+        public function __construct(\PDO|\App\Core\Database\DinkyConnection $pdo, ?string $migrationsPath = NULL) {}
+        public function run(bool $dryRun = false): array {}
+        public static function adaptSqliteSqlForDinky(string $sql): string {}
     }
 }

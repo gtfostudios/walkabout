@@ -2470,19 +2470,20 @@ Database	meta	fqcn	App\Core\Database	class
 Database	meta	replaces	new PDO(), raw SQLite/MySQL connections	Use Core API instead of raw PHP primitive
 Database	method	enableTelemetry	Database::enableTelemetry($enabled = true, $slowThresholdMs = 50): void	-
 Database	method	isConnected	Database::isConnected(): bool	-
-Database	method	tryGetInstance	Database::tryGetInstance(): ?PDO	-
-Database	method	driver	Database::driver(): string	Active PDO driver: `'sqlite'` or `'mysql'`.
+Database	method	tryGetInstance	Database::tryGetInstance(): PDO|DinkyConnection|null	-
+Database	method	driver	Database::driver(): string	Active database driver: `'dinkydb'`, `'sqlite'`, or `'mysql'`.
+Database	method	isDinky	Database::isDinky(): bool	-
 Database	method	isSqlite	Database::isSqlite(): bool	-
-Database	method	connect	Database::connect($config): PDO	Establish the singleton PDO connection from typed DB config.
-Database	method	getInstance	Database::getInstance(): PDO	-
-Database	method	reconnect	Database::reconnect(): PDO	-
+Database	method	isMysql	Database::isMysql(): bool	-
+Database	method	connect	Database::connect($config): PDO|DinkyConnection	Establish the singleton database connection from typed DB config.
 Database	rule	avoid	Never instantiate new PDO() directly or interpolate variables into SQL; never ALTER/DROP Core tables.	-
 Database	example	php	$rows = \App\Core\Database::query('SELECT id, name FROM ext_items WHERE user_id = ?', [$uid])->fetchAll();	-
 MigrationRunner	meta	kind	php	db
 MigrationRunner	meta	fqcn	App\Core\Database\MigrationRunner	class
 MigrationRunner	meta	replaces	manual schema.sql imports	Use Core API instead of raw PHP primitive
 MigrationRunner	method	run	MigrationRunner->run($dryRun = false): array	Run all pending Core and enabled extension migrations under an exclusive file lock.
-MigrationRunner	rule	avoid	Always ship paired NNNN_name.sqlite.sql and NNNN_name.mysql.sql files; never ALTER Core tables.	-
+MigrationRunner	method	adaptSqliteSqlForDinky	MigrationRunner::adaptSqliteSqlForDinky($sql): string	Adapt a SQLite extension migration script for DinkyDB: strips trailing SQLite-only `STRICT` table option and normaliz...
+MigrationRunner	rule	avoid	Always ship paired NNNN_name.sqlite.sql and NNNN_name.mysql.sql files (optional .dinky.sql; .sqlite.sql auto-adapts on DinkyDB); never ALTER Core tables.	-
 MigrationRunner	example	php	$applied = (new \App\Core\Database\MigrationRunner(\App\Core\Database::getInstance()))->run();	-
 DateTimeHelper	meta	kind	php	format
 DateTimeHelper	meta	fqcn	App\Core\DateTimeHelper	class
