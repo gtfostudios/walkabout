@@ -127,6 +127,28 @@ namespace App\Core {
     }
 
     /**
+     * Declarative zero-dependency task scheduler for Walkabout Core and extensions.
+     *
+     * Replaces ad-hoc per-module system cron jobs with one unified `walkabout schedule run` tick
+     * driven by `walkabout-scheduler.timer`. Tasks are discovered from:
+     *   1. Built-in Core maintenance tasks (`core:sessions-prune`, `core:tokens-prune`)
+     *   2. Extension `manifest.json` `"schedules"` entries
+     *   3. Dynamic `EventBus::apply('scheduler.tasks', $tasks)` filters
+     *
+     * Per-task non-blocking `flock()` prevents overlapping runs; run state persists in
+     * `storage/scheduler-state.json` (atomic temp-file + rename) to avoid DB lock contention.
+     */
+    final class Scheduler
+    {
+        public static function tasks(): array {}
+        public static function status(?int $now = NULL): array {}
+        public static function run(?string $onlyTask = NULL, bool $force = false, ?int $now = NULL): array {}
+        public static function matchesCron(string $expr, int $timestamp): bool {}
+        public static function pruneSessions(array $context = array ()): array {}
+        public static function pruneApiTokens(array $context = array ()): array {}
+    }
+
+    /**
      * Lightweight view renderer supporting both Core views (`admin/dashboard`)
      * and extension views (`@ext:<slug>/<view>`), wrapped in the Walkabout HTML shell.
      */

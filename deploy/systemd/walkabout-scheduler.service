@@ -1,0 +1,19 @@
+[Unit]
+Description=Walkabout Core Declarative Task Scheduler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=walkabout
+Group=walkabout
+Environment=WALKABOUT_ROOT=/var/www/walkabout
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/www/walkabout/storage /var/www/walkabout/config
+ExecStart=/usr/bin/flock -n /var/www/walkabout/storage/locks/scheduler.lock /usr/bin/walkabout schedule run

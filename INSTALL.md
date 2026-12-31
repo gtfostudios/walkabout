@@ -9,7 +9,22 @@ Walkabout runs on Linux with PHP 8.3+ (PHP 8.4/8.5 recommended) and either [drop
 - `dropbear-httpd` (recommended, ~20 MiB RAM, native HTTP/3) or Apache 2.4
 - Optional: `cloudflared` if exposing Walkabout via Cloudflare Tunnel
 
-## Quick Install
+## Quick Install (APT - Recommended on Ubuntu/Debian)
+
+```bash
+# Install Walkabout Core CLI, sealed PHAR, unified scheduler timer, and dropbear-httpd
+sudo apt-get update
+sudo apt-get install -y dropbear-httpd walkabout
+
+# Verify your environment and built-in scheduled tasks
+sudo -u walkabout WALKABOUT_ROOT=/var/www/walkabout walkabout doctor
+sudo -u walkabout WALKABOUT_ROOT=/var/www/walkabout walkabout schedule list
+
+# Create your first admin account (password read from STDIN)
+printf '%s' 'strong-passphrase' | sudo -u walkabout WALKABOUT_ROOT=/var/www/walkabout walkabout user add admin admin@example.com --password-stdin --admin
+```
+
+## Script Install (Any Linux Distro)
 
 ```bash
 # Clone and run the installer (auto-installs PHP 8.3+, walkabout CLI, walkabout-core.phar, and dropbear-httpd)
@@ -19,9 +34,6 @@ sudo bash scripts/install.sh /var/www/walkabout
 
 # Verify your environment
 WALKABOUT_ROOT=/var/www/walkabout walkabout doctor
-
-# Create your first admin account (password read from STDIN)
-printf '%s' 'strong-passphrase' | WALKABOUT_ROOT=/var/www/walkabout walkabout user add admin admin@example.com --password-stdin --admin
 ```
 
 ## Web Server Configuration
