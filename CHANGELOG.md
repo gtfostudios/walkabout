@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.0 (2026-12-31)
+- Made the Rust `walkabout` CLI cross-platform (`linux` `amd64`/`arm64` and `windows` `x86_64`) with zero external crates and `#![forbid(unsafe_code)]`.
+- Added declarative cross-platform module dependency provisioning (`walkabout module provision <slug> [--mode local|remote] [--dry-run] [-y]` and `walkabout module doctor <slug>`, plus `--with-deps` on `walkabout module install`) covering `apt`, `dnf`, `apk`, `pacman`, `winget`, `choco`, GTFO package repos, `openssh_server` (`sshd`), firewall ports (`ufw`/`firewalld`/Windows Firewall), `sysctl`, and system services.
+- Added Windows `x86_64` portable release bundle packaging (`packaging/windows/install.ps1` and `uninstall.ps1`) with Windows Task Scheduler (`\Walkabout\Scheduler`) parity.
+
 ## v0.2.0 (2026-12-31)
 - Added declarative Core task scheduler (`App\Core\Scheduler`) with built-in session and API token pruning, extension `manifest.json` `"schedules"` discovery, `scheduler.tasks` EventBus hook, 5-field UTC cron expressions, and per-task `flock` locking.
 - Added `walkabout schedule list` and `walkabout schedule run [--task <owner:id>] [--force]` CLI commands.
