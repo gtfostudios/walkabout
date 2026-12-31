@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "walkabout": {
+      "command": "walkabout",
+      "args": ["mcp"]
+    }
+  }
+}
