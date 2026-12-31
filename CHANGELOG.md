@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.2 (2026-12-31)
+- Auto-discovered standard installed Walkabout roots (`/var/www/walkabout`, `/srv/walkabout`, `/opt/walkabout`, and Windows `%ProgramData%\Walkabout` / `%LOCALAPPDATA%\Walkabout`) in the `walkabout` CLI so `walkabout init`, `walkabout setup-token`, and other commands work from any directory without `WALKABOUT_ROOT`.
+- Automatically dropped privileges via `runuser` when running `sudo walkabout <cmd>` against a service-user-owned install (preventing root-owned SQLite WAL/config files) and added actionable permission guidance when invoked unprivileged.
+
 ## v0.4.1 (2026-12-31)
 - Fixed Debian/Ubuntu package `postinstall.sh` to enable required PHP extensions (`phar`, `pdo`, `pdo_sqlite`, `sqlite3`, `curl`, `mbstring`) in both `fpm` and `cli` SAPIs when present in `mods-available`, restarting `php-fpm` when FPM modules change so first-run `/setup` never hits `503 Database connection failed` on hosts with stripped FPM configs.
 - Added `php-curl` to Debian package `Recommends` for Google OIDC HTTPS requests.
