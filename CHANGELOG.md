@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.4 (2026-12-31)
+- Made Google Sign-In only (no web password prompt; random unguessable hash + `password_login_disabled = 1`) the default choice in `walkabout init` and `/setup`, and automatically hid the `/login` password form when all active users are Google-only.
+- Enforced strict handle-only usernames (`^[A-Za-z][A-Za-z0-9_-]{2,31}$`) in `walkabout init`, `walkabout user add`, and `/setup`, immediately rejecting email addresses and domains (`@`, `.`) with a clear re-prompt error.
+- Removed generic `Walkabout`, `http://localhost`, and `admin` auto-defaults from first-run prompts so new operators explicitly set their own site name, URL, and username.
+
 ## v0.4.3 (2026-12-31)
 - Reset `TMPDIR`/`TMP`/`TEMP`/`TEMPDIR` to `/tmp` when `walkabout` drops root privileges via `runuser`, fixing PHP Phar decompression failures on hosts hardened with `libpam-tmpdir` (`/tmp/user/0`).
 
