@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.0 (2026-12-31)
+- Added terminal-first onboarding wizard (`walkabout init`) with hidden cross-platform password prompts (Linux/Windows) and optional terminal Google OAuth 2.0 verification (PKCE loopback + SSH copy-paste code/URL, RFC 8628 Device Flow, or deferred first-login lock-in).
+- Added one-time Setup Claim Token (`walkabout setup-token [--rotate]`) printed automatically by `walkabout setup` / package installs while `users === 0`, gating the browser first-run `/setup` wizard against unauthorized takeovers and permanently returning `404` once the initial admin exists.
+- Added Core Google OIDC sign-in (`/auth/google`, `/auth/google/callback`, `/auth/google/cli-code`) and `/admin/settings/identity` with encrypted client secret storage (`App\Core\Crypto`), immutable `google_sub` first-login verification & lock-in, optional web Google-SSO-only enforcement, and CLI break-glass recovery (`walkabout user unlock-password`).
+
 ## v0.3.1 (2026-12-31)
 - Fixed RFC 9110 §9.3.2 `HEAD` request handling in `App\Core\Router::dispatch()` so `HEAD` requests match `GET` routes and emit identical status/headers without a response body.
 
