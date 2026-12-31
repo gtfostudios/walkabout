@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.3 (2026-12-31)
+- Fixed `walkabout-ui.min.js` startup crash caused by ESM import hoisting running vendor widgets before `window.FloatingUIDOM` was initialized, restoring `CopyButton` clipboard copying and auto-dismissing `Toast` notifications across all Walkabout Core pages.
+- Added an automated JS runtime smoke check to `scripts/build_ui_assets.sh` verifying zero top-level exceptions, `window.WalkaboutCopy`, `window.showToast`, and delegated click-to-copy behavior on every build.
+- Tidied `/auth/google/cli-code` layout: widened the card (`max-w-2xl`) with tighter default padding to eliminate unnecessary line wrapping, matched the verification code font size to surrounding body copy (`14px`), and tuned copy toast auto-dismiss to 3 seconds with theme-native toast styling.
+
 ## v0.5.2 (2026-12-31)
 - Bundled Walkabout's self-hosted `Google Sans Flex` and `Google Sans Code` fonts (`public/assets/css/fonts.css` + `public/assets/fonts/*.woff2`) inside `walkabout-core.phar` and loaded them in both `standalone.phtml` and `app.phtml` layouts.
 - Raised readable body typography across Walkabout Core components: `Card` (`default`/`lg` subheaders now `14px`/`16px` without aggressive truncation), standard `Alert` descriptions (`14px`), and `CopyButton` (`snippet` variant now honors `'size' => 'md'|'lg'` up to `16px` monospace and uses Tailwind named group `group/copy` so enclosing `Card` hovers never leak accent color onto the copy button).
