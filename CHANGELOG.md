@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.1 (2026-12-31)
+- Added Walkabout's standalone AI-friendly SDK toolkit inside the zero-dependency Rust `walkabout` CLI (`walkabout sdk search|get|blueprint|new|check|routes|db|errors` with Human, `--json`, and compact `--ai` TSV modes, multi-symbol Mentor Cards, and Levenshtein typo suggestions).
+- Added a sub-10ms deterministic `PostToolUse` guardrail (`walkabout hook post-edit`) enforcing 31 Walkabout `UI-*`, `PHP-*`, and `EXT-*` anti-reinvention and extension-boundary rules with inline override support.
+- Added a zero-dependency read-only stdio JSON-RPC 2.0 MCP server (`walkabout mcp`) exposing 7 live and static SDK tools returning compact `--ai` TSV payloads.
+- Added deterministic `docs/ai/` generation (`items.tsv`, `cards.tsv`, `blueprints.tsv`, `llms.txt`, and a 3.7 KB passive `existence-map.md` spliced into `AGENTS.md`) plus a standalone public plugin under `plugin/`.
+
 ## v0.5.0 (2026-12-31)
 - Bundled Walkabout Core's compiled UI stylesheet (`public/assets/css/walkabout-ui.css`, Tailwind v4 + semantic design tokens) and component JS runtime (`public/assets/js/walkabout-ui.min.js`, powering `CopyButton`, `Toast`, `Alert`, `Dialog`, `Popconfirm`, `Input` password toggle, and Floating UI) inside `walkabout-core.phar`.
 - Updated `walkabout update` to extract the full `public/` tree (`index.php` + `assets/*`) atomically per release so static Core UI assets stay in lockstep with upgrades and rollbacks.
