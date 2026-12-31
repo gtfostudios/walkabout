@@ -1,0 +1,27 @@
+# Walkabout Extension SDK
+
+Walkabout ships an embedded offline SDK index and static checker inside the `walkabout` CLI so developers and coding agents build compliant extensions under `extensions/<slug>/` without modifying Walkabout Core.
+
+## Quick Commands
+
+- `walkabout sdk blueprint [archetype] --ai`: Print the canonical UI component, Core PHP, and guard stack for `settings-page`, `crud-table`, `dashboard`, `modal-form`, `background-module`, or `cli-extension`.
+- `walkabout sdk search <query> [--kind ui|php|event|token|blueprint] --ai`: Search across 140 UI components, 47 Core PHP APIs/helpers, 12 EventBus hooks, 5 design token groups, and 6 blueprints.
+- `walkabout sdk get <Name1> [Name2...] --ai`: Fetch compact Mentor Cards (methods, defaults, options, rules, and 1 copy-paste PHP example) in one call.
+- `walkabout sdk new <slug> --preset crud|settings|dashboard|service|cli`: Scaffold a compliant extension under `extensions/<slug>/`.
+- `walkabout sdk check [target|--diff] --ai`: Validate `.phtml`, `.php`, `manifest.json`, and SQL migrations against `UI-*`, `PHP-*`, and `EXT-*` rules plus `php -l`.
+- `walkabout hook post-edit`: Sub-10ms PostToolUse write-time guardrail for coding agents.
+- `walkabout mcp`: Zero-dependency read-only stdio JSON-RPC 2.0 MCP server exposing the same SDK and live introspection tools.
+
+## Machine-Readable Index Files
+
+- `docs/ai/items.tsv`: 7-column unified index (`kind`, `name`, `family`, `replaces`, `call`, `fqcn`, `summary`).
+- `docs/ai/cards.tsv`: 5-column Mentor Card rows (`name`, `section`, `key`, `value`, `note`).
+- `docs/ai/blueprints.tsv`: 5-column archetype recipes (`archetype`, `role`, `target`, `call`, `avoid`).
+- `docs/ai/existence-map.md`: Compact passive index (<= 4 KB) spliced into `AGENTS.md`.
+
+## Hard Extension Boundaries
+
+- Never edit `current/` or `walkabout-core.phar`; keep all extension code under `extensions/<slug>/`.
+- Never `ALTER` or `DROP` Core database tables; own sidecar tables with paired `NNNN_name.sqlite.sql` and `NNNN_name.mysql.sql` migrations.
+- Never write raw `<button>`, `<input>`, `<select>`, `<textarea>`, `<table>`, `<dialog>`, inline `on*=` handlers, `<script>` without `csp_nonce()`, or hardcoded hex colors in `.phtml` views.
+- Never call `move_uploaded_file()`, `new PDO()`, `session_start()`, or raw `header('Content-Type: application/json')`; use `FileStore`, `Database`, `Auth`, and `Json`/`HttpResponse`.

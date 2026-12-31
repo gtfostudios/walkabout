@@ -1,0 +1,48 @@
+archetype	role	target	call	avoid
+settings-page	shell	ModuleHeader	ModuleHeader::render(['title' => 'Settings', 'icon' => 'settings'])	No Back links or status chips in actions slot
+settings-page	container	Tabs	Tabs::render($tabs, ['variant' => 'line', 'compact' => true])	No duplicate Settings tab if gear button opens Dialog
+settings-page	grouping	SettingGroup	SettingGroup::render(['title' => 'General', 'content' => $fields])	No nested floating glass cards around forms (UI-FORM-GLASS-BOX)
+settings-page	controls	Input / Select / SwitchControl	Input::render('api_url', ['label' => 'Endpoint'])	No raw <input>, <select>, or <textarea> elements
+settings-page	submit	Button::save	Button::save()	Max 1 primary CTA per form; include CSRF::field()
+settings-page	security	CSRF + Validator	CSRF::verify($_POST['csrf_token'] ?? '') && Validator::make($_POST, $rules)	Never skip CSRF verification or trust unvalidated $_POST
+settings-page	storage	Setting	Setting::set('my_mod_key', $val)	Prefix keys with extension slug; never ALTER Core settings schema
+settings-page	hook	admin.settings.tabs	EventBus::listen('admin.settings.tabs', fn($t) => [...$t, $myTab])	Never edit Core admin settings templates
+settings-page	feedback	Alert::flash	Alert::flash('Settings saved.', 'success')	No inline green alert boxes for transient CRUD confirmations
+crud-table	shell	ModuleHeader	ModuleHeader::render(['title' => 'Items', 'icon' => 'table', 'actions' => $addBtn])	Wrap 2+ header actions in joined ButtonGroup
+crud-table	metrics	Stat::strip	Stat::strip([['label' => 'Total', 'value' => (string)$total, 'icon' => 'layers']])	Keep Stat::strip() dot-free; do not duplicate tab counts
+crud-table	toolbar	SearchField + Select + Button	SearchField::render('q', ['size' => 'sm'])	No permanent multi-field Add form card parked above Table
+crud-table	table	Table	Table::render($headers, $rows, ['mobile' => '@2xl'])	No raw <table>, no rounded-* wrapper (UI-TABLE-ROUNDED/UI-TABLE-BOXED)
+crud-table	row-actions	ButtonGroup + Button::delete	Table::actionsCell(ButtonGroup::render($btns, ['variant' => 'joined']))	Center Actions column; use size=icon-sm + tooltip; no inline destructive fill
+crud-table	empty	EmptyState	EmptyState::render(['icon' => 'inbox', 'title' => 'No items'])	Provide actionable empty state when row list is empty
+crud-table	pagination	Paginator + Pagination	Paginator::fromQuery($total, $page, 25)	Never compute manual OFFSET/LIMIT math
+crud-table	modal	Dialog	Dialog::render(['id' => 'item-modal', 'title' => 'Add Item', 'content' => $form])	Render once at view bottom outside Table rows; hoist hidden forms
+crud-table	data	Database + MigrationRunner	Database::query('SELECT ... FROM ext_my_items WHERE id = ?', [$id])	No new PDO(); ship paired .sqlite.sql + .mysql.sql migrations
+dashboard	shell	ModuleHeader	ModuleHeader::render(['title' => 'Overview', 'icon' => 'layout-dashboard', 'meta' => $freshnessChip])	Place freshness chips in meta slot, never in actions
+dashboard	kpis	Stat::strip	Stat::strip($kpis, ['align' => 'center'])	Use ui-kpi-value tabular-nums; do not nest glowing Stat inside Card
+dashboard	layout	BentoGrid / Grid	BentoGrid::render($tiles)	Use @container breakpoints inside <main class="@container">
+dashboard	charts	Chart + SparklineTile	Chart::render('line', $series, ['height' => 240])	Use semantic Chart::PALETTE; never hardcode hex colors
+dashboard	lists	ListGroup / Timeline	ListGroup::render($events, ['variant' => 'segmented'])	Avoid nested cards inside list items
+dashboard	status	Chip / StatusDot	Chip::render('Degraded', ['variant' => 'warning'])	Reserve status Chips for exceptions, not every healthy row
+dashboard	caching	Cache::remember	Cache::remember('ext:my-mod:v1:dash', 60, fn() => $compute())	Use versioned key prefix; never call raw apcu_fetch()
+dashboard	dates	format_human_date()	format_human_date($row['ts'], ['include_time' => true])	Never call raw date() for viewer-facing timestamps
+modal-form	overlay	Dialog	Dialog::render(['id' => 'create-modal', 'title' => 'New Entry', 'content' => $body, 'footer' => $footer])	No raw <dialog> or <div class="fixed inset-0"> overlays (UI-RAW-DIALOG)
+modal-form	trigger	Button	Button::render('New', ['variant' => 'tonal', 'attributes' => 'data-dialog-trigger="create-modal"'])	No inline onclick= attributes (UI-INLINE-ONCLICK)
+modal-form	fields	Field + Input + Select	Input::render('name', ['label' => 'Name', 'required' => true])	Stack form bodies with flex flex-col gap-4; always pass label
+modal-form	uploads	FileUpload + FileStore	FileUpload::render('file', ['accept' => '.pdf,.png'])	Never use move_uploaded_file() or trust $_FILES[type] (PHP-RAW-UPLOAD)
+modal-form	footer	Button::save + ghost Cancel	Button::render('Cancel', ['variant' => 'ghost', 'attributes' => 'data-dialog-close']) . Button::save()	Max 1 primary CTA; use solid destructive ONLY on final confirm dialogs
+modal-form	security	CSRF + csp_nonce()	CSRF::field() // and <script nonce="<?= csp_nonce() ?>">	Never emit <script> without csp_nonce() (UI-CSP-NONCE)
+modal-form	validation	Validator + Json	Validator::make($in, $rules) // Json::encode(['ok' => true])	Never call raw header(application/json) or json_encode without throw
+background-module	manifest	manifest.json	{"slug":"my-sync","name":"My Sync","version":"0.1.0","namespace":"WalkaboutExt\\MySync\\","bootstrap":"bootstrap.php","migrations_dir":"migrations"}	Keep all files under extensions/<slug>/; never touch current/
+background-module	schedule	scheduler.tasks	EventBus::listen('scheduler.tasks', fn($t) => [...$t, ['name' => 'my-sync:run', 'cron' => '*/10 * * * *', 'handler' => ...]])	Do not install unmanaged host crontab entries
+background-module	cleanup	user.deleted	EventBus::listen('user.deleted', fn($p) => Database::query('DELETE FROM ext_my_sync WHERE user_id = ?', [(int)$p['user_id']]))	Never ALTER Core users table to add extension columns
+background-module	migrations	MigrationRunner	migrations/001_init.sqlite.sql + migrations/001_init.mysql.sql	Always provide paired sqlite + mysql migrations (EXT-MIGRATION-PARITY)
+background-module	caching	Cache / CompiledPhpCache	Cache::throttle('my-sync:run', 1, 60)	Never call raw apcu_store() without CLI fallback
+background-module	secrets	Crypto + Setting	Crypto::encrypt($token, Crypto::deriveKey('my-sync'))	Never store plaintext secrets or hardcode fallback keys
+background-module	logging	Logger	Logger::info('my-sync.completed', ['processed' => $n])	Never call raw error_log() or log raw credentials
+cli-extension	manifest	manifest.json	{"slug":"my-cli","cli":"cli.php","namespace":"WalkaboutExt\\MyCli\\","src_dir":"src"}	Declare cli.php in manifest.json; keep PSR-4 namespace matching src_dir
+cli-extension	entry	cli.php	extensions/<slug>/cli.php dispatched by Walkabout Core CLI runtime	Do not require walkabout-core.phar internals directly
+cli-extension	config	Config + Setting	Config::storagePath('my-cli') // Setting::get('my_cli_mode', 'auto')	Never hardcode absolute host paths
+cli-extension	database	Database	Database::transaction(fn($pdo) => ...)	Never instantiate new PDO(); keep queries SQLite + MariaDB compatible
+cli-extension	files	FileStore	FileStore::writeAtomic($path, $bytes)	Never write non-atomic partial state files
+cli-extension	output	Json	Json::encode(['status' => 'ok', 'count' => $n])	Emit structured stdout and diagnostics on stderr only
+cli-extension	auth	ApiToken	ApiToken::verify($token)	Reuse Core ApiToken scopes for remote/API automation

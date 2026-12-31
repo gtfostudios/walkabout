@@ -1,0 +1,16 @@
+{
+  "walkabout-post-edit": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "walkabout hook post-edit",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,211 @@
+kind	name	family	replaces	call	fqcn	summary
+ui	Accordion	navigation	-	Accordion::render($items, $options = [])	App\Core\Components\Accordion	Multi-item expandable FAQ or grouped sections built on native HTML5 `<details>/<summary>`.
+ui	ActionBar	actions	-	ActionBar::render($items, $options = [])	App\Core\Components\ActionBar	Full-width editor or document toolbar with joined controls on the left and open trailing space.
+ui	ActionDock	actions	-	ActionDock::render($items, $options = [])	App\Core\Components\ActionDock	Floating or inline pill command bar for multi-select bulk actions or quick media controls.
+ui	Alert	feedback	flash/status banner <div>	Alert::render($options = [])	App\Core\Components\Alert	Persistent inline status banners for errors, warnings, success, or contextual info inside a page or card.
+ui	AspectRatio	layout	-	AspectRatio::render($contentOrOptions, $options = [])	App\Core\Components\AspectRatio	Lock responsive media, video, or map embeds to a fixed aspect ratio (`16:9`, `4:3`, `1:1`, `21:9`, `9:16`).
+ui	AsyncImage	media	-	AsyncImage::render($options = [])	App\Core\Components\AsyncImage	Thumbnails, avatars, covers, and remote feed images that may load slowly.
+ui	AudioPlayer	media	-	AudioPlayer::render($src, $options = [])	App\Core\Components\AudioPlayer	Inline audio playback (`card`, `mini`, `tts`, `live`, or Video.js v10 `skin`).
+ui	Avatar	display	-	Avatar::render($options = [])	App\Core\Components\Avatar	User profile photos, initials fallbacks, or presence indicators in lists, headers, and chat threads.
+ui	AvatarGroup	display	-	AvatarGroup::render($items, $options = [])	App\Core\Components\AvatarGroup	Overlapping stack of user avatars showing participants or team members with a trailing `+N` overflow badge.
+ui	Badge	display	count/status badge <span>	Badge::render($childHtml, $options = [])	App\Core\Components\Badge	Overlay unread counters, short labels, or presence dots anchored to the corner of an icon or avatar.
+ui	BentoGrid	layout	-	BentoGrid::render($options = [])	App\Core\Components\BentoGrid	Asymmetric feature showcase grid with configurable column and row spans.
+ui	Blockquote	display	-	Blockquote::render($quote, $options = [])	App\Core\Components\Blockquote	Highlighted pull quotes, testimonials, or cited excerpts inside editorial prose or cards.
+ui	Breadcrumbs	navigation	-	Breadcrumbs::render($items, $options = [])	App\Core\Components\Breadcrumbs	Hierarchical path trail placed in the body sub-header directly beneath `ModuleHeader`.
+ui	Button	actions	<button>, <a> styled as button	Button::render($label, $options = [])	App\Core\Components\Button	All interactive actions and button-styled links (`Button::save()` for Save CTAs, `Button::delete()` for trash triggers).
+ui	ButtonGroup	actions	-	ButtonGroup::render($items, $options = [])	App\Core\Components\ButtonGroup	Fuse 2+ related header, toolbar, or row actions (`variant="joined"` or `"connected"`, `gap: 0`).
+ui	Calendar	forms	-	Calendar::render($name, $options = [])	App\Core\Components\Calendar	Interactive month-grid date picker with month/year navigation.
+ui	Card	display	bordered panel <div>	Card::render($options = [])	App\Core\Components\Card	Primary raised container (`bg-surface-raised`) for detail panels and distinct dashboard sections (not glass-boxed forms or tables).
+ui	Carousel	media	-	Carousel::render($items, $options = [])	App\Core\Components\Carousel	Horizontal swipeable slide deck with optional prev/next controls and dot indicators.
+ui	Chart	metrics	-	Chart::render($type, $data, $config, $options = [])	App\Core\Components\Chart	Interactive responsive SVG chart (`area`, `line`, `bar`, `pie`, `donut`) with semantic theme-token palette.
+ui	Checkbox	forms	<input type="checkbox">	Checkbox::render($name, $options = [])	App\Core\Components\Checkbox	Multi-select boolean choices or agreement checkboxes inside forms and filters.
+ui	Chip	display	status pill <span>	Chip::render($label, $options = [])	App\Core\Components\Chip	Compact inline pill for status exceptions/alerts OR interactive category/topic taxonomy tags (`tonal`, `info`, `success`, `warning`, `mention`).
+ui	CodeBlock	display	-	CodeBlock::render($codeOrOptions, $options = [])	App\Core\Components\CodeBlock	Multi-line code snippets, shell commands (`terminal=true`), JSON payloads, or log output (`variant="log"`).
+ui	Collapsible	navigation	-	Collapsible::render($options = [])	App\Core\Components\Collapsible	Tuck optional details, secondary guidance, or nested tree branches out of sight until requested.
+ui	ColorPicker	forms	-	ColorPicker::render($name, $options = [])	App\Core\Components\ColorPicker	Interactive hex/HSL color picker for arbitrary custom colors.
+ui	ColorSwatch	display	-	ColorSwatch::render($name, $options = [])	App\Core\Components\ColorSwatch	Preset palette selector card with named swatches and live preview label.
+ui	Combobox	forms	-	Combobox::render($name, $options = [])	App\Core\Components\Combobox	Searchable dropdown (static or async URL) for selecting from long option lists (20+ items).
+ui	CommandK	actions	-	CommandK::render($options = [])	App\Core\Components\CommandK	Global Ctrl+K / Cmd+K command palette modal for quick navigation and actions.
+ui	ComparisonSlider	media	-	ComparisonSlider::render($options = [])	App\Core\Components\ComparisonSlider	Interactive Before/After image or content split-view slider.
+ui	ComponentDemo	display	-	ComponentDemo::render($title, $description, $content, $code, $id, $options = [])	App\Core\Components\ComponentDemo	🧱 WALKABOUT UI COMPONENT PREVIEW GOLD STANDARD TEMPLATE 🧱 This class serves as the official template and standard for all component previews in Walkabout.
+ui	ComponentGuard	internal	-	ComponentGuard::warn($component, $issue)	App\Core\Components\ComponentGuard	Internal runtime contract warning reporter called by UI components - not rendered directly in views.
+ui	ConfirmHoldButton	actions	window.confirm() destructive click	ConfirmHoldButton::render($label, $options = [])	App\Core\Components\ConfirmHoldButton	Press-and-hold destructive trigger to confirm dangerous actions without opening a modal.
+ui	ConnectionCard	display	-	ConnectionCard::render($options = [])	App\Core\Components\ConnectionCard	Connection endpoint cards for shares, mail servers, SIP trunks, or API credentials with copyable rows.
+ui	Container	layout	-	Container::render($contentOrOptions, $options = [])	App\Core\Components\Container	Standardized max-width page body wrapper (`max-w-3xl`, `4xl`, `5xl`, `6xl`, `7xl`, or `fluid`) with `px-3 sm:px-6`.
+ui	ContextMenu	actions	-	ContextMenu::render($triggerHtml, $items, $options = [])	App\Core\Components\ContextMenu	Right-click contextual action menu attached to a target zone.
+ui	CopyButton	actions	-	CopyButton::render($valueOrOptions, $options = [])	App\Core\Components\CopyButton	One-click copy for hashes, IDs, filenames, CLI commands, or short inline snippets.
+ui	DataTable	data-tables	<table> (sortable/filterable)	DataTable::render($columns, $data, $options = [])	App\Core\Components\DataTable	Interactive client-side sortable, filterable, paginated table for rich datasets.
+ui	DateField	forms	<input type="date">	DateField::render($name, $options = [])	App\Core\Components\DateField	Keyboard-friendly segmented date (and optional time) input field.
+ui	DescriptionList	display	-	DescriptionList::render($options = [])	App\Core\Components\DescriptionList	Key-value metadata specs (device details, account summary, DNS/cert fields) with hairline dividers.
+ui	Dialog	overlays	<dialog>, custom modal div	Dialog::render($options = [])	App\Core\Components\Dialog	Accessible native `<dialog>` modal for forms/confirmations (`sm`-`xl`), split-pane hubs (`size="viewport", headerless=true`), or readers (`size="reading", headerless=true`).
+ui	Drawer	overlays	custom slide-over modal div	Drawer::render($options = [])	App\Core\Components\Drawer	Slide-over edge panel built on native HTML5 `<dialog>` for mobile menus, filters, or secondary inspection.
+ui	Dropdown	actions	-	Dropdown::render($triggerHtml, $items, $options = [])	App\Core\Components\Dropdown	Compact floating action menus triggered by a button or avatar (row menus, account menus, view options).
+ui	DropzoneUploader	forms	<input type="file"> multi-file dropzone	DropzoneUploader::render($options = [])	App\Core\Components\DropzoneUploader	Async multi-file chunked uploader with drag-and-drop, clipboard paste, URL import, and conflict dialogs.
+ui	EmptyState	display	-	EmptyState::render($options = [])	App\Core\Components\EmptyState	Show when a table, list, folder, or filtered view has zero items to display.
+ui	FeedbackIcon	feedback	-	FeedbackIcon::render($variant, $options = [])	App\Core\Components\FeedbackIcon	Pure-CSS animated success, error, warning, or celebration icon for confirmation states.
+ui	Field	forms	-	Field::render($options = [])	App\Core\Components\Field	Semantic form field wrapper grouping a label, input control, helper description, and error state.
+ui	Figure	display	-	Figure::render($options = [])	App\Core\Components\Figure	Semantic `<figure>/<figcaption>` frame for diagrams, screenshots, and attributed media.
+ui	FileExplorer	data-tables	folder/file card grids	FileExplorer::render($items, $options = [])	App\Core\Components\FileExplorer	One-item-per-line folder/file explorer table with welded toolbar, clickable links, `.ui-filename-truncate`, `window.WalkaboutCopy`, and `format_human_date()`.
+ui	FileUpload	forms	<input type="file"> dropzone	FileUpload::render($name, $options = [])	App\Core\Components\FileUpload	Drag-and-drop file upload zone (`standard`), compact inline picker (`compact`), or circular avatar picker (`avatar`).
+ui	Flag	display	-	Flag::render($countryCode, $options = [])	App\Core\Components\Flag	Compact ISO country/region flag badges beside usernames, analytics rows, or server locations.
+ui	FluentBuilderTrait	internal	-	Component::create(...)->build()	App\Core\Components\FluentBuilderTrait	Lightweight fluent builder for static UI components.
+ui	Gradient	display	-	Gradient::render($slug, $content, $options = [])	App\Core\Components\Gradient	Hero banners, decorative swatches, or gradient-clipped display headings with safe contrast pairing.
+ui	Grid	layout	-	Grid::render($contentOrOptions, $options = [])	App\Core\Components\Grid	Responsive CSS Grid layouts for cards, metrics, or galleries without raw Bootstrap classes.
+ui	Group	layout	-	Group::root($content, $options = [])	App\Core\Components\Group	Multi-part inputs that submit as a single formatted value under one label and description.
+ui	HoverCard	overlays	-	HoverCard::render($triggerHtml, $contentHtml, $options = [])	App\Core\Components\HoverCard	Rich preview popover revealed on hover/focus (profile summary, link preview).
+ui	Icon	display	inline raw <svg> icons	Icon::render($name, $options = [])	App\Core\Components\Icon	All UI icons across headers, buttons, tabs, empty states, and lists.
+ui	IdentityBadges	display	-	IdentityBadges::render($options = [])	App\Core\Components\IdentityBadges	Privacy-gated inline nationality flag, gender symbol, and identity marker cluster beside usernames.
+ui	ImageCropper	media	-	ImageCropper::render($options = [])	App\Core\Components\ImageCropper	Drag-to-pan and zoom avatar/photo cropper that preserves animated GIFs untouched.
+ui	InfiniteScroll	media	-	InfiniteScroll::render($contentOrOptions, $options = [])	App\Core\Components\InfiniteScroll	Progressive scrollable feeds with automatic loading and manual Load More fallback.
+ui	InfoHint	display	-	InfoHint::render($text, $options = [])	App\Core\Components\InfoHint	Inline `?` help trigger beside optional form labels for brief contextual explanations.
+ui	Input	forms	<input type="text|email|password|url|search|file">	Input::render($name, $options = [])	App\Core\Components\Input	Standard single-line form fields (text, email, password with built-in reveal toggle, URL).
+ui	InputGroup	forms	-	InputGroup::render($options = [])	App\Core\Components\InputGroup	Combine an input with leading/trailing icons, prefixes, suffixes, or action buttons cleanly.
+ui	InputMask	forms	-	InputMask::render($nameOrOptions, $options = [])	App\Core\Components\InputMask	Auto-formatting form input for phone numbers, dates, IPv4 addresses, cards, or serial keys.
+ui	InputOTP	forms	-	InputOTP::render($options = [])	App\Core\Components\InputOTP	Segmented one-time passcode or PIN input synced to a single hidden field.
+ui	InterestChips	display	-	InterestChips::render($options = [])	App\Core\Components\InterestChips	Read-only profile interest pills or grouped interactive interest picker.
+ui	IntroDisclosure	display	-	IntroDisclosure::render($steps, $options = [])	App\Core\Components\IntroDisclosure	Multi-step onboarding or "What's new" guided walkthrough card with optional dismissal persistence.
+ui	Item	display	-	Item::render($options = [])	App\Core\Components\Item	Lightweight structured list row primitive with leading icon/avatar, title, description, and action slot.
+ui	KanbanBoard	display	-	KanbanBoard::render($columns, $options = [])	App\Core\Components\KanbanBoard	Multi-column drag-and-drop workflow board with keyboard reordering and live ARIA counts.
+ui	Kbd	display	-	Kbd::render($text, $options = [])	App\Core\Components\Kbd	Inline keyboard shortcut badge (e.g.
+ui	Label	forms	<label>	Label::render($text, $options = [])	App\Core\Components\Label	Accessible `<label>` element linked to a form control via `for="<id>"`.
+ui	Lightbox	media	-	Lightbox::render($itemsOrOptions = [], $options = [])	App\Core\Components\Lightbox	Multi-image thumbnail galleries with keyboard-navigable fullscreen preview.
+ui	ListGroup	lists	<ul> / <ol> stacked action rows	ListGroup::render($itemsOrOptions = [], $options = [])	App\Core\Components\ListGroup	Stacked rows for settings, queues, files, contacts, or actions (`variant="segmented"` instead of nested floating cards).
+ui	Loader	feedback	-	Loader::render($content, $options = [])	App\Core\Components\Loader	Pure-CSS loading indicator or section overlay spinner using compositor-friendly animations.
+ui	LoadingOverlay	feedback	-	LoadingOverlay::render($options = [])	App\Core\Components\LoadingOverlay	Blocking full-screen progress overlay for multi-step operations where the user must wait briefly.
+ui	MarkdownEditor	forms	-	MarkdownEditor::render($name, $value, $options = [])	App\Core\Components\MarkdownEditor	Rich Visual (WYSIWYG) + raw GFM Markdown editor with live preview toggle.
+ui	MarkdownPreview	display	-	MarkdownPreview::render($markdown, $options = [])	App\Core\Components\MarkdownPreview	XSS-safe rendered Markdown document viewer with Raw/Rendered toggle, Copy, and optional download.
+ui	MediaModal	media	bespoke <dialog> video/audio/image/pdf modals	MediaModal::render($options = [])	App\Core\Components\MediaModal	Unified adaptive modal player for video, audio, image, and PDF previews ("one media player to rule them all").
+ui	Menubar	actions	-	Menubar::render($menus, $options = [])	App\Core\Components\Menubar	Horizontal application-style menu bar (File / Edit / View) with keyboard-navigable submenus.
+ui	Meter	display	-	Meter::render($value, $options = [])	App\Core\Components\Meter	Static capacity or threshold gauges (disk usage, quota, RAM, battery) within a known min/max range.
+ui	ModuleHeader	shell	-	ModuleHeader::render($options = [])	App\Core\Components\ModuleHeader	Full-bleed `h-16` sticky header aligning with `#collapsible-sidebar` (identity left + joined `ButtonGroup` actions right).
+ui	MultiRangeSlider	forms	-	MultiRangeSlider::render($options = [])	App\Core\Components\MultiRangeSlider	Dual-thumb min/max range filter (price range, date window, thresholds).
+ui	NativeSelect	forms	<select>	NativeSelect::render($name, $options = [])	App\Core\Components\NativeSelect	Styled native `<select>` control ideal for mobile-friendly forms and simple option lists.
+ui	NavigationMenu	actions	-	NavigationMenu::render($items, $options = [])	App\Core\Components\NavigationMenu	Horizontal top-level navigation menu with rich dropdown content panels.
+ui	NumberField	forms	<input type="number">	NumberField::render($name, $options = [])	App\Core\Components\NumberField	Numeric input with increment/decrement stepper buttons and optional currency/format hints.
+ui	OverlayBlocker	feedback	-	OverlayBlocker::render($options = [])	App\Core\Components\OverlayBlocker	Section- or page-level access blocker (auth required, maintenance, or locked feature state).
+ui	Pagination	actions	hand-rolled page number links	Pagination::render($currentPage, $totalPages, $options = [])	App\Core\Components\Pagination	Page navigation controls positioned directly beneath paginated tables or feeds.
+ui	Poll	display	-	Poll::render($choices, $options = [])	App\Core\Components\Poll	Single- or multi-choice voting widget with animated percentage bars.
+ui	Popconfirm	overlays	window.confirm() inline popovers	Popconfirm::render($options = [])	App\Core\Components\Popconfirm	Quick inline confirmation anchored to a row delete, token revoke, or reversible toggle without opening a full Dialog.
+ui	Popover	overlays	-	Popover::render($triggerHtml, $contentHtml, $options = [])	App\Core\Components\Popover	Lightweight floating panel anchored to a trigger button for quick inline forms or filters.
+ui	Progress	feedback	-	Progress::render($percentage, $options = [])	App\Core\Components\Progress	Active task completion bars (uploads, builds, jobs, checklist completion).
+ui	ProgressRing	feedback	-	ProgressRing::render($value, $options = [])	App\Core\Components\ProgressRing	Compact circular determinate progress gauge built on native `<progress>`.
+ui	ProjectCard	display	-	ProjectCard::render($options = [])	App\Core\Components\ProjectCard	Flagship project showcase card on landing pages and directories.
+ui	Prose	display	-	Prose::render($content, $options = [])	App\Core\Components\Prose	Readable editorial typography container for rendered Markdown, articles, or AI responses.
+ui	RadioGroup	forms	<input type="radio">	RadioGroup::render($name, $items, $value, $options = [])	App\Core\Components\RadioGroup	Single-choice selection from 2-6 visible mutually exclusive options.
+ui	Rating	display	-	Rating::render($name, $options = [])	App\Core\Components\Rating	Star, heart, thumbs, or emoji feedback input (or read-only score display).
+ui	ReactionBar	display	-	ReactionBar::render($targetId, $reactions, $options = [])	App\Core\Components\ReactionBar	Positive upvote and toggleable emoji reaction bar for posts, recipes, and stories.
+ui	ReadingProgress	feedback	-	ReadingProgress::render($options = [])	App\Core\Components\ReadingProgress	Zero-JS scroll-driven progress indicator for long articles or documentation pages.
+ui	Resizable	layout	-	Resizable::group($content, $options = [])	App\Core\Components\Resizable	Master-detail workspaces, code/preview panes, or adjustable sidebars.
+ui	ScrollArea	layout	-	ScrollArea::render($content, $options = [])	App\Core\Components\ScrollArea	Constrained scrollable container with custom subtle scrollbars for sidebars, logs, or lists.
+ui	ScrollFadeRail	layout	-	ScrollFadeRail::render($itemsOrHtml, $options = [])	App\Core\Components\ScrollFadeRail	Horizontal swipeable rail of chips, cards, or thumbnails with automatic start/end edge fades.
+ui	ScrollShadow	layout	-	ScrollShadow::render($content, $options = [])	App\Core\Components\ScrollShadow	Scrollable region with edge shadow/mask fade cues indicating more content lies off-screen.
+ui	Scrollspy	navigation	-	Scrollspy::render($options = [])	App\Core\Components\Scrollspy	"On This Page" sticky table-of-contents navigation for long documentation or article pages.
+ui	SearchField	forms	<input type="search">	SearchField::render($name, $options = [])	App\Core\Components\SearchField	Filter/search input with leading magnifier icon and single collapsible clear `x` button (browser native cancel button suppressed via CSS).
+ui	SegmentedCapacityBar	display	-	SegmentedCapacityBar::render($segments, $options = [])	App\Core\Components\SegmentedCapacityBar	Multi-category storage, memory, or quota breakdown bar with interactive legend.
+ui	SegmentedControl	actions	-	SegmentedControl::render($name, $items, $value, $options = [])	App\Core\Components\SegmentedControl	Compact 2-4 option inline mode toggle styled as a recessed pill track.
+ui	Select	forms	<select> (rich custom dropdown)	Select::render($name, $options = [])	App\Core\Components\Select	Rich custom dropdown selector for picking a single value from a list of options.
+ui	Separator	layout	-	Separator::render($options = [])	App\Core\Components\Separator	Hairline horizontal or vertical divider with optional compact inline label & icon.
+ui	SettingGroup	display	-	SettingGroup::render($options = [])	App\Core\Components\SettingGroup	Hairline-divided settings & preference rows eliminating nested floating card boxes.
+ui	Sidebar	layout	-	Sidebar::render($config, $options = [])	App\Core\Components\Sidebar	Collapsible navigation sidebar shell with grouped items, nested menus, and profile footer.
+ui	Skeleton	feedback	-	Skeleton::render($variant, $options = [])	App\Core\Components\Skeleton	Theme-aware loading placeholder shaped like the incoming content to prevent layout shift.
+ui	Slider	forms	-	Slider::render($name, $options = [])	App\Core\Components\Slider	Numeric range selection (volume, opacity, thresholds, or dual-thumb min/max ranges).
+ui	Sortable	media	-	Sortable::render($itemsOrOptions = [], $options = [])	App\Core\Components\Sortable	Reorderable drag-and-drop list with keyboard Alt+Arrow support and hidden form sync.
+ui	SparklineTile	display	-	SparklineTile::render($options = [])	App\Core\Components\SparklineTile	Compact KPI tile combining a tabular metric, delta pill, and mini sparkline or ring gauge.
+ui	SpeedDial	actions	-	SpeedDial::render($options = [])	App\Core\Components\SpeedDial	Floating quick-action button that expands a compact stack of secondary actions.
+ui	Spinner	feedback	-	Spinner::render($content, $options = [])	App\Core\Components\Spinner	Compact inline loading spinner inside buttons, inputs, or short async status areas.
+ui	SplitPane	workspace-nav	-	SplitPane::render($options = [])	App\Core\Components\SplitPane	Dual-pane layout: grid split (`variant="default"`) or docked sunken left rail + open `bg-surface-base` canvas (`variant="workspace"`, sidebar-aware `@4xl`).
+ui	Spoiler	display	-	Spoiler::render($content, $options = [])	App\Core\Components\Spoiler	Inline click-to-reveal toggle masking sensitive or plot-spoiler text until clicked.
+ui	SpotlightCard	display	-	SpotlightCard::render($optionsOrContent = [], $extraOptions = [])	App\Core\Components\SpotlightCard	Featured showcase card with subtle cursor-tracking specular border (reduced-motion safe).
+ui	Stack	layout	-	Stack::render($contentOrOptions, $options = [])	App\Core\Components\Stack	Vertical or horizontal Flexbox layout helper with consistent gap tokens and optional dividers.
+ui	Stat	metrics	-	Stat::render($label, $value, $options = [])	App\Core\Components\Stat	Unified dot-free KPI strip (`Stat::strip()`, clickable via `href`, with `icon` and `tooltip`) or standalone metric card.
+ui	StatusDot	feedback	-	StatusDot::render($status, $options = [])	App\Core\Components\StatusDot	Subtle presence or health indicator dot for normal/default row states without noisy chip clutter.
+ui	StatusTicker	display	-	StatusTicker::render($options = [])	App\Core\Components\StatusTicker	Compact live service telemetry strip or health banner showing endpoint state and latency.
+ui	Stepper	navigation	-	Stepper::render($options = [])	App\Core\Components\Stepper	Multi-step onboarding, setup wizards, or linear workflow progress trackers.
+ui	SurfacePattern	layout	-	SurfacePattern::render($content, $options = [])	App\Core\Components\SurfacePattern	Subtle token-aware CSS texture wrapper (dots, grid, hatch, spotlight) for hero sections.
+ui	SwitchControl	forms	<input type="checkbox"> toggle switch	SwitchControl::render($name, $options = [])	App\Core\Components\SwitchControl	Instant on/off boolean preference toggles inside settings rows or toolbars.
+ui	Table	data-tables	<table>	Table::render($headers, $rows, $options = [])	App\Core\Components\Table	Square-edged semantic data table with sidebar-aware `@container` breakpoints (`hideBelow`, `mobile => '@2xl'`).
+ui	Tabs	navigation	custom JS tab switchers	Tabs::render($tabs, $defaultValue, $options = [])	App\Core\Components\Tabs	Top-level module navigation (`variant="line"`, `compact=true`, cap <=5 tabs) or 2-3 way in-card toggles (`variant="segmented"`).
+ui	TagGroup	display	-	TagGroup::render($name, $tags, $options = [])	App\Core\Components\TagGroup	Interactive multi-select or removable pill tags for filters, interests, or categories.
+ui	TagInput	forms	-	TagInput::render($name, $options = [])	App\Core\Components\TagInput	Free-form multi-tag input with removable pill chips synced to a hidden form field.
+ui	TeaserMask	display	-	TeaserMask::render($contentHtml, $options = [])	App\Core\Components\TeaserMask	Truncate tall preview content behind a soft fade with a Show More / Show Less toggle.
+ui	Textarea	forms	<textarea>	Textarea::render($name, $options = [])	App\Core\Components\Textarea	Multi-line plain text form field for notes, descriptions, or messages.
+ui	TimeField	forms	<input type="time">	TimeField::render($name, $options = [])	App\Core\Components\TimeField	Keyboard-friendly segmented time input (12h/24h, optional seconds).
+ui	Timeline	display	-	Timeline::render($items, $options = [])	App\Core\Components\Timeline	Chronological activity logs, deployment histories, or incident event sequences.
+ui	Timer	display	-	Timer::render($options = [])	App\Core\Components\Timer	Compact pill stopwatch or countdown timer with tabular monospace digits.
+ui	Toast	feedback	-	Toast::toaster($options = [])	App\Core\Components\Toast	Transient 3-second confirmations after background actions (copy, save, toggle).
+ui	Toggle	actions	-	Toggle::render($label, $options = [])	App\Core\Components\Toggle	Two-state pressed/unpressed action button (formatting, view mode, pin/mute).
+ui	Tooltip	overlays	native title= attribute	Tooltip::render($textOrOptions, $options = [])	App\Core\Components\Tooltip	Hover/focus hint attached to controls (`data-tooltip`) or inline help text (`variant="inline"`).
+ui	TransferList	forms	-	TransferList::render($name, $items, $options = [])	App\Core\Components\TransferList	Dual-list item selector for moving multiple entries between Available and Selected lists.
+ui	TreeView	workspace-nav	-	TreeView::render($nodes, $options = [])	App\Core\Components\TreeView	Hierarchical tree: checkbox folder tree (`variant="default"`) or recursive borderless workspace nav rail with rotating chevrons, aligned child guide lines, tabular counts, and t...
+ui	VideoPlayer	media	-	VideoPlayer::render($src, $options = [])	App\Core\Components\VideoPlayer	Self-hosted Video.js v10 HTML5 video player with captions, speed controls, PiP, and keyboard shortcuts.
+ui	YouTubeEmbed	media	-	YouTubeEmbed::render($videoId, $options = [])	App\Core\Components\YouTubeEmbed	Lightweight click-to-play YouTube video cards that defer loading the heavy iframe until clicked.
+php	Alert::flash	feedback	$_SESSION flash banners, inline status divs	Alert::flash($msg, 'success')	App\Core\Alert	Queues Walkabout toast/banner flash notifications and renders inline or persistent alerts.
+php	ApiToken	auth	custom API key tables, plain-text tokens	ApiToken::issue($userId, $name, $scopes)	App\Core\ApiToken	Scoped API bearer token issuer, verifier, and revoker for wlk_* tokens.
+php	Auth	auth	session_start(), ad-hoc role/username checks	Auth::hasExplicitPrivilege($slug)	App\Core\Auth	Dual-engine authentication, session identity, and explicit RBAC privilege checker.
+php	Autoloader	modules	manual require_once trees	Autoloader::addNamespace($prefix, $dir)	App\Core\Autoloader	Zero-dependency PSR-4 autoloader for Core and extension namespaces.
+php	CSRF	security	raw <input name="csrf_token">, manual token == checks	CSRF::field()	App\Core\CSRF	Per-session CSRF token generator, hidden form field helper, and constant-time verifier.
+php	Cache	cache	apcu_fetch, apcu_store, apcu_delete, apcu_inc	Cache::remember($key, $ttl, fn() => ...)	App\Core\Cache	Unified APCu shared-memory cache with automatic CLI in-process fallback, namespace isolation, stampede-resistant `remember()`, prefix invalidation, and atomic fixed-window rate...
+php	CompiledPhpCache	cache	var_export file caches	CompiledPhpCache::load($path, $builder)	App\Core\CompiledPhpCache	Stampede-proof, power-loss-safe compiled PHP array cache backed by OPcache SHM.
+php	Config	config	raw parse_ini_file(), hardcoded paths	Config::string($key, $default)	App\Core\Config	Immutable typed configuration registry and Core/storage/extensions path resolver.
+php	Controller	routing	ad-hoc view includes and auth guards	$this->render($view, $data)	App\Core\Controller	Base HTTP controller providing view rendering and authentication/admin guards.
+php	Crypto	security	openssl_encrypt, openssl_decrypt, hash_hmac	Crypto::encrypt($plaintext, $key)	App\Core\Crypto	Canonical authenticated encryption (libsodium XChaCha20-Poly1305 AEAD), HKDF key derivation, constant-time HMAC signing, and expiring signed URLs.
+php	Database	db	new PDO(), raw SQLite/MySQL connections	Database::query($sql, $params = [])	App\Core\Database	Dual-engine PDO database layer supporting SQLite (WAL + STRICT) and MariaDB with parameterized queries.
+php	MigrationRunner	db	manual schema.sql imports	(new MigrationRunner(Database::getInstance()))->run()	App\Core\Database\MigrationRunner	Dual-engine (SQLite + MariaDB) locked migration runner for Core and extensions/<slug>/migrations/.
+php	DateTimeHelper	format	date(), strtotime(), manual timezone math	DateTimeHelper::formatHuman($ts)	App\Core\DateTimeHelper	Canonical UTC-to-viewer timezone converter, duration formatter, and ICU localized date engine.
+php	ErrorPage	http	raw die() HTML error strings	ErrorPage::render(404, $message)	App\Core\ErrorPage	Unbranded, zero-leak HTTP error page renderer matching the Walkabout surface system.
+php	EventBus	events	ad-hoc cross-controller static hooks	EventBus::listen('nav.command_palette', fn($items) => ...)	App\Core\EventBus	Lightweight, zero-dependency event & filter bus for decoupled cross-module lifecycle hooks.
+php	ExtensionLoader	modules	hardcoded module require lists	ExtensionLoader::isLoaded($slug)	App\Core\ExtensionLoader	Extension manifest loader, prerequisite verifier, PSR-4 registrar, and namespaced view resolver.
+php	FileStore	storage	move_uploaded_file, $_FILES, ZipArchive::extractTo, imagecreatefrom	FileStore::storeUpload($fileEntry, $destDir, $allowedMimeToExt, $maxBytes)	App\Core\FileStore	Safe, atomic filesystem, upload, image, chunked-transfer, and archive storage helper.
+php	Format	format	number_format	Format::bytes($bytes)	App\Core\Format	Canonical formatting engine for byte sizes, international ICU slugs, localized numbers, currencies, percentages, UTF-8 truncation, and E.164 phone numbers.
+php	GoogleOAuth	auth	ad-hoc OAuth curl scripts	GoogleOAuth::buildAuthUrl($state)	App\Core\GoogleOAuth	Zero-dependency Google OAuth 2.0 / OIDC verification and device-flow helper.
+php	Html	html	parse_url	Html::safeUrl($url)	App\Core\Html	HTML attribute, class list, script-safe JSON, and scheme-validated URL helpers.
+php	HtmlSanitizer	html	strip_tags, DOMDocument	HtmlSanitizer::clean($untrustedHtml)	App\Core\HtmlSanitizer	HTML5 allowlist sanitizer powered by memory-safe Rust `ammonia` (`html5ever` via `libgtfo_mime.so`), with PHP 8.5 native `ext-lexbor` (`Dom\HTMLDocument`) fallback.
+php	HttpConditional	http	ad-hoc ETag/304 checks	HttpConditional::respondIfFresh($etag, $lastModified)	App\Core\HttpConditional	RFC 9110 conditional HTTP validator (`ETag`, `If-None-Match`, `If-Modified-Since`, `If-Match`) for dynamic GET/HEAD JSON & HTML responses, plus `412 Precondition Failed` optimis...
+php	HttpResponse	http	raw header('Content-Type: application/json')	$response->json()	App\Core\HttpResponse	Immutable HTTP response value object for status, headers, and JSON body parsing.
+php	Json	json	json_encode, json_decode	Json::encode($data)	App\Core\Json	Strict, fail-closed JSON encoder/decoder enforcing `JSON_THROW_ON_ERROR` across Walkabout.
+php	Logger	logging	error_log	Logger::error('sync.failed', ['id' => $id])	App\Core\Logger	Structured application logger with automatic request correlation ID, user ID tagging, and sensitive-key/token redaction before writing to PHP-FPM's error log.
+php	ModuleRegistry	modules	hardcoded sidebar navigation arrays	ModuleRegistry::isActive($slug)	App\Core\ModuleRegistry	Dual-engine module registry backed by ExtensionLoader for active module discovery and sidebar trees.
+php	Onboarding	auth	-	Onboarding::needsSetup()	App\Core\Onboarding	First-run admin onboarding and one-time Setup Claim Token manager.
+php	Paginator	db	manual OFFSET/LIMIT page math	Paginator::fromQuery($total, $page, $perPage)	App\Core\Paginator	Immutable offset pagination value object ensuring consistent bounds clamping, SQL OFFSET/LIMIT math, and JSON/view metadata across Walkabout modules.
+php	Request	http	raw $_GET/$_POST/php://input parsing	$request->inputs()	App\Core\Request	Structured HTTP request wrapper for query, JSON/form body, headers, and content negotiation.
+php	Route	routing	-	$route->middleware($fn)	App\Core\Route	Route definition value object supporting per-route middleware chains.
+php	Router	routing	raw $_SERVER[REQUEST_URI] switches	Router::get('/ext/path', [Ctrl::class, 'index'])	App\Core\Router	Zero-coupling Core HTTP router used by extensions/<slug>/routes.php.
+php	Scheduler	scheduler	ad-hoc host crontabs per module	Scheduler::run($taskName)	App\Core\Scheduler	Declarative zero-dependency cron task scheduler extensible via the scheduler.tasks EventBus filter.
+php	Setting	config	ad-hoc JSON/INI module settings files	Setting::get('my_mod_enabled', '1')	App\Core\Setting	Dual-engine key-value system settings store with in-memory caching.
+php	Theme	theme	hardcoded dark/light CSS overrides	Theme::getActiveTheme()	App\Core\Theme	Theme registry and CSS custom-property renderer backing Walkabout semantic design tokens.
+php	UserAgent	http	ad-hoc $_SERVER[HTTP_USER_AGENT] regexes	UserAgent::browser($ua)	App\Core\UserAgent	Canonical User-Agent parser returning normalized browser, OS, and OS family labels.
+php	Validator	validation	filter_var	Validator::make($input, ['email' => 'required|email'])	App\Core\Validator	Strict PHP 8.5 input validator combining declarative rule validation (`Validator::make`) with standalone format checks (`isEmail`, `isPostcode`, `sanitize`).
+php	View	views	raw include/require of .phtml files	View::render('my-module::index', $data)	App\Core\View	Namespaced .phtml view renderer supporting Core views and extension views (slug::view).
+php	e()	helpers	raw htmlspecialchars(), unescaped <?= $_GET/$_POST	e($value)	App\Core\helpers	Escapes any scalar or Stringable value with ENT_QUOTES UTF-8 for safe HTML output.
+php	csp_nonce()	security	inline <script> without nonce	csp_nonce()	App\Core\helpers	Returns the per-request cryptographic CSP nonce required on every inline <script> tag.
+php	csrf_field()	security	raw <input name="csrf_token">	csrf_field()	App\Core\helpers	Outputs the hidden CSRF token <input> element for state-mutating POST forms.
+php	csrf_token()	security	manual session token reads	csrf_token()	App\Core\helpers	Returns the active session CSRF token string for fetch/AJAX X-CSRF-Token headers.
+php	request_id()	logging	ad-hoc correlation IDs	request_id()	App\Core\helpers	Returns the per-request correlation ID for structured logs and diagnostics.
+php	__()	helpers	hardcoded regional spelling checks	__('Color settings')	App\Core\helpers	Adapts US/Commonwealth English spelling variants based on site_language setting.
+php	format_human_date()	format	raw date() in tables and file explorers	format_human_date($ts, $options = false)	App\Core\helpers	Formats a UTC timestamp into a clear viewer-timezone human string for tables and explorers.
+php	format_date()	format	raw date() formatting	format_date($ts, $showTimeOrFormat = false)	App\Core\helpers	Formats a date respecting site_date_format, viewer locale, and user timezone.
+php	format_bytes()	format	manual KB/MB/GB division math	format_bytes($bytes, $precision = 1)	App\Core\helpers	Formats a byte count into a human-readable unit string (KB, MB, GB).
+php	format_duration()	format	manual seconds-to-hh:mm math	format_duration($seconds)	App\Core\helpers	Formats a duration in seconds using canonical DurationStyle labels (e.g. 2h 15m).
+event	admin.settings.tabs	filter	editing Core admin settings views	EventBus::listen('admin.settings.tabs', $callback)	App\Core\EventBus	Filter: register an extension settings tab inside the Walkabout Admin Settings view.
+event	admin.settings.updated	event	polling settings table for changes	EventBus::listen('admin.settings.updated', $callback)	App\Core\EventBus	Event: fired after admin settings are saved; payload carries keys array.
+event	auth.google.locked	event	editing Core GoogleOAuth	EventBus::listen('auth.google.locked', $callback)	App\Core\EventBus	Event: fired when a user links and locks their Google OIDC identity (user_id, google_email).
+event	auth.login.succeeded	event	editing Core AuthController login flow	EventBus::listen('auth.login.succeeded', $callback)	App\Core\EventBus	Event: fired when a user logs in; payload includes user_id and optional method.
+event	auth.logout	event	editing Core AuthController logout flow	EventBus::listen('auth.logout', $callback)	App\Core\EventBus	Event: fired when a user logs out; payload includes user_id.
+event	auth.mobile_clients	filter	hardcoding OAuth/token clients in Core AuthController	EventBus::listen('auth.mobile_clients', $callback)	App\Core\EventBus	Filter: register mobile OAuth or scoped API token clients for extensions.
+event	db.query:slow	event	custom PDO query timing wrappers	EventBus::listen('db.query:slow', $callback)	App\Core\EventBus	Event: fired when a Core Database query exceeds the slow-query telemetry threshold.
+event	layout.head_tags	filter	editing Core app.phtml/standalone.phtml layouts	EventBus::listen('layout.head_tags', $callback)	App\Core\EventBus	Filter: inject safe <meta> or <link> head tags (e.g. PWA manifest) into Walkabout layouts.
+event	nav.command_palette	filter	editing Core navigation/search templates	EventBus::listen('nav.command_palette', $callback)	App\Core\EventBus	Filter: append Command-K palette entries (label, url, icon, keywords) from extensions.
+event	scheduler.tasks	filter	separate OS cron entries per extension	EventBus::listen('scheduler.tasks', $callback)	App\Core\EventBus	Filter: register recurring background cron tasks with Walkabout Core Scheduler.
+event	setup.completed	event	editing Core Onboarding	EventBus::listen('setup.completed', $callback)	App\Core\EventBus	Event: fired once first-run admin setup finishes (user_id, username).
+event	user.deleted	event	FOREIGN KEY hooks into Core users table	EventBus::listen('user.deleted', $callback)	App\Core\EventBus	Event: fired when a user is removed so extensions clean up extension-owned sidecar rows.
+token	tokens.surfaces	surfaces	hardcoded hex bg-[#...], bg-zinc-900, bg-slate-900, bg-black	bg-surface-base | bg-surface-raised | bg-surface-elevated | bg-surface-overlay | bg-surface-sunken	tokens:surfaces	Theme-adaptive surface elevation tokens that automatically adapt across dark and light Walkabout themes.
+token	tokens.text	text	text-[#...], text-white, text-zinc-400, text-[10px]	text-text-primary | text-text-secondary | text-text-muted | text-accent-contrast | text-on-accent-container	tokens:text	Accessible contrast-checked text color tokens with 12px minimum typography floor (text-xs+).
+token	tokens.borders	borders	border-[#...], border-zinc-800, border-white/10	border-border-subtle | border-border-strong | border-accent-border	tokens:borders	Theme-adaptive border tokens separating hairline dividers, high-contrast inputs, and tonal containers.
+token	tokens.status	status	bg-red-500, text-green-400, hardcoded status hex	bg-status-{danger,warning,success,info}-bg text-status-* border-status-*-border	tokens:status	Semantic status background, text, border, and solid-CTA tokens for danger, warning, success, and info states.
+token	tokens.expressive	expressive	ad-hoc CSS animations, raw tabular-nums/display typography classes	ui-display-title | ui-kpi-value | ui-spring-press | ui-m3-morph | ui-m3-morph-pill	tokens:expressive	Walkabout M3 Expressive motion, shape-morphing, editorial heading, and KPI numeric utility classes.
+blueprint	settings-page	page	ad-hoc settings forms, raw POST handlers	walkabout sdk blueprint settings-page	blueprint:settings-page	Canonical extension Settings page: ModuleHeader, SettingGroup form, CSRF/Validator/Setting, and toast feedback.
+blueprint	crud-table	page	raw HTML <table> + permanent create form cards	walkabout sdk blueprint crud-table	blueprint:crud-table	Canonical CRUD workspace: ModuleHeader, Stat::strip, SearchField toolbar, unboxed @container Table, Dialog create/edit, and Database queries.
+blueprint	dashboard	page	ad-hoc stat divs and hand-rolled charts	walkabout sdk blueprint dashboard	blueprint:dashboard	Canonical analytics/status dashboard: flush ModuleHeader, Stat::strip, Chart/SparklineTile, BentoGrid, and Cache::remember.
+blueprint	modal-form	overlay	raw <dialog>, fixed inset-0 overlay divs, window.confirm()	walkabout sdk blueprint modal-form	blueprint:modal-form	Canonical modal form or confirmation dialog using native Dialog, recessed inputs, CSRF protection, and JS/POST submission.
+blueprint	background-module	service	separate OS cron jobs and standalone daemon scripts	walkabout sdk blueprint background-module	blueprint:background-module	Canonical background/worker extension: manifest.json, bootstrap.php EventBus wiring, Scheduler tasks, Database sidecar tables, and Logger.
+blueprint	cli-extension	cli	unstructured ad-hoc PHP scripts in bin/	walkabout sdk blueprint cli-extension	blueprint:cli-extension	Canonical CLI-enabled Walkabout extension: manifest cli.php entry, Core Database/Config/Logger reuse, and --ai/--json output.
