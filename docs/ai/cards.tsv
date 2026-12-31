@@ -2557,9 +2557,9 @@ GoogleOAuth	method	saveConfig	GoogleOAuth::saveConfig($clientId, $clientSecret =
 GoogleOAuth	method	normalizeSiteUrl	GoogleOAuth::normalizeSiteUrl($siteUrl): string	-
 GoogleOAuth	method	webCallbackUrl	GoogleOAuth::webCallbackUrl($siteUrl = null): string	-
 GoogleOAuth	method	cliCodeUrl	GoogleOAuth::cliCodeUrl($siteUrl = null): string	-
-GoogleOAuth	method	originUrl	GoogleOAuth::originUrl($siteUrl = null): string	-
-GoogleOAuth	method	parseClientJson	GoogleOAuth::parseClientJson($pathOrJson): ?array	Parse Google Cloud Console's downloaded `client_secret_*.json` (file path or pasted JSON).
-GoogleOAuth	method	buildAuthUrl	GoogleOAuth::buildAuthUrl($clientId, $redirectUri, $loginHint = null): array	Build a Google OAuth 2.0 Authorization Code + PKCE (S256) URL.
+GoogleOAuth	method	cliGoUrl	GoogleOAuth::cliGoUrl($token, $siteUrl = null): string	-
+GoogleOAuth	method	createCliRedirectToken	GoogleOAuth::createCliRedirectToken($authUrl, $ttlSeconds = 600): string	Store a short-lived (default 10 min) CLI OAuth redirect token for single-line terminal links.
+GoogleOAuth	method	resolveCliRedirectToken	GoogleOAuth::resolveCliRedirectToken($token): ?string	Resolve an active short CLI redirect token back to Google's authorization URL.
 GoogleOAuth	example	php	$cfg = \App\Core\GoogleOAuth::getConfig();	-
 Html	meta	kind	php	html
 Html	meta	fqcn	App\Core\Html	class

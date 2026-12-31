@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.5.4 (2026-12-31)
+- Added native OSC 8 clickable terminal hyperlinks (`Ctrl+Click` / `Cmd+Click`, automatically disabled on non-TTY pipes or `NO_COLOR`/`TERM=dumb`) to `walkabout init` and `walkabout auth google` for Google Sign-In verification, Google Auth Platform guide links, and final sign-in URLs.
+- Added short-lived (10-minute) single-line OAuth redirect tokens (`/auth/google/go/{token}`, strictly constrained to Google's OAuth authorize endpoint) so terminal verification links never wrap across lines even in SSH clients without OSC 8 support.
+
 ## v0.5.3 (2026-12-31)
 - Fixed `walkabout-ui.min.js` startup crash caused by ESM import hoisting running vendor widgets before `window.FloatingUIDOM` was initialized, restoring `CopyButton` clipboard copying and auto-dismissing `Toast` notifications across all Walkabout Core pages.
 - Added an automated JS runtime smoke check to `scripts/build_ui_assets.sh` verifying zero top-level exceptions, `window.WalkaboutCopy`, `window.showToast`, and delegated click-to-copy behavior on every build.
