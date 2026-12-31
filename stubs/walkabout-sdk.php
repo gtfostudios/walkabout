@@ -154,7 +154,8 @@ namespace App\Core {
      */
     final class View
     {
-        public static function render(string $viewRef, array $data = array (), bool $withLayout = true): void {}
+        public static function render(string $viewRef, array $data = array (), bool $withLayout = true, string $layout = 'app'): void {}
+        public static function assetUrl(string $relPath): string {}
         public static function resolve(string $viewRef): ?string {}
     }
 

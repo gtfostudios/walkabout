@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.0 (2026-12-31)
+- Bundled Walkabout Core's compiled UI stylesheet (`public/assets/css/walkabout-ui.css`, Tailwind v4 + semantic design tokens) and component JS runtime (`public/assets/js/walkabout-ui.min.js`, powering `CopyButton`, `Toast`, `Alert`, `Dialog`, `Popconfirm`, `Input` password toggle, and Floating UI) inside `walkabout-core.phar`.
+- Updated `walkabout update` to extract the full `public/` tree (`index.php` + `assets/*`) atomically per release so static Core UI assets stay in lockstep with upgrades and rollbacks.
+- Rebuilt `/auth/google/cli-code`, `/login`, `/setup`, `/admin/settings/identity`, and the Core layouts (`app.phtml` + `standalone.phtml`) using Walkabout's native `App\Core\Components\*` library (`Card`, `CopyButton`, `Alert`, `Input`, `Button`, `Toast`, `Theme`), including one-click copy-to-clipboard with checkmark feedback on the terminal verification code and OAuth redirect URIs.
+- Printed the required Authorized redirect URI reminder directly beside the terminal verification link (even on re-runs) and normalized `Site URL` scheme/hostname to lowercase to prevent case-sensitive `redirect_uri_mismatch` errors.
+
 ## v0.4.5 (2026-12-31)
 - Added step-by-step Google Auth Platform setup guides with direct console URLs, exact JavaScript origin and redirect URIs (`/auth/google/callback` and `/auth/google/cli-code`), and `client_secret_*.json` import in `walkabout init`, `walkabout auth google`, Web `/setup`, and `/admin/settings/identity`.
 - Simplified terminal Google verification to a single plain-English browser link + paste-code flow using `/auth/google/cli-code` by default (preventing `redirect_uri_mismatch` on Google Web application clients) and added the standalone `sudo walkabout auth google` wizard.
