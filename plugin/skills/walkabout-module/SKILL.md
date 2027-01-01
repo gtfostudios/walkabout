@@ -17,7 +17,7 @@ description: >-
 | Find UI components, Core APIs, events, tokens | `walkabout sdk search "<query>" [--kind ui\|php\|event\|token] --ai` | `sdk_search` |
 | Inspect methods, defaults, rules, and examples | `walkabout sdk get <Sym1> [Sym2...] [--full] --ai` | `sdk_get` |
 | Scaffold a new extension skeleton | `walkabout sdk new <slug> --preset <crud\|settings\|dashboard\|service\|cli>` | CLI only |
-| Validate files, folders, or git diff | `walkabout sdk check [--diff] [--strict] [path] --ai` | `sdk_validate` |
+| Validate files, folders, Core views, or git diff | `walkabout sdk check [--core] [--diff] [--strict] [path] --ai` | `sdk_validate` |
 | Inspect live routes, privileges, DB schema, or logs | `walkabout doctor` / `walkabout module list` | `app_introspect`, `db_schema`, `app_last_errors` |
 
 ## 2. 4-Step Extension Pipeline
@@ -31,6 +31,7 @@ description: >-
 
 - **ALWAYS** keep routes, controllers, views, migrations, and assets inside `extensions/<slug>/` with a matching PSR-4 `namespace` in `manifest.json`.
 - **ALWAYS** ship paired `migrations/*.sqlite.sql` and `migrations/*.mysql.sql` files owning only extension tables.
+- **ALWAYS** render flush `ModuleHeader::render(...)` at the top of every full-page authenticated view with `'fullBleed' => true` passed to the layout; **NEVER** hand-roll a raw `<h1>` page title or raw `<input type="checkbox">` (use `SwitchControl::render()` or `Checkbox::render()`). Enforced automatically by `walkabout sdk check` (and `walkabout sdk check --core` for Core views).
 - **ALWAYS** use Walkabout UI components (`Button`, `Input`, `Table`, `Dialog`) and Core helpers (`Database`, `FileStore`, `CSRF`, `Validator`, `EventBus`) instead of raw HTML primitives, `new PDO(`, `move_uploaded_file`, or `session_start(`.
 - **ALWAYS** attach `csp_nonce()` to any `<script>` block in `.phtml` views and avoid inline `on*=` handlers or hardcoded hex colors.
 - **NEVER** modify `current/`, Core release archives, Core database tables (`ALTER TABLE` or `DROP TABLE`), or other extensions' tables.
