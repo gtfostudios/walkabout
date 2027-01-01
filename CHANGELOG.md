@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.10 (2027-01-01)
+- Bundled a native `charts.js` runtime widget (bar, area, donut, and sparkline charts with theme tokens and hover tooltips) and 264 MIT-licensed country flag SVGs under `public/assets/icons/flags/` inside `walkabout-core.phar`.
+- Aligned the collapsed `CollapsibleSidebar` header rail to 64px so brand and toggle controls stay centered when transitioning between expanded and icon-rail states.
+- Rebuilt the Workspace Home (`/`) to a generic Option 3 layout with quick-launch module tiles, workspace overview metrics, and active session status.
+- Polished Admin `Sessions`, `Users`, `Identity & SSO`, and `Modules` views with Option 3 hairline streams, compact Google-lock icon tooltips, cleaner role tags, and a sidebar placement configuration drawer in `/admin/modules`.
+- Updated `walkabout-core.phar`, SDK stubs (`stubs/walkabout-sdk.php`), `docs/ai/*`, `AGENTS.md`, and bundled fallback `registry.json` (`modules-v0.2.3`, all 6 first-party modules at `0.2.1`).
+
+## modules-v0.2.3 (2027-01-01)
+- Updated all six first-party stable modules (`vpn`, `bunyip-dns`, `web-analytics`, `friends`, `reader`, and `chat`) to `0.2.1` with deterministic SHA-256 verified tarballs in `registry.json`.
+- Restored visual parity across all six module UIs using Option 3 Walkabout components, native bundled `charts.js` visualizations, bundled country flag SVGs, and refined drawer, modal, and list-stream layouts.
+
 ## v0.5.9 (2027-01-01)
 - Restored the `CollapsibleSidebar` navigation shell in `app.phtml` with sectioned Main and Administration navigation, accordion folders, collapsed-rail flyout popovers, mobile drawer trigger via `LayoutContext`, pinned `Command-K` modal integration, and a CSRF-protected profile footer popover.
 - Added `ModuleRegistry::buildSectionedSidebarTree()` with longest-prefix active link matching, solo-folder unwrap/keep behavior, permission-filtered visibility, and bundled Lucide SVG icon resolution.
