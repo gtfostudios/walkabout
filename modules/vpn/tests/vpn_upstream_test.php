@@ -1068,7 +1068,7 @@ $repoGlobalRule = $repo->saveRoutingRule([
     'is_enabled' => 1,
 ]);
 assertTrue((int)($repoGlobalRule['id'] ?? 0) > 0, 'saveRoutingRule inserts global rule');
-assertSame(null, $repoGlobalRule['user_id'] ?? 'not-null', 'Global routing rule has user_id=null');
+assertTrue(array_key_exists('user_id', $repoGlobalRule) && $repoGlobalRule['user_id'] === null, 'Global routing rule has user_id=null');
 
 $repoAliceRule = $repo->saveRoutingRule([
     'upstream_id' => (int)$upRow1['id'],
@@ -1360,6 +1360,12 @@ assertTrue(!in_array($bobIp1, $aliceSyncedIps, true), 'Other user peer IP is exc
 assertSame(['netflix.com', 'fast.com'], $syncedAliceRule['domains'] ?? null, 'Personal rule domains normalized in sync payload');
 assertSame(['198.51.100.0/24'], $syncedAliceRule['cidrs'] ?? null, 'Personal rule cidrs included in sync payload');
 
+// Secondary HA gateway automatically maps Alice's source_ips to its 10.66.67.0/24 subnet.
+$syncedAliceSecondary = $findSyncedRuleById($mockSecondary->lastSyncedRules(), $aliceRuleId);
+assertTrue($syncedAliceSecondary !== null, 'Alice personal rule synced to secondary HA gateway');
+$secondarySyncedIps = array_map('stripHostMask', (array)($syncedAliceSecondary['source_ips'] ?? []));
+assertSame(['10.66.67.2'], $secondarySyncedIps, 'Secondary HA gateway maps personal rule source_ips onto 10.66.67.0/24');
+
 // Anti-IDOR: Bob cannot toggle or delete Alice's routing rule (403).
 assertThrows(
     static fn () => $service->toggleRoutingRule($aliceRuleId, false, $bob, false),
@@ -1424,7 +1430,7 @@ assertSame(1, (int)($mullvadAfterEnable['is_enabled'] ?? 0), 'toggleUpstream(tru
 $piaRawRow = $repo->findUpstreamById($piaUpId);
 assertTrue($piaRawRow !== null, 'PIA upstream row loaded for expiry test');
 $piaDec = $repo->decryptUpstreamSecrets((string)$piaRawRow['credentials_encrypted']);
-$piaDec['token_expires_at'] = gmdate('Y-m-d H:i:s', time() + 1800); // 30 min left (< 4h)
+$piaDec['pia_token_expires_at'] = gmdate('Y-m-d\TH:i:s\Z', time() + 1800); // 30 min left (< 4h)
 $repo->upsertUpstream(array_merge($piaRawRow, [
     'credentials_encrypted' => $repo->encryptUpstreamSecrets($piaDec),
 ]));
@@ -1630,6 +1636,20 @@ $manifest = json_decode((string)file_get_contents($moduleRoot . '/manifest.json'
 $uninstallTables = is_array($manifest['uninstall']['tables'] ?? null) ? $manifest['uninstall']['tables'] : [];
 assertTrue(in_array('vpn_upstreams', $uninstallTables, true), 'manifest.json lists vpn_upstreams in uninstall.tables');
 assertTrue(in_array('vpn_routing_rules', $uninstallTables, true), 'manifest.json lists vpn_routing_rules in uninstall.tables');
+
+// 8d. Verify index/admin/settings views receive upstreams, routingRules, providers, servicePresets without secrets
+$makeCtrl($alice, ['vpn_split', 'vpn_full'], [], $validCsrf)->index();
+assertSame(200, $lastView['status'] ?? null, 'GET /vpn renders 200');
+assertTrue(is_array($lastView['data']['upstreams'] ?? null), 'GET /vpn supplies upstreams');
+assertTrue(is_array($lastView['data']['routingRules'] ?? null), 'GET /vpn supplies routingRules');
+assertTrue(is_array($lastView['data']['providers'] ?? null), 'GET /vpn supplies providers');
+assertTrue(is_array($lastView['data']['servicePresets'] ?? null), 'GET /vpn supplies servicePresets');
+assertNoSecretLeakage((array)($lastView['data'] ?? []), [$piaPasswordSecret, $piaMockToken], 'GET /vpn view data');
+
+$makeCtrl($admin, ['vpn_admin'], [], $validCsrf)->settings();
+assertSame(200, $lastView['status'] ?? null, 'GET /admin/vpn/settings renders 200');
+assertTrue(is_array($lastView['data']['upstreams'] ?? null), 'GET /admin/vpn/settings supplies upstreams');
+assertNoSecretLeakage((array)($lastView['data'] ?? []), [$piaPasswordSecret, $piaMockToken], 'GET /admin/vpn/settings view data');
 
 // -------------------------------------------------------------------------
 // 9. Contract Parity Check: PHP Drivers <-> Rust Daemon `src/api.rs`
