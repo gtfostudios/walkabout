@@ -14,6 +14,7 @@ Router::get('/api/chat/threads', [ChatController::class, 'listThreads'], ['auth'
 Router::post('/api/chat/threads', [ChatController::class, 'createThread'], ['auth']);
 Router::get('/api/chat/threads/{id}/messages', [ChatController::class, 'listMessages'], ['auth']);
 Router::post('/api/chat/threads/{id}/messages', [ChatController::class, 'sendMessage'], ['auth']);
+Router::post('/api/chat/messages/{id}/edit', [ChatController::class, 'editMessage'], ['auth']);
 Router::post('/api/chat/messages/{id}/react', [ChatController::class, 'toggleReaction'], ['auth']);
 Router::post('/api/chat/messages/{id}/delete', [ChatController::class, 'deleteMessage'], ['auth']);
 Router::post('/api/chat/threads/{id}/read', [ChatController::class, 'markRead'], ['auth']);

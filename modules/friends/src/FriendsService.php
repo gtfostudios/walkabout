@@ -18,6 +18,9 @@ use RuntimeException;
  */
 final class FriendsService
 {
+    public const int PRESENCE_ONLINE_SECONDS = 300;
+    public const int PRESENCE_AWAY_SECONDS = 1800;
+
     private PDO|DinkyConnection|null $db;
 
     public function __construct(PDO|DinkyConnection|null $db = null)
@@ -257,11 +260,19 @@ final class FriendsService
         $stmt = $this->conn()->prepare($sql);
         $stmt->execute($params);
 
+        $rawRows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        $userIds = array_map(static fn (array $r): int => (int)($r['id'] ?? 0), $rawRows);
+        $presenceMap = $this->fetchPresenceByUserIds($userIds);
+
         $rows = [];
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+        foreach ($rawRows as $row) {
+            $uid = (int)($row['id'] ?? 0);
+            $pres = $presenceMap[$uid] ?? ['presence' => 'offline', 'last_active_at' => null];
             $rows[] = self::formatUserRow($row, [
                 'relation_id' => (int)($row['relation_id'] ?? 0),
                 'since' => (string)($row['since'] ?? ''),
+                'presence' => $pres['presence'],
+                'last_active_at' => $pres['last_active_at'],
             ]);
         }
 
@@ -455,11 +466,17 @@ final class FriendsService
             }
         }
 
+        $candidateIds = array_map(static fn (array $r): int => (int)($r['id'] ?? 0), $candidates);
+        $presenceMap = $this->fetchPresenceByUserIds($candidateIds);
+
         $results = [];
         foreach ($candidates as $row) {
             $cid = (int)($row['id'] ?? 0);
+            $pres = $presenceMap[$cid] ?? ['presence' => 'offline', 'last_active_at' => null];
             $results[] = self::formatUserRow($row, [
                 'relationship' => $relationMap[$cid] ?? 'none',
+                'presence' => $pres['presence'],
+                'last_active_at' => $pres['last_active_at'],
             ]);
         }
 
@@ -799,8 +816,70 @@ final class FriendsService
     }
 
     // -------------------------------------------------------------------------
-    // Internal Helpers
+    // Presence & Internal Helpers
     // -------------------------------------------------------------------------
+
+    /**
+     * Batch-resolves presence state (`online`, `away`, `offline`) for a set of user IDs
+     * from Core `sessions.last_activity_at`. Gracefully defaults to `offline` if the
+     * `sessions` table is unavailable or empty.
+     *
+     * @param list<int> $userIds
+     * @return array<int, array{presence: string, last_active_at: ?int}>
+     */
+    public function fetchPresenceByUserIds(array $userIds): array
+    {
+        $cleanIds = [];
+        foreach ($userIds as $id) {
+            $uid = (int)$id;
+            if ($uid > 0) {
+                $cleanIds[$uid] = $uid;
+            }
+        }
+        $cleanList = array_values($cleanIds);
+        if ($cleanList === []) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($cleanList as $uid) {
+            $result[$uid] = ['presence' => 'offline', 'last_active_at' => null];
+        }
+
+        try {
+            $placeholders = implode(', ', array_fill(0, count($cleanList), '?'));
+            $stmt = $this->conn()->prepare(
+                "SELECT user_id, MAX(last_activity_at) AS last_seen
+                 FROM sessions
+                 WHERE user_id IN ({$placeholders})
+                 GROUP BY user_id"
+            );
+            $stmt->execute($cleanList);
+            $now = time();
+
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+                $uid = (int)($row['user_id'] ?? 0);
+                $lastSeen = isset($row['last_seen']) && is_numeric($row['last_seen'])
+                    ? (int)$row['last_seen']
+                    : 0;
+                if ($uid <= 0 || $lastSeen <= 0) {
+                    continue;
+                }
+                $age = max(0, $now - $lastSeen);
+                $state = $age <= self::PRESENCE_ONLINE_SECONDS
+                    ? 'online'
+                    : ($age <= self::PRESENCE_AWAY_SECONDS ? 'away' : 'offline');
+                $result[$uid] = [
+                    'presence' => $state,
+                    'last_active_at' => $lastSeen,
+                ];
+            }
+        } catch (\Throwable) {
+            // Graceful offline default when sessions table is not present or unreadable.
+        }
+
+        return $result;
+    }
 
     /**
      * @return array<string, mixed>|null

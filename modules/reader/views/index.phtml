@@ -3,23 +3,27 @@
 declare(strict_types=1);
 
 use App\Core\Auth;
-use App\Core\Components\Alert;
 use App\Core\Components\Button;
 use App\Core\Components\ButtonGroup;
 use App\Core\Components\Chip;
+use App\Core\Components\Dialog;
 use App\Core\Components\Drawer;
 use App\Core\Components\EmptyState;
 use App\Core\Components\Icon;
 use App\Core\Components\Input;
+use App\Core\Components\Kbd;
 use App\Core\Components\ModuleHeader;
 use App\Core\Components\NativeSelect;
+use App\Core\Components\Prose;
 use App\Core\Components\SearchField;
+use App\Core\Components\SegmentedControl;
 use App\Core\Components\Tabs;
 use App\Core\Components\Textarea;
 
 /**
  * Walkabout Reader workspace (/reader).
- * Option 3 hairline layout with view tabs, folder/source filters, inline sanitized excerpts,
+ * Option 3 hairline layout with view tabs, Compact/Magazine SegmentedControl switcher,
+ * keyboard navigation (j/k/Enter/Space/m/s/o/r/?), right-side Prose Article Reader Drawer,
  * and a right-side Feeds & OPML drawer.
  *
  * @var bool $isAdmin
@@ -73,6 +77,29 @@ $buildReaderUrl = static function (array $overrides = []) use ($view, $filterFol
     return '/reader?' . http_build_query($params);
 };
 
+$extractHost = static function (string $url): string {
+    if ($url === '') {
+        return '';
+    }
+    $host = (string)(parse_url($url, PHP_URL_HOST) ?: '');
+    if ($host === '') {
+        return '';
+    }
+    return (string)preg_replace('/^www\./i', '', $host);
+};
+
+$sourceInitials = static function (string $title): string {
+    $clean = trim((string)preg_replace('/[^\p{L}\p{N}\s]+/u', ' ', $title));
+    if ($clean === '') {
+        return 'RD';
+    }
+    $parts = preg_split('/\s+/u', $clean) ?: [];
+    if (count($parts) >= 2) {
+        return mb_strtoupper(mb_substr($parts[0], 0, 1) . mb_substr($parts[1], 0, 1));
+    }
+    return mb_strtoupper(mb_substr($parts[0], 0, 2));
+};
+
 // Top-right ModuleHeader icon-only joined action group (Privileges button is auto-added for admins by `module => 'reader'`).
 $headerAddBtn = Button::render('', [
     'id' => 'reader-header-add-btn',
@@ -81,7 +108,7 @@ $headerAddBtn = Button::render('', [
     'size' => 'icon-sm',
     'icon' => Icon::render('plus', ['size' => 'sm']),
     'tooltip' => "Add Feed\nSubscribe to a feed or import OPML",
-    'attributes' => 'data-reader-open-drawer="add"',
+    'attributes' => 'data-dialog-trigger="reader-feeds-drawer" data-reader-focus-add="1"',
 ]);
 $headerPollBtn = Button::render('', [
     'id' => 'reader-header-poll-btn',
@@ -89,10 +116,19 @@ $headerPollBtn = Button::render('', [
     'variant' => 'secondary',
     'size' => 'icon-sm',
     'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
-    'tooltip' => "Poll Now\nFetch new articles from subscribed feeds",
+    'tooltip' => "Poll Now (r)\nFetch new articles from subscribed feeds",
     'attributes' => 'data-reader-poll-now="true"',
 ]);
-$headerActions = ButtonGroup::render([$headerAddBtn, $headerPollBtn], [
+$headerShortcutsBtn = Button::render('', [
+    'id' => 'reader-header-shortcuts-btn',
+    'type' => 'button',
+    'variant' => 'secondary',
+    'size' => 'icon-sm',
+    'icon' => Icon::render('info', ['size' => 'sm']),
+    'tooltip' => "Keyboard Shortcuts (?)\nView navigation and triage keys",
+    'attributes' => 'data-dialog-trigger="reader-shortcuts-dialog"',
+]);
+$headerActions = ButtonGroup::render([$headerAddBtn, $headerPollBtn, $headerShortcutsBtn], [
     'variant' => 'joined',
     'size' => 'sm',
 ]);
@@ -118,6 +154,31 @@ foreach ($feeds as $fd) {
     $sourceOptions[(string)$sid] = $fUnread > 0 ? "{$label} ({$fUnread})" : $label;
 }
 
+// Build structured client payload for instant Article Reader Drawer rendering and keyboard navigation.
+$clientItems = [];
+foreach ($items as $item) {
+    $itemId = (int)($item['id'] ?? 0);
+    $itemLink = trim((string)($item['link_url'] ?? ''));
+    $siteUrl = trim((string)($item['site_url'] ?? ''));
+    $publishedAt = (string)($item['published_at'] ?? '');
+    $summaryHtml = trim((string)($item['summary'] ?? ''));
+    $clientItems[] = [
+        'id' => $itemId,
+        'title' => (string)($item['title'] ?? 'Untitled'),
+        'linkUrl' => $itemLink,
+        'host' => $extractHost($itemLink !== '' ? $itemLink : $siteUrl),
+        'sourceTitle' => (string)($item['source_title'] ?? 'Feed'),
+        'folderName' => trim((string)($item['folder_name'] ?? '')),
+        'format' => strtoupper((string)($item['format'] ?? 'rss')),
+        'publishedAt' => $publishedAt,
+        'publishedHuman' => $publishedAt !== '' ? format_human_date($publishedAt) : '',
+        'excerpt' => trim((string)($item['excerpt'] ?? '')),
+        'summaryHtml' => $summaryHtml !== '' ? Prose::collapseBreaks($summaryHtml) : '',
+        'isRead' => !empty($item['is_read']),
+        'isStarred' => !empty($item['is_starred']),
+    ];
+}
+
 $clientState = [
     'csrfToken' => $csrfToken,
     'view' => $view,
@@ -126,7 +187,16 @@ $clientState = [
     'unreadCount' => $unreadCount,
     'starredCount' => $starredCount,
     'allCount' => $allCount,
+    'icons' => [
+        'eye' => Icon::render('eye', ['size' => 'sm']),
+        'eyeOff' => Icon::render('eye-off', ['size' => 'sm']),
+    ],
 ];
+
+$itemsPayloadJson = json_encode(
+    $clientItems,
+    JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+) ?: '[]';
 
 $viewTabs = [
     [
@@ -147,7 +217,7 @@ $viewTabs = [
         'value' => 'all',
         'label' => 'All',
         'href' => $buildReaderUrl(['view' => 'all']),
-        'icon' => Icon::render('file-text', ['size' => 'sm']),
+        'icon' => Icon::render('layers', ['size' => 'sm']),
         'badge' => $allCount > 0 ? (string)$allCount : null,
     ],
 ];
@@ -205,7 +275,7 @@ ob_start();
             $fFormat = strtoupper((string)($fd['format'] ?? 'rss'));
             $fUrl = (string)($fd['feed_url'] ?? '');
         ?>
-          <div class="flex items-center justify-between gap-3 px-3 py-2.5 bg-surface-raised/20" data-reader-feed-row="<?= $sid ?>">
+          <div class="flex items-center justify-between gap-3 px-3 py-2.5 bg-surface-raised" data-reader-feed-row="<?= $sid ?>">
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2 min-w-0">
                 <a href="<?= e($buildReaderUrl(['source' => $sid, 'folder' => ''])) ?>" class="text-sm font-medium text-text-primary hover:underline truncate">
@@ -215,14 +285,14 @@ ob_start();
                   <?= Chip::render((string)$fUnread, ['variant' => 'secondary', 'size' => 'sm']) ?>
                 <?php endif; ?>
               </div>
-              <div class="flex flex-wrap items-center gap-1.5 text-xs text-text-muted mt-0.5 truncate">
+              <div class="flex flex-wrap items-center gap-1.5 text-xs text-text-muted mt-0.5 min-w-0">
                 <?php if ($fFolder !== ''): ?>
                   <span><?= e($fFolder) ?></span>
                   <span aria-hidden="true">·</span>
                 <?php endif; ?>
                 <span><?= e($fFormat) ?></span>
                 <span aria-hidden="true">·</span>
-                <span class="truncate"><?= e($fUrl) ?></span>
+                <span class="truncate max-w-full"><?= e($fUrl) ?></span>
               </div>
             </div>
             <?= Button::render('', [
@@ -277,8 +347,158 @@ $drawerFooter = Button::render('Close', [
     'type' => 'button',
     'variant' => 'secondary',
     'size' => 'sm',
-    'attributes' => 'data-close-dialog="reader-feeds-drawer"',
+    'attributes' => 'data-dialog-close="true"',
 ]);
+
+// Build Article Reader Drawer HTML (replaces legacy <details> excerpt with a clean Prose reading pane).
+$paneNavButtons = ButtonGroup::render([
+    Button::render('', [
+        'id' => 'reader-pane-prev-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'icon-sm',
+        'icon' => Icon::render('chevron-left', ['size' => 'sm']),
+        'tooltip' => "Previous Article (k)",
+        'attributes' => 'data-reader-pane-nav="prev"',
+    ]),
+    Button::render('', [
+        'id' => 'reader-pane-next-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'icon-sm',
+        'icon' => Icon::render('chevron-right', ['size' => 'sm']),
+        'tooltip' => "Next Article (j)",
+        'attributes' => 'data-reader-pane-nav="next"',
+    ]),
+], ['variant' => 'joined', 'size' => 'sm']);
+
+$paneActionButtons = ButtonGroup::render([
+    Button::render('', [
+        'id' => 'reader-pane-read-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'icon-sm',
+        'icon' => Icon::render('eye', ['size' => 'sm']),
+        'tooltip' => "Toggle Read/Unread (m)",
+        'attributes' => 'data-reader-pane-read="1"',
+    ]),
+    Button::render('Star', [
+        'id' => 'reader-pane-star-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'tooltip' => "Toggle Star (s)",
+        'attributes' => 'data-reader-pane-star="1"',
+    ]),
+    Button::render('Open Original', [
+        'id' => 'reader-pane-open-btn',
+        'href' => '#',
+        'variant' => 'tonal',
+        'size' => 'sm',
+        'icon' => Icon::render('external-link', ['size' => 'sm']),
+        'tooltip' => "Open original article in new tab (o)",
+        'attributes' => 'target="_blank" rel="noopener noreferrer"',
+    ]),
+], ['variant' => 'joined', 'size' => 'sm']);
+
+ob_start();
+?>
+<div class="space-y-4 pb-2 min-w-0">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border-subtle">
+    <div class="flex items-center gap-2 min-w-0">
+      <?= $paneNavButtons ?>
+      <span id="reader-pane-position" class="text-xs text-text-muted tabular-nums"></span>
+    </div>
+    <div class="flex items-center gap-2 shrink-0">
+      <?= $paneActionButtons ?>
+    </div>
+  </div>
+
+  <header class="space-y-2.5 min-w-0">
+    <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+      <span id="reader-pane-source" class="inline-flex items-center rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 text-xs font-medium text-text-primary max-w-full truncate"></span>
+      <span id="reader-pane-folder" class="hidden inline-flex items-center rounded-full border border-border-subtle px-2.5 py-0.5 text-xs text-text-secondary max-w-full truncate"></span>
+      <span id="reader-pane-format" class="text-xs font-mono text-text-muted"></span>
+      <span id="reader-pane-host" class="hidden text-xs text-text-muted truncate max-w-full"></span>
+    </div>
+
+    <h3 id="reader-pane-title" class="text-xl font-bold text-text-primary leading-snug break-words"></h3>
+
+    <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+      <time id="reader-pane-date" class="tabular-nums"></time>
+      <span id="reader-pane-status-label" class="text-text-secondary"></span>
+    </div>
+  </header>
+
+  <div class="pt-3 border-t border-border-subtle min-w-0">
+    <?= Prose::render('<p class="text-text-muted">Select an article from the stream to read its sanitized content here.</p>', [
+        'size' => 'default',
+        'measure' => 'full',
+        'class' => 'break-words overflow-x-auto',
+        'attributes' => 'id="reader-pane-prose"',
+    ]) ?>
+  </div>
+</div>
+<?php
+$articleDrawerContent = (string)ob_get_clean();
+
+$articleDrawerFooter = '<div class="flex flex-wrap items-center justify-between gap-3 w-full">'
+    . '<div class="hidden sm:flex items-center gap-2 text-xs text-text-muted">'
+    . Kbd::render('j') . Kbd::render('k') . '<span>navigate</span>'
+    . Kbd::render('m') . '<span>read</span>'
+    . Kbd::render('s') . '<span>star</span>'
+    . Kbd::render('o') . '<span>open</span>'
+    . '</div>'
+    . '<div class="flex items-center gap-2 ml-auto">'
+    . Button::render('Open Original', [
+        'id' => 'reader-pane-footer-open-btn',
+        'href' => '#',
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'icon' => Icon::render('external-link', ['size' => 'sm']),
+        'attributes' => 'target="_blank" rel="noopener noreferrer"',
+    ])
+    . Button::render('Close', [
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'attributes' => 'data-dialog-close="true"',
+    ])
+    . '</div>'
+    . '</div>';
+
+// Build Keyboard Shortcuts Help Dialog (? key).
+$shortcutRows = [
+    ['keys' => ['j'], 'label' => 'Next article'],
+    ['keys' => ['k'], 'label' => 'Previous article'],
+    ['keys' => ['Enter', 'Space'], 'label' => 'Open or toggle active article in reader drawer'],
+    ['keys' => ['m'], 'label' => 'Toggle read / unread on active article'],
+    ['keys' => ['s'], 'label' => 'Toggle star / save on active article'],
+    ['keys' => ['o'], 'label' => 'Open original article in a new tab'],
+    ['keys' => ['r'], 'label' => 'Refresh feeds and reload stream'],
+    ['keys' => ['?'], 'label' => 'Show or hide this keyboard shortcuts guide'],
+    ['keys' => ['Esc'], 'label' => 'Close active drawer or dialog'],
+];
+
+ob_start();
+?>
+<div class="divide-y divide-border-subtle border border-border-subtle rounded-xl overflow-hidden bg-surface-raised">
+  <?php foreach ($shortcutRows as $row): ?>
+    <div class="flex items-center justify-between gap-4 px-3.5 py-2.5 text-sm">
+      <span class="text-text-secondary min-w-0 break-words"><?= e($row['label']) ?></span>
+      <span class="flex items-center gap-1 shrink-0">
+        <?php foreach ($row['keys'] as $idx => $keyLabel): ?>
+          <?php if ($idx > 0): ?>
+            <span class="text-xs text-text-muted">/</span>
+          <?php endif; ?>
+          <?= Kbd::render($keyLabel) ?>
+        <?php endforeach; ?>
+      </span>
+    </div>
+  <?php endforeach; ?>
+</div>
+<?php
+$shortcutsDialogContent = (string)ob_get_clean();
 
 $markAllDisabled = $unreadCount === 0;
 $markAllBtn = Button::render('Mark All Read', [
@@ -295,33 +515,54 @@ $manageFeedsBtn = Button::render('Feeds & OPML', [
     'variant' => 'secondary',
     'size' => 'sm',
     'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
-    'attributes' => 'data-reader-open-drawer="feeds"',
+    'attributes' => 'data-dialog-trigger="reader-feeds-drawer"',
 ]);
 $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
     'variant' => 'joined',
     'size' => 'sm',
 ]);
+
+$viewModeSwitcher = SegmentedControl::render(
+    'reader_view_mode',
+    [
+        [
+            'value' => 'compact',
+            'label' => 'Compact',
+            'tooltip' => 'Dense scannable headline rows',
+        ],
+        [
+            'value' => 'magazine',
+            'label' => 'Magazine',
+            'tooltip' => 'Editorial cards with lead excerpt and source badge',
+        ],
+    ],
+    'compact',
+    [
+        'id' => 'reader-view-mode-control',
+        'size' => 'sm',
+    ]
+);
 ?>
 
 <?= ModuleHeader::render([
     'title' => 'Reader',
     'subtitle' => 'RSS, Atom, and JSON feed reader',
-    'icon' => 'file-text',
+    'icon' => 'book-open',
     'flush' => true,
     'module' => 'reader',
     'actions' => $headerActions,
 ]) ?>
 
 <div id="reader-workspace-root"
-     class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-5"
+     class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-5 min-w-0"
      data-reader-state="<?= e(json_encode($clientState, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}') ?>">
 
   <?= Tabs::render($viewTabs, $view, ['variant' => 'line', 'compact' => true]) ?>
 
-  <!-- Compact Toolbar -->
-  <div class="flex flex-wrap items-center justify-between gap-3">
+  <!-- Compact Toolbar: Stream Summary, View-Mode Switcher & Actions -->
+  <div class="flex flex-wrap items-center justify-between gap-3 min-w-0">
     <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted min-w-0">
-      <?= Icon::render('file-text', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+      <?= Icon::render('book-open', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
       <span data-reader-unread-summary class="text-text-secondary font-medium tabular-nums">
         <?= $unreadCount ?> unread
       </span>
@@ -331,9 +572,15 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
       <span class="hidden sm:inline text-text-muted">
         Fetcher: <?= $tuckerAvailable ? 'tucker' : 'PHP fallback' ?>
       </span>
+      <span aria-hidden="true" class="hidden md:inline">·</span>
+      <span class="hidden md:flex items-center gap-1 text-text-muted">
+        <?= Kbd::render('?') ?>
+        <span>shortcuts</span>
+      </span>
     </div>
 
-    <div class="flex items-center gap-2 ml-auto">
+    <div class="flex flex-wrap items-center gap-2 ml-auto shrink-0">
+      <?= $viewModeSwitcher ?>
       <?= $toolbarActions ?>
     </div>
   </div>
@@ -342,7 +589,7 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
   <?php if ($feedCount > 0): ?>
     <form method="get" action="/reader" class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
       <input type="hidden" name="view" value="<?= e($view) ?>">
-      <div class="md:col-span-3">
+      <div class="md:col-span-3 min-w-0">
         <?= NativeSelect::render('folder', [
             'id' => 'reader-filter-folder',
             'options' => $folderOptions,
@@ -351,7 +598,7 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
             'no_wrapper' => true,
         ]) ?>
       </div>
-      <div class="md:col-span-3">
+      <div class="md:col-span-3 min-w-0">
         <?= NativeSelect::render('source', [
             'id' => 'reader-filter-source',
             'options' => $sourceOptions,
@@ -360,7 +607,7 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
             'no_wrapper' => true,
         ]) ?>
       </div>
-      <div class="md:col-span-4">
+      <div class="md:col-span-3 lg:col-span-4 min-w-0">
         <?= SearchField::render('q', [
             'id' => 'reader-filter-q',
             'value' => $filterQ,
@@ -398,7 +645,7 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
                 'size' => 'sm',
                 'pill' => true,
                 'icon' => Icon::render('plus', ['size' => 'sm']),
-                'attributes' => 'data-reader-open-drawer="add"',
+                'attributes' => 'data-dialog-trigger="reader-feeds-drawer" data-reader-focus-add="1"',
             ]),
         ],
     ]) ?>
@@ -443,40 +690,56 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
         'actions' => $emptyActions,
     ]) ?>
   <?php else: ?>
-    <div id="reader-item-list" class="border border-border-subtle rounded-xl divide-y divide-border-subtle bg-surface-raised/20 overflow-hidden">
-      <?php foreach ($items as $item):
+    <div id="reader-item-list"
+         data-view-mode="compact"
+         class="border border-border-subtle rounded-xl divide-y divide-border-subtle bg-surface-base overflow-hidden min-w-0">
+      <?php foreach ($items as $idx => $item):
           $itemId = (int)($item['id'] ?? 0);
           $itemTitle = (string)($item['title'] ?? 'Untitled');
           $itemLink = trim((string)($item['link_url'] ?? ''));
+          $siteUrl = trim((string)($item['site_url'] ?? ''));
+          $itemHost = $extractHost($itemLink !== '' ? $itemLink : $siteUrl);
           $sourceTitle = (string)($item['source_title'] ?? 'Feed');
           $itemFolder = trim((string)($item['folder_name'] ?? ''));
+          $itemFormat = strtoupper((string)($item['format'] ?? 'rss'));
           $publishedAt = (string)($item['published_at'] ?? '');
+          $publishedHuman = $publishedAt !== '' ? format_human_date($publishedAt) : '';
           $excerpt = trim((string)($item['excerpt'] ?? ''));
-          $summaryHtml = trim((string)($item['summary'] ?? ''));
           $isRead = !empty($item['is_read']);
           $isStarred = !empty($item['is_starred']);
+          $monogram = $sourceInitials($sourceTitle);
+
+          $openPaneBtn = Button::render('', [
+              'type' => 'button',
+              'variant' => 'ghost',
+              'size' => 'icon-sm',
+              'icon' => Icon::render('book-open', ['size' => 'sm']),
+              'tooltip' => "Read in Drawer (Enter)\nOpen sanitized article pane",
+              'attributes' => 'data-reader-open-article="' . $itemId . '"',
+          ]);
           $readBtn = Button::render('', [
               'type' => 'button',
               'variant' => $isRead ? 'ghost' : 'secondary',
               'size' => 'icon-sm',
               'icon' => Icon::render($isRead ? 'eye-off' : 'eye', ['size' => 'sm']),
-              'tooltip' => $isRead ? "Mark Unread\nMove item back to Unread" : "Mark Read\nMark item as read",
+              'tooltip' => $isRead ? "Mark Unread (m)\nMove item back to Unread" : "Mark Read (m)\nMark item as read",
               'attributes' => 'data-reader-toggle-read="' . $itemId . '" data-next-read="' . ($isRead ? '0' : '1') . '"',
           ]);
           $starBtn = Button::render($isStarred ? 'Starred' : 'Star', [
               'type' => 'button',
               'variant' => $isStarred ? 'tonal' : 'ghost',
               'size' => 'sm',
+              'tooltip' => $isStarred ? "Remove Star (s)" : "Star Article (s)",
               'attributes' => 'data-reader-toggle-star="' . $itemId . '" data-is-starred="' . ($isStarred ? '1' : '0') . '"',
           ]);
-          $rowButtons = [$readBtn, $starBtn];
+          $rowButtons = [$openPaneBtn, $readBtn, $starBtn];
           if ($itemLink !== '') {
               $rowButtons[] = Button::render('', [
                   'href' => $itemLink,
                   'variant' => 'ghost',
                   'size' => 'icon-sm',
                   'icon' => Icon::render('external-link', ['size' => 'sm']),
-                  'tooltip' => "Open Original\nOpen article in a new tab",
+                  'tooltip' => "Open Original (o)\nOpen article in a new tab",
                   'attributes' => 'target="_blank" rel="noopener noreferrer"',
               ]);
           }
@@ -485,53 +748,81 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
               'size' => 'sm',
           ]);
       ?>
-        <article class="px-4 py-3.5 sm:px-5 sm:py-4 transition-colors hover:bg-surface-hover/40 <?= $isRead ? 'opacity-75' : '' ?>"
+        <article class="px-4 py-3 sm:px-5 transition-colors hover:bg-surface-raised cursor-pointer min-w-0 <?= $isRead ? 'opacity-75' : '' ?>"
                  data-reader-item-row="<?= $itemId ?>"
+                 data-reader-index="<?= $idx ?>"
                  data-is-read="<?= $isRead ? '1' : '0' ?>"
-                 data-is-starred="<?= $isStarred ? '1' : '0' ?>">
-          <div class="flex flex-col md:flex-row md:items-start justify-between gap-3">
-            <div class="min-w-0 flex-1 space-y-1.5">
-              <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted">
-                <?= Chip::render($sourceTitle, ['variant' => 'secondary', 'size' => 'sm']) ?>
-                <?php if ($itemFolder !== ''): ?>
-                  <?= Chip::render($itemFolder, ['variant' => 'outline', 'size' => 'sm']) ?>
-                <?php endif; ?>
-                <?php if ($publishedAt !== ''): ?>
-                  <time datetime="<?= e($publishedAt) ?>" class="tabular-nums">
-                    <?= e(format_human_date($publishedAt)) ?>
-                  </time>
-                <?php endif; ?>
+                 data-is-starred="<?= $isStarred ? '1' : '0' ?>"
+                 data-active="0">
+          <!-- Magazine Visual Lead Header (shown only in Magazine view) -->
+          <div data-magazine-only="1" class="hidden items-center justify-between gap-3 mb-2.5 min-w-0">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-9 h-9 rounded-xl bg-accent-container/40 border border-accent-border/40 text-accent flex items-center justify-center font-semibold text-xs shrink-0 select-none" aria-hidden="true">
+                <?= e($monogram) ?>
               </div>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <?= Chip::render($sourceTitle, ['variant' => 'secondary', 'size' => 'sm']) ?>
+                  <?php if ($itemFolder !== ''): ?>
+                    <?= Chip::render($itemFolder, ['variant' => 'outline', 'size' => 'sm']) ?>
+                  <?php endif; ?>
+                </div>
+                <div class="flex items-center gap-1.5 text-xs text-text-muted mt-0.5 truncate">
+                  <span><?= e($itemFormat) ?></span>
+                  <?php if ($itemHost !== ''): ?>
+                    <span aria-hidden="true">·</span>
+                    <span class="truncate"><?= e($itemHost) ?></span>
+                  <?php endif; ?>
+                </div>
+              </div>
+            </div>
+            <?php if ($publishedAt !== ''): ?>
+              <time datetime="<?= e($publishedAt) ?>" class="text-xs text-text-muted tabular-nums shrink-0">
+                <?= e($publishedHuman) ?>
+              </time>
+            <?php endif; ?>
+          </div>
 
-              <h2 class="text-sm sm:text-base leading-snug <?= $isRead ? 'font-medium text-text-secondary' : 'font-semibold text-text-primary' ?>" data-reader-item-title>
-                <?php if ($itemLink !== ''): ?>
-                  <a href="<?= e($itemLink) ?>" target="_blank" rel="noopener noreferrer" class="hover:underline">
+          <!-- Row / Card Main Body -->
+          <div data-reader-row-layout class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
+            <div class="flex items-start gap-2.5 min-w-0 flex-1">
+              <span data-reader-unread-dot
+                    class="mt-1.5 w-2 h-2 rounded-full shrink-0 <?= $isRead ? 'bg-transparent' : 'bg-accent' ?>"
+                    aria-hidden="true"></span>
+              <div class="min-w-0 flex-1 space-y-1">
+                <h2 class="text-sm leading-snug break-words <?= $isRead ? 'font-medium text-text-secondary' : 'font-semibold text-text-primary' ?>" data-reader-item-title>
+                  <a href="<?= e($itemLink !== '' ? $itemLink : ('#reader-item-' . $itemId)) ?>"
+                     data-reader-open-article="<?= $itemId ?>"
+                     class="hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 rounded">
                     <?= e($itemTitle) ?>
                   </a>
-                <?php else: ?>
-                  <?= e($itemTitle) ?>
+                </h2>
+
+                <!-- Compact inline metadata strip (hidden in Magazine mode where header carries badges) -->
+                <div data-compact-only="1" class="flex flex-wrap items-center gap-1.5 text-xs text-text-muted min-w-0">
+                  <span class="font-medium text-text-secondary truncate max-w-xs"><?= e($sourceTitle) ?></span>
+                  <?php if ($itemFolder !== ''): ?>
+                    <span aria-hidden="true">·</span>
+                    <span class="truncate max-w-xs"><?= e($itemFolder) ?></span>
+                  <?php endif; ?>
+                  <?php if ($publishedAt !== ''): ?>
+                    <span aria-hidden="true">·</span>
+                    <time datetime="<?= e($publishedAt) ?>" class="tabular-nums shrink-0">
+                      <?= e($publishedHuman) ?>
+                    </time>
+                  <?php endif; ?>
+                </div>
+
+                <!-- Magazine lead excerpt (shown only in Magazine view) -->
+                <?php if ($excerpt !== ''): ?>
+                  <p data-magazine-only="1" class="hidden text-xs sm:text-sm text-text-secondary leading-relaxed line-clamp-2 break-words pt-0.5">
+                    <?= e($excerpt) ?>
+                  </p>
                 <?php endif; ?>
-              </h2>
-
-              <?php if ($excerpt !== ''): ?>
-                <p class="text-xs sm:text-sm text-text-secondary leading-relaxed">
-                  <?= e($excerpt) ?>
-                </p>
-              <?php endif; ?>
-
-              <?php if ($summaryHtml !== ''): ?>
-                <details class="pt-1">
-                  <summary class="text-xs font-medium text-text-muted hover:text-text-primary cursor-pointer select-none">
-                    Read sanitized excerpt
-                  </summary>
-                  <div class="mt-2 pt-2 border-t border-border-subtle text-sm text-text-secondary space-y-2 break-words">
-                    <?= $summaryHtml ?>
-                  </div>
-                </details>
-              <?php endif; ?>
+              </div>
             </div>
 
-            <div class="flex items-center gap-2 shrink-0 self-start">
+            <div data-reader-row-actions class="flex items-center justify-end gap-2 shrink-0">
               <?= $rowActions ?>
             </div>
           </div>
@@ -540,6 +831,17 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
     </div>
   <?php endif; ?>
 </div>
+
+<?= Drawer::render([
+    'id' => 'reader-article-drawer',
+    'side' => 'right',
+    'title' => 'Article Reader',
+    'description' => 'Sanitized feed content',
+    'divided' => true,
+    'class' => 'w-full max-w-2xl',
+    'content' => $articleDrawerContent,
+    'footer' => $articleDrawerFooter,
+]) ?>
 
 <?= Drawer::render([
     'id' => 'reader-feeds-drawer',
@@ -551,11 +853,21 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
     'footer' => $drawerFooter,
 ]) ?>
 
+<?= Dialog::render([
+    'id' => 'reader-shortcuts-dialog',
+    'size' => 'md',
+    'title' => 'Keyboard Shortcuts',
+    'description' => 'Navigate and triage articles without leaving the keyboard.',
+    'content' => $shortcutsDialogContent,
+]) ?>
+
+<script id="reader-items-data" type="application/json" nonce="<?= e(csp_nonce()) ?>"><?= $itemsPayloadJson ?></script>
 <script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   const root = document.getElementById('reader-workspace-root');
   if (!root) return;
 
+  // 1. Parse bootstrap state and preloaded sanitized article items.
   let state = {};
   try {
     state = JSON.parse(root.getAttribute('data-reader-state') || '{}');
@@ -563,9 +875,34 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
     state = {};
   }
 
+  let items = [];
+  const itemsEl = document.getElementById('reader-items-data');
+  if (itemsEl) {
+    try {
+      const parsed = JSON.parse(itemsEl.textContent || '[]');
+      if (Array.isArray(parsed)) items = parsed;
+    } catch (_err) {
+      items = [];
+    }
+  }
+  const itemById = new Map();
+  items.forEach(function (it) {
+    if (it && typeof it.id === 'number') {
+      itemById.set(it.id, it);
+    }
+  });
+
   const csrfToken = String(state.csrfToken || '');
-  const drawer = document.getElementById('reader-feeds-drawer');
+  const icons = state.icons || {};
+  const VIEW_MODE_KEY = 'walkabout_reader_view_mode';
+
+  const feedsDrawer = document.getElementById('reader-feeds-drawer');
+  const articleDrawer = document.getElementById('reader-article-drawer');
+  const shortcutsDialog = document.getElementById('reader-shortcuts-dialog');
+  const itemListEl = document.getElementById('reader-item-list');
+  const viewModeControl = document.getElementById('reader-view-mode-control');
   const unreadSummaryEl = root.querySelector('[data-reader-unread-summary]');
+  const markAllBtnEl = document.getElementById('reader-mark-all-btn');
   const subscribeForm = document.getElementById('reader-subscribe-form');
   const subscribeError = document.getElementById('reader-subscribe-error');
   const subscribeSubmit = document.getElementById('reader-subscribe-submit');
@@ -573,10 +910,45 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
   const opmlError = document.getElementById('reader-opml-error');
   const opmlSubmit = document.getElementById('reader-opml-submit');
 
+  // Article Reader Drawer elements
+  const paneTitleEl = document.getElementById('reader-pane-title');
+  const paneSourceEl = document.getElementById('reader-pane-source');
+  const paneFolderEl = document.getElementById('reader-pane-folder');
+  const paneFormatEl = document.getElementById('reader-pane-format');
+  const paneHostEl = document.getElementById('reader-pane-host');
+  const paneDateEl = document.getElementById('reader-pane-date');
+  const paneStatusEl = document.getElementById('reader-pane-status-label');
+  const panePosEl = document.getElementById('reader-pane-position');
+  const paneProseEl = document.getElementById('reader-pane-prose');
+  const panePrevBtn = document.getElementById('reader-pane-prev-btn');
+  const paneNextBtn = document.getElementById('reader-pane-next-btn');
+  const paneReadBtn = document.getElementById('reader-pane-read-btn');
+  const paneStarBtn = document.getElementById('reader-pane-star-btn');
+  const paneOpenBtn = document.getElementById('reader-pane-open-btn');
+  const paneFooterOpenBtn = document.getElementById('reader-pane-footer-open-btn');
+
+  let activeItemId = 0;
+  let currentViewMode = 'compact';
+  let isPolling = false;
+
   function notify(message, type) {
     if (typeof window.showToast === 'function' && message) {
       window.showToast(message, type || 'success', { duration: type === 'error' ? 4 : 2.5 });
     }
+  }
+
+  function isSafeExternalUrl(url) {
+    return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+  }
+
+  function getRows() {
+    if (!itemListEl) return [];
+    return Array.from(itemListEl.querySelectorAll('[data-reader-item-row]'));
+  }
+
+  function getRowById(itemId) {
+    if (!itemListEl || !itemId) return null;
+    return itemListEl.querySelector('[data-reader-item-row="' + String(itemId) + '"]');
   }
 
   async function apiPost(url, payload) {
@@ -605,43 +977,427 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
   }
 
   function updateUnreadSummary(counts) {
-    if (counts && typeof counts.unread === 'number' && unreadSummaryEl) {
-      unreadSummaryEl.textContent = String(counts.unread) + ' unread';
+    if (!counts) return;
+    if (typeof counts.unread === 'number') {
+      state.unreadCount = counts.unread;
+      if (unreadSummaryEl) {
+        unreadSummaryEl.textContent = String(counts.unread) + ' unread';
+      }
+      if (markAllBtnEl) {
+        markAllBtnEl.disabled = counts.unread === 0;
+      }
     }
   }
 
-  document.addEventListener('click', async function (event) {
-    const openDrawerBtn = event.target.closest('[data-reader-open-drawer]');
-    if (openDrawerBtn && drawer) {
-      if (typeof drawer.showModal === 'function') {
-        drawer.showModal();
+  // 2. Compact / Magazine View-Mode Switcher (persisted in localStorage).
+  function applyViewMode(mode, persist) {
+    const next = mode === 'magazine' ? 'magazine' : 'compact';
+    currentViewMode = next;
+
+    if (persist) {
+      try {
+        window.localStorage.setItem(VIEW_MODE_KEY, next);
+      } catch (_err) {
+        // Ignore storage quota / private mode failures.
       }
-      if (openDrawerBtn.getAttribute('data-reader-open-drawer') === 'add') {
-        const urlInput = document.getElementById('reader-feed-url');
-        if (urlInput) urlInput.focus();
-      }
-      return;
     }
 
-    const closeDrawerBtn = event.target.closest('[data-close-dialog="reader-feeds-drawer"]');
-    if (closeDrawerBtn && drawer && typeof drawer.close === 'function') {
-      drawer.close();
+    if (!itemListEl) return;
+    const isMag = next === 'magazine';
+    itemListEl.setAttribute('data-view-mode', next);
+
+    itemListEl.classList.toggle('border', !isMag);
+    itemListEl.classList.toggle('border-border-subtle', !isMag);
+    itemListEl.classList.toggle('rounded-xl', !isMag);
+    itemListEl.classList.toggle('divide-y', !isMag);
+    itemListEl.classList.toggle('divide-border-subtle', !isMag);
+    itemListEl.classList.toggle('bg-surface-base', !isMag);
+    itemListEl.classList.toggle('overflow-hidden', !isMag);
+
+    itemListEl.classList.toggle('grid', isMag);
+    itemListEl.classList.toggle('grid-cols-1', isMag);
+    itemListEl.classList.toggle('md:grid-cols-2', isMag);
+    itemListEl.classList.toggle('gap-4', isMag);
+
+    getRows().forEach(function (row) {
+      // Compact classes
+      row.classList.toggle('px-4', !isMag);
+      row.classList.toggle('py-3', !isMag);
+      row.classList.toggle('sm:px-5', !isMag);
+
+      // Magazine card classes
+      row.classList.toggle('rounded-xl', isMag);
+      row.classList.toggle('border', isMag);
+      row.classList.toggle('border-border-subtle', isMag);
+      row.classList.toggle('bg-surface-raised', isMag);
+      row.classList.toggle('p-4', isMag);
+      row.classList.toggle('sm:p-5', isMag);
+      row.classList.toggle('flex', isMag);
+      row.classList.toggle('flex-col', isMag);
+      row.classList.toggle('justify-between', isMag);
+      row.classList.toggle('gap-3', isMag);
+
+      const layoutEl = row.querySelector('[data-reader-row-layout]');
+      if (layoutEl) {
+        layoutEl.classList.toggle('sm:flex-row', !isMag);
+        layoutEl.classList.toggle('sm:items-center', !isMag);
+        layoutEl.classList.toggle('flex-1', isMag);
+      }
+
+      const actionsEl = row.querySelector('[data-reader-row-actions]');
+      if (actionsEl) {
+        actionsEl.classList.toggle('pt-2', isMag);
+        actionsEl.classList.toggle('border-t', isMag);
+        actionsEl.classList.toggle('border-border-subtle', isMag);
+      }
+
+      const titleEl = row.querySelector('[data-reader-item-title]');
+      if (titleEl) {
+        titleEl.classList.toggle('text-sm', !isMag);
+        titleEl.classList.toggle('text-base', isMag);
+      }
+
+      row.querySelectorAll('[data-magazine-only]').forEach(function (el) {
+        el.classList.toggle('hidden', !isMag);
+        if (el.tagName === 'DIV') {
+          el.classList.toggle('flex', isMag);
+        }
+      });
+      row.querySelectorAll('[data-compact-only]').forEach(function (el) {
+        el.classList.toggle('hidden', isMag);
+      });
+    });
+  }
+
+  function initViewMode() {
+    let saved = 'compact';
+    try {
+      const raw = window.localStorage.getItem(VIEW_MODE_KEY);
+      if (raw === 'magazine' || raw === 'compact') saved = raw;
+    } catch (_err) {
+      saved = 'compact';
+    }
+
+    if (viewModeControl) {
+      viewModeControl.addEventListener('change', function (event) {
+        const nextVal = event && event.detail && event.detail.value
+          ? String(event.detail.value)
+          : String(viewModeControl.getAttribute('data-value') || 'compact');
+        applyViewMode(nextVal, true);
+      });
+
+      if (saved === 'magazine') {
+        const magBtn = viewModeControl.querySelector('.ui-segmented-item[data-value="magazine"]');
+        if (viewModeControl.dataset.segmentedInitialized && magBtn) {
+          magBtn.click();
+        } else {
+          viewModeControl.setAttribute('data-value', 'magazine');
+          const hiddenInput = viewModeControl.querySelector('.ui-segmented-input');
+          if (hiddenInput) hiddenInput.value = 'magazine';
+          applyViewMode('magazine', false);
+          window.requestAnimationFrame(function () {
+            const btn = viewModeControl.querySelector('.ui-segmented-item[data-value="magazine"]');
+            if (btn && btn.getAttribute('aria-selected') !== 'true') {
+              btn.click();
+            }
+          });
+        }
+        return;
+      }
+    }
+
+    applyViewMode(saved, false);
+  }
+
+  // 3. Active Row Selection & Smooth Scroll (j / k navigation).
+  function setActiveItem(itemId, scrollIntoView) {
+    const rows = getRows();
+    if (!rows.length) {
+      activeItemId = 0;
       return;
+    }
+    let targetRow = itemId ? getRowById(itemId) : rows[0];
+    if (!targetRow) targetRow = rows[0];
+    const nextId = Number(targetRow.getAttribute('data-reader-item-row') || 0);
+    activeItemId = nextId;
+
+    rows.forEach(function (row) {
+      const isSelected = row === targetRow;
+      row.setAttribute('data-active', isSelected ? '1' : '0');
+      row.classList.toggle('ring-2', isSelected);
+      row.classList.toggle('ring-accent/60', isSelected);
+      row.classList.toggle('bg-accent-container/40', isSelected);
+      if (currentViewMode === 'compact') {
+        row.classList.toggle('border-l-2', isSelected);
+        row.classList.toggle('border-accent', isSelected);
+      } else {
+        row.classList.remove('border-l-2');
+        row.classList.toggle('border-accent', isSelected);
+      }
+    });
+
+    if (scrollIntoView) {
+      targetRow.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+
+  function stepActiveItem(delta) {
+    const rows = getRows();
+    if (!rows.length) return;
+
+    let currentIdx = rows.findIndex(function (r) {
+      return Number(r.getAttribute('data-reader-item-row') || 0) === activeItemId;
+    });
+
+    if (currentIdx === -1) {
+      currentIdx = delta >= 0 ? 0 : rows.length - 1;
+    } else {
+      currentIdx = Math.max(0, Math.min(rows.length - 1, currentIdx + delta));
+    }
+
+    const nextId = Number(rows[currentIdx].getAttribute('data-reader-item-row') || 0);
+    setActiveItem(nextId, true);
+
+    if (articleDrawer && articleDrawer.open && nextId > 0) {
+      openArticleDrawer(nextId);
+    }
+  }
+
+  // 4. Sync Row & Article Drawer Read / Star UI.
+  function syncRowReadUi(itemId, isRead) {
+    const item = itemById.get(itemId);
+    if (item) item.isRead = isRead;
+
+    const row = getRowById(itemId);
+    if (row) {
+      row.setAttribute('data-is-read', isRead ? '1' : '0');
+      row.classList.toggle('opacity-75', isRead);
+
+      const dot = row.querySelector('[data-reader-unread-dot]');
+      if (dot) {
+        dot.classList.toggle('bg-accent', !isRead);
+        dot.classList.toggle('bg-transparent', isRead);
+      }
+
+      const titleEl = row.querySelector('[data-reader-item-title]');
+      if (titleEl) {
+        titleEl.classList.toggle('font-semibold', !isRead);
+        titleEl.classList.toggle('text-text-primary', !isRead);
+        titleEl.classList.toggle('font-medium', isRead);
+        titleEl.classList.toggle('text-text-secondary', isRead);
+      }
+
+      const readBtn = row.querySelector('[data-reader-toggle-read]');
+      if (readBtn) {
+        readBtn.setAttribute('data-next-read', isRead ? '0' : '1');
+        readBtn.setAttribute('data-tooltip', isRead ? "Mark Unread (m)\nMove item back to Unread" : "Mark Read (m)\nMark item as read");
+        if (icons.eye && icons.eyeOff) {
+          readBtn.innerHTML = isRead ? icons.eyeOff : icons.eye;
+        }
+      }
+    }
+
+    if (activeItemId === itemId) {
+      syncPaneToolbar(itemById.get(itemId));
+    }
+  }
+
+  function syncRowStarUi(itemId, isStarred) {
+    const item = itemById.get(itemId);
+    if (item) item.isStarred = isStarred;
+
+    const row = getRowById(itemId);
+    if (row) {
+      row.setAttribute('data-is-starred', isStarred ? '1' : '0');
+      const starBtn = row.querySelector('[data-reader-toggle-star]');
+      if (starBtn) {
+        starBtn.setAttribute('data-is-starred', isStarred ? '1' : '0');
+        starBtn.textContent = isStarred ? 'Starred' : 'Star';
+        starBtn.setAttribute('data-tooltip', isStarred ? 'Remove Star (s)' : 'Star Article (s)');
+      }
+    }
+
+    if (activeItemId === itemId) {
+      syncPaneToolbar(itemById.get(itemId));
+    }
+  }
+
+  function syncPaneToolbar(item) {
+    if (!item) return;
+    const rows = getRows();
+    const idx = rows.findIndex(function (r) {
+      return Number(r.getAttribute('data-reader-item-row') || 0) === item.id;
+    });
+
+    if (panePosEl) {
+      panePosEl.textContent = idx >= 0 ? String(idx + 1) + ' / ' + String(rows.length) : '';
+    }
+    if (panePrevBtn) panePrevBtn.disabled = idx <= 0;
+    if (paneNextBtn) paneNextBtn.disabled = idx < 0 || idx + 1 >= rows.length;
+
+    if (paneReadBtn) {
+      paneReadBtn.setAttribute('data-tooltip', item.isRead ? 'Mark Unread (m)' : 'Mark Read (m)');
+      paneReadBtn.setAttribute('aria-pressed', item.isRead ? 'true' : 'false');
+      if (icons.eye && icons.eyeOff) {
+        paneReadBtn.innerHTML = item.isRead ? icons.eyeOff : icons.eye;
+      }
+    }
+    if (paneStarBtn) {
+      paneStarBtn.textContent = item.isStarred ? 'Starred' : 'Star';
+      paneStarBtn.setAttribute('aria-pressed', item.isStarred ? 'true' : 'false');
+      paneStarBtn.setAttribute('data-tooltip', item.isStarred ? 'Remove Star (s)' : 'Star Article (s)');
+    }
+    if (paneStatusEl) {
+      const parts = [];
+      parts.push(item.isRead ? 'Read' : 'Unread');
+      if (item.isStarred) parts.push('Starred');
+      paneStatusEl.textContent = '· ' + parts.join(' · ');
+    }
+
+    const hasLink = isSafeExternalUrl(item.linkUrl);
+    [paneOpenBtn, paneFooterOpenBtn].forEach(function (linkBtn) {
+      if (!linkBtn) return;
+      if (hasLink) {
+        linkBtn.setAttribute('href', item.linkUrl);
+        linkBtn.classList.remove('hidden');
+      } else {
+        linkBtn.setAttribute('href', '#');
+        linkBtn.classList.add('hidden');
+      }
+    });
+  }
+
+  async function toggleReadState(itemId, nextRead, silent) {
+    if (!itemId) return;
+    try {
+      const data = await apiPost('/api/v1/reader/item/read', {
+        item_id: itemId,
+        is_read: nextRead,
+      });
+      updateUnreadSummary(data.counts);
+      syncRowReadUi(itemId, nextRead);
+      if (!silent) {
+        notify(nextRead ? 'Marked as read.' : 'Marked as unread.', 'success');
+      }
+    } catch (err) {
+      if (!silent) {
+        notify(err instanceof Error ? err.message : 'Failed to update read state.', 'error');
+      }
+    }
+  }
+
+  async function toggleStarState(itemId) {
+    if (!itemId) return;
+    try {
+      const data = await apiPost('/api/v1/reader/item/star', { item_id: itemId });
+      const starred = Boolean(data.state && data.state.is_starred);
+      syncRowStarUi(itemId, starred);
+      notify(starred ? 'Article starred.' : 'Star removed.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update star state.', 'error');
+    }
+  }
+
+  async function pollFeeds() {
+    if (isPolling) return;
+    isPolling = true;
+    const pollBtns = document.querySelectorAll('[data-reader-poll-now]');
+    pollBtns.forEach(function (btn) { btn.disabled = true; });
+    try {
+      const data = await apiPost('/api/v1/reader/poll', {});
+      const poll = data.poll || {};
+      notify('Polled ' + (poll.sources || 0) + ' feed(s), ' + (poll.items_added || 0) + ' new item(s).', 'success');
+      window.location.reload();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Feed poll failed.', 'error');
+      isPolling = false;
+      pollBtns.forEach(function (btn) { btn.disabled = false; });
+    }
+  }
+
+  // 5. Open Inline Article Reader Drawer with server-sanitized Prose content.
+  function openArticleDrawer(itemId) {
+    const item = itemById.get(itemId);
+    if (!item || !articleDrawer) return;
+
+    setActiveItem(itemId, false);
+
+    if (paneTitleEl) paneTitleEl.textContent = item.title || 'Untitled';
+    if (paneSourceEl) paneSourceEl.textContent = item.sourceTitle || 'Feed';
+    if (paneFolderEl) {
+      if (item.folderName) {
+        paneFolderEl.textContent = item.folderName;
+        paneFolderEl.classList.remove('hidden');
+      } else {
+        paneFolderEl.textContent = '';
+        paneFolderEl.classList.add('hidden');
+      }
+    }
+    if (paneFormatEl) paneFormatEl.textContent = item.format || 'RSS';
+    if (paneHostEl) {
+      if (item.host) {
+        paneHostEl.textContent = '· ' + item.host;
+        paneHostEl.classList.remove('hidden');
+      } else {
+        paneHostEl.textContent = '';
+        paneHostEl.classList.add('hidden');
+      }
+    }
+    if (paneDateEl) {
+      paneDateEl.textContent = item.publishedHuman || item.publishedAt || '';
+      if (item.publishedAt) {
+        paneDateEl.setAttribute('datetime', item.publishedAt);
+        paneDateEl.setAttribute('title', item.publishedAt);
+      }
+    }
+
+    if (paneProseEl) {
+      if (item.summaryHtml) {
+        paneProseEl.innerHTML = item.summaryHtml;
+      } else if (item.excerpt) {
+        const p = document.createElement('p');
+        p.textContent = item.excerpt;
+        paneProseEl.innerHTML = '';
+        paneProseEl.appendChild(p);
+      } else {
+        const p = document.createElement('p');
+        p.className = 'text-text-muted';
+        p.textContent = 'This feed did not include an article body. Use Open Original to read the full story on the publisher site.';
+        paneProseEl.innerHTML = '';
+        paneProseEl.appendChild(p);
+      }
+    }
+
+    syncPaneToolbar(item);
+
+    if (!articleDrawer.open && typeof articleDrawer.showModal === 'function') {
+      articleDrawer.showModal();
+    }
+
+    // Reset scroll position to top when switching articles.
+    const scrollContainer = paneProseEl ? paneProseEl.closest('.overflow-y-auto') : null;
+    if (scrollContainer) scrollContainer.scrollTop = 0;
+
+    // Auto-mark unread item as read on open (reversible anytime via `m`).
+    if (!item.isRead) {
+      toggleReadState(itemId, true, true);
+    }
+  }
+
+  // 6. Delegated Click Handlers.
+  document.addEventListener('click', async function (event) {
+    const focusAddTrigger = event.target.closest('[data-reader-focus-add]');
+    if (focusAddTrigger) {
+      window.setTimeout(function () {
+        const urlInput = document.getElementById('reader-feed-url');
+        if (urlInput) urlInput.focus();
+      }, 30);
     }
 
     const pollBtn = event.target.closest('[data-reader-poll-now]');
-    if (pollBtn && !pollBtn.disabled) {
-      pollBtn.disabled = true;
-      try {
-        const data = await apiPost('/api/v1/reader/poll', {});
-        const poll = data.poll || {};
-        notify('Polled ' + (poll.sources || 0) + ' feed(s), ' + (poll.items_added || 0) + ' new item(s).', 'success');
-        window.location.reload();
-      } catch (err) {
-        notify(err instanceof Error ? err.message : 'Feed poll failed.', 'error');
-      } finally {
-        pollBtn.disabled = false;
-      }
+    if (pollBtn) {
+      event.preventDefault();
+      pollFeeds();
       return;
     }
 
@@ -662,41 +1418,36 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
       return;
     }
 
+    const paneNavBtn = event.target.closest('[data-reader-pane-nav]');
+    if (paneNavBtn) {
+      const dir = paneNavBtn.getAttribute('data-reader-pane-nav');
+      stepActiveItem(dir === 'prev' ? -1 : 1);
+      return;
+    }
+
+    const paneReadTrigger = event.target.closest('[data-reader-pane-read]');
+    if (paneReadTrigger && activeItemId > 0) {
+      const cur = itemById.get(activeItemId);
+      if (cur) {
+        await toggleReadState(activeItemId, !cur.isRead, false);
+      }
+      return;
+    }
+
+    const paneStarTrigger = event.target.closest('[data-reader-pane-star]');
+    if (paneStarTrigger && activeItemId > 0) {
+      await toggleStarState(activeItemId);
+      return;
+    }
+
     const readBtn = event.target.closest('[data-reader-toggle-read]');
     if (readBtn && !readBtn.disabled) {
       const itemId = Number(readBtn.getAttribute('data-reader-toggle-read') || 0);
       const nextRead = readBtn.getAttribute('data-next-read') === '1';
       if (itemId <= 0) return;
       readBtn.disabled = true;
-      try {
-        const data = await apiPost('/api/v1/reader/item/read', {
-          item_id: itemId,
-          is_read: nextRead,
-        });
-        updateUnreadSummary(data.counts);
-        const row = readBtn.closest('[data-reader-item-row]');
-        if (row) {
-          if (state.view === 'unread' && nextRead) {
-            row.remove();
-          } else {
-            row.setAttribute('data-is-read', nextRead ? '1' : '0');
-            row.classList.toggle('opacity-75', nextRead);
-            readBtn.setAttribute('data-next-read', nextRead ? '0' : '1');
-            const titleEl = row.querySelector('[data-reader-item-title]');
-            if (titleEl) {
-              titleEl.classList.toggle('font-semibold', !nextRead);
-              titleEl.classList.toggle('text-text-primary', !nextRead);
-              titleEl.classList.toggle('font-medium', nextRead);
-              titleEl.classList.toggle('text-text-secondary', nextRead);
-            }
-          }
-        }
-        notify(nextRead ? 'Marked as read.' : 'Marked as unread.', 'success');
-      } catch (err) {
-        notify(err instanceof Error ? err.message : 'Failed to update read state.', 'error');
-      } finally {
-        readBtn.disabled = false;
-      }
+      await toggleReadState(itemId, nextRead, false);
+      readBtn.disabled = false;
       return;
     }
 
@@ -705,23 +1456,21 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
       const itemId = Number(starBtn.getAttribute('data-reader-toggle-star') || 0);
       if (itemId <= 0) return;
       starBtn.disabled = true;
-      try {
-        const data = await apiPost('/api/v1/reader/item/star', { item_id: itemId });
-        const starred = Boolean(data.state && data.state.is_starred);
-        starBtn.setAttribute('data-is-starred', starred ? '1' : '0');
-        starBtn.textContent = starred ? 'Starred' : 'Star';
-        const row = starBtn.closest('[data-reader-item-row]');
-        if (row) {
-          row.setAttribute('data-is-starred', starred ? '1' : '0');
-          if (state.view === 'starred' && !starred) {
-            row.remove();
-          }
-        }
-        notify(starred ? 'Item starred.' : 'Star removed.', 'success');
-      } catch (err) {
-        notify(err instanceof Error ? err.message : 'Failed to update star state.', 'error');
-      } finally {
-        starBtn.disabled = false;
+      await toggleStarState(itemId);
+      starBtn.disabled = false;
+      return;
+    }
+
+    const openArticleTrigger = event.target.closest('[data-reader-open-article]');
+    if (openArticleTrigger) {
+      // Allow Ctrl/Cmd/Shift-click on title links to open the original URL natively in a new tab.
+      if (openArticleTrigger.tagName === 'A' && (event.ctrlKey || event.metaKey || event.shiftKey)) {
+        return;
+      }
+      const itemId = Number(openArticleTrigger.getAttribute('data-reader-open-article') || 0);
+      if (itemId > 0) {
+        event.preventDefault();
+        openArticleDrawer(itemId);
       }
       return;
     }
@@ -739,9 +1488,128 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
         notify(err instanceof Error ? err.message : 'Unsubscribe failed.', 'error');
         unsubBtn.disabled = false;
       }
+      return;
+    }
+
+    // Clicking anywhere on an article card/row (outside links/buttons) opens it in the Article Reader Drawer.
+    const row = event.target.closest('[data-reader-item-row]');
+    if (row && !event.target.closest('a, button, input, select, textarea')) {
+      const itemId = Number(row.getAttribute('data-reader-item-row') || 0);
+      if (itemId > 0) {
+        openArticleDrawer(itemId);
+      }
     }
   });
 
+  // 7. Full Keyboard Navigation (j / k / Enter / Space / m / s / o / r / ?).
+  function isEditableTarget(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.isContentEditable) return true;
+    return Boolean(el.closest('input, textarea, select, [contenteditable]'));
+  }
+
+  document.addEventListener('keydown', function (event) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return;
+    if (feedsDrawer && feedsDrawer.open) return;
+
+    const key = event.key;
+
+    if (key === '?') {
+      if (!shortcutsDialog) return;
+      event.preventDefault();
+      if (shortcutsDialog.open) {
+        shortcutsDialog.close();
+      } else if (typeof shortcutsDialog.showModal === 'function') {
+        shortcutsDialog.showModal();
+      }
+      return;
+    }
+
+    if (shortcutsDialog && shortcutsDialog.open) return;
+
+    if (key === 'j') {
+      event.preventDefault();
+      stepActiveItem(1);
+      return;
+    }
+
+    if (key === 'k') {
+      event.preventDefault();
+      stepActiveItem(-1);
+      return;
+    }
+
+    if (key === 'Enter' || key === ' ') {
+      const interactive = event.target && event.target.nodeType === 1
+        ? event.target.closest('a[href], button, [role="tab"], [role="button"], summary')
+        : null;
+      if (interactive && !(articleDrawer && articleDrawer.open)) return;
+
+      const rows = getRows();
+      if (!rows.length) return;
+      event.preventDefault();
+
+      if (articleDrawer && articleDrawer.open) {
+        articleDrawer.close();
+        return;
+      }
+
+      if (!activeItemId) {
+        setActiveItem(Number(rows[0].getAttribute('data-reader-item-row') || 0), true);
+      }
+      if (activeItemId > 0) {
+        openArticleDrawer(activeItemId);
+      }
+      return;
+    }
+
+    if (key === 'm') {
+      if (!activeItemId) {
+        const rows = getRows();
+        if (rows.length) setActiveItem(Number(rows[0].getAttribute('data-reader-item-row') || 0), true);
+      }
+      const item = itemById.get(activeItemId);
+      if (item) {
+        event.preventDefault();
+        toggleReadState(item.id, !item.isRead, false);
+      }
+      return;
+    }
+
+    if (key === 's') {
+      if (!activeItemId) {
+        const rows = getRows();
+        if (rows.length) setActiveItem(Number(rows[0].getAttribute('data-reader-item-row') || 0), true);
+      }
+      const item = itemById.get(activeItemId);
+      if (item) {
+        event.preventDefault();
+        toggleStarState(item.id);
+      }
+      return;
+    }
+
+    if (key === 'o') {
+      if (!activeItemId) {
+        const rows = getRows();
+        if (rows.length) setActiveItem(Number(rows[0].getAttribute('data-reader-item-row') || 0), true);
+      }
+      const item = itemById.get(activeItemId);
+      if (item && isSafeExternalUrl(item.linkUrl)) {
+        event.preventDefault();
+        window.open(item.linkUrl, '_blank', 'noopener,noreferrer');
+      }
+      return;
+    }
+
+    if (key === 'r') {
+      event.preventDefault();
+      pollFeeds();
+    }
+  });
+
+  // 8. Subscribe & OPML Forms.
   if (subscribeForm) {
     subscribeForm.addEventListener('submit', async function (event) {
       event.preventDefault();
@@ -809,5 +1677,7 @@ $toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
       }
     });
   }
+
+  initViewMode();
 })();
 </script>

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Core\Auth;
 use App\Core\Components\Alert;
 use App\Core\Components\Button;
 use App\Core\Components\ButtonGroup;
@@ -15,6 +16,7 @@ use App\Core\Components\Input;
 use App\Core\Components\ModuleHeader;
 use App\Core\Components\NativeSelect;
 use App\Core\Components\SearchField;
+use App\Core\Components\Stat;
 use App\Core\Components\StatusDot;
 use App\Core\Components\SwitchControl;
 use App\Core\Components\Tabs;
@@ -45,31 +47,104 @@ $homeWifiSsid = trim((string)($settings['home_wifi_ssid'] ?? ''));
 
 $enabledGatewayCount = 0;
 $onlineGatewayCount = 0;
+$secondaryEnabledCount = 0;
+$secondaryOnlineCount = 0;
+$offlineGatewayNames = [];
+$missingEndpointGateways = [];
+$hasGatewayDns = false;
 foreach ($gateways as $gw) {
     if (!is_array($gw) || empty($gw['is_enabled'])) {
         continue;
     }
     $enabledGatewayCount++;
+    $gwName = trim((string)($gw['name'] ?? $gw['slug'] ?? 'Gateway'));
+    $gwRole = strtolower((string)($gw['role'] ?? 'primary'));
     $gwOnline = !empty($gw['online']) || (($gw['status'] ?? '') === 'online') || (($gw['health']['ok'] ?? false) === true);
     if ($gwOnline) {
         $onlineGatewayCount++;
+    } else {
+        $gwErr = trim((string)($gw['status_error'] ?? ''));
+        $offlineGatewayNames[] = $gwErr !== '' ? ($gwName . ' (' . $gwErr . ')') : $gwName;
+    }
+    if ($gwRole === 'secondary') {
+        $secondaryEnabledCount++;
+        if ($gwOnline) {
+            $secondaryOnlineCount++;
+        }
+    }
+    if (trim((string)($gw['dns_servers'] ?? '')) !== '') {
+        $hasGatewayDns = true;
+    }
+    if (trim((string)($gw['endpoint_host'] ?? '')) === '') {
+        $missingEndpointGateways[] = $gwName;
     }
 }
 
+$defaultDns = trim((string)($settings['default_dns'] ?? ''));
+$hasDnsConfigured = $hasGatewayDns || $defaultDns !== '';
+$dnsSyncEnabled = !empty($settings['dns_sync_enabled']) && $settings['dns_sync_enabled'] !== '0';
+$ddnsEnabled = !empty($settings['ddns_enabled']) && $settings['ddns_enabled'] !== '0';
+$ddnsProvider = trim((string)($settings['ddns_provider'] ?? ''));
+$ddnsHostname = trim((string)($settings['ddns_hostname'] ?? ''));
+$ddnsConfigured = $ddnsEnabled && $ddnsHostname !== '' && $ddnsProvider !== '' && $ddnsProvider !== 'none';
+$ddnsDegraded = $ddnsEnabled && !$ddnsConfigured;
+
 $totalPeers = count($peers);
 $onlinePeers = 0;
+$pausedPeers = 0;
 $unassignedPeers = 0;
+$totalRxBytes = 0;
+$totalTxBytes = 0;
 foreach ($peers as $p) {
     if (!is_array($p)) {
         continue;
     }
-    if (empty($p['is_paused']) && !empty($p['online'])) {
+    if (!empty($p['is_paused'])) {
+        $pausedPeers++;
+    } elseif (!empty($p['online'])) {
         $onlinePeers++;
     }
     if (empty($p['user_id'])) {
         $unassignedPeers++;
     }
+    $totalRxBytes += max(0, (int)($p['rx_bytes'] ?? 0));
+    $totalTxBytes += max(0, (int)($p['tx_bytes'] ?? 0));
 }
+
+// Surface degraded gateway, DNS, or DDNS health without spamming healthy/unconfigured states.
+$healthWarnings = [];
+if ($enabledGatewayCount > 0 && $offlineGatewayNames !== []) {
+    $healthWarnings[] = 'Offline gateway' . (count($offlineGatewayNames) === 1 ? '' : 's') . ': ' . implode('; ', $offlineGatewayNames) . '.';
+}
+if ($enabledGatewayCount > 0 && $missingEndpointGateways !== [] && !$ddnsConfigured) {
+    $healthWarnings[] = 'Missing public endpoint host on ' . implode(', ', $missingEndpointGateways) . '; configure an endpoint or DDNS hostname in Settings.';
+}
+if ($ddnsDegraded) {
+    $healthWarnings[] = 'DDNS is enabled but missing a provider or hostname in VPN Settings.';
+}
+if ($enabledGatewayCount > 0 && $dnsSyncEnabled && !$hasDnsConfigured) {
+    $healthWarnings[] = 'DNS sync is enabled but no default or gateway DNS server is configured.';
+}
+
+$headerActionButtons = [
+    Button::render('', [
+        'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+        'variant' => 'secondary',
+        'size' => 'icon-sm',
+        'tooltip' => "Refresh Status\nReload live gateway health, handshakes, and transfer totals",
+        'attributes' => 'data-vpn-action="refresh-page"',
+    ]),
+];
+if (!Auth::isAdmin()) {
+    $headerActionButtons[] = Button::render('', [
+        'href' => '/admin/vpn/settings',
+        'icon' => Icon::render('settings', ['size' => 'sm']),
+        'variant' => 'secondary',
+        'size' => 'icon-sm',
+        'tooltip' => "VPN Settings\nConfigure gateways, DNS, and DDNS options",
+    ]);
+}
+$headerActions = ButtonGroup::render($headerActionButtons, ['variant' => 'joined', 'size' => 'sm']);
 
 $deviceLabels = [
     'android' => 'Android',
@@ -161,6 +236,7 @@ $clientPayload = [
     'flush' => true,
     'module' => 'vpn',
     'settings_href' => '/admin/vpn/settings',
+    'actions' => $headerActions,
 ]) ?>
 
 <div id="vpn-admin-root"
@@ -179,15 +255,97 @@ $clientPayload = [
           'label' => 'All Peers & Gateways',
           'href' => '/admin/vpn',
           'icon' => Icon::render('server', ['size' => 'sm']),
-          'badge' => $totalPeers > 0 ? $totalPeers : null,
       ],
   ], 'admin', ['variant' => 'line', 'compact' => true]) ?>
+
+  <?php
+  $gatewayKpiValue = $enabledGatewayCount === 0
+      ? 'Unconfigured'
+      : sprintf('%d / %d online', $onlineGatewayCount, $enabledGatewayCount);
+  $gatewayKpiDesc = $hasDnsConfigured
+      ? ($dnsSyncEnabled ? 'DNS set · sync on' : 'Private DNS set')
+      : 'No DNS server set';
+
+  if ($secondaryEnabledCount > 0) {
+      $backupDdnsValue = $secondaryOnlineCount === $secondaryEnabledCount ? 'HA Active' : 'HA Degraded';
+      $backupDdnsDesc = sprintf('%d/%d backup', $secondaryOnlineCount, $secondaryEnabledCount)
+          . ' · ' . ($ddnsConfigured ? 'DDNS on' : ($ddnsDegraded ? 'DDNS incomplete' : 'DDNS off'));
+  } else {
+      $backupDdnsValue = $ddnsConfigured ? 'DDNS Active' : ($ddnsDegraded ? 'Needs Setup' : 'Single GW');
+      $backupDdnsDesc = $ddnsConfigured
+          ? $ddnsHostname
+          : ($ddnsDegraded ? 'Check DDNS host/provider' : 'No secondary · DDNS off');
+  }
+
+  $idlePeers = max(0, $totalPeers - $onlinePeers - $pausedPeers);
+  $totalTransferBytes = $totalRxBytes + $totalTxBytes;
+  ?>
+  <?= Stat::strip([
+      [
+          'label' => 'Peers Online',
+          'value' => sprintf('%d / %d', $onlinePeers, $totalPeers),
+          'description' => $pausedPeers > 0
+              ? sprintf('%d paused · %d idle', $pausedPeers, $idlePeers)
+              : ($unassignedPeers > 0 ? sprintf('%d unassigned', $unassignedPeers) : 'Active fleet peers'),
+          'icon' => Icon::render('users', ['size' => 'xs']),
+          'tooltip' => sprintf(
+              '%d online, %d idle, and %d paused across %d configured WireGuard peers.',
+              $onlinePeers,
+              $idlePeers,
+              $pausedPeers,
+              $totalPeers
+          ),
+      ],
+      [
+          'label' => 'Gateway & DNS',
+          'value' => $gatewayKpiValue,
+          'description' => $gatewayKpiDesc,
+          'icon' => Icon::render('shield-check', ['size' => 'xs']),
+          'href' => '/admin/vpn/settings',
+          'tooltip' => sprintf(
+              '%d of %d enabled WireGuard gateways responding. %s.',
+              $onlineGatewayCount,
+              $enabledGatewayCount,
+              $hasDnsConfigured ? 'Private DNS configured for peer profiles' : 'No default or gateway DNS configured'
+          ),
+      ],
+      [
+          'label' => 'Backup & DDNS',
+          'value' => $backupDdnsValue,
+          'description' => $backupDdnsDesc,
+          'icon' => Icon::render('globe', ['size' => 'xs']),
+          'href' => '/admin/vpn/settings',
+          'tooltip' => $secondaryEnabledCount > 0
+              ? sprintf('%d of %d secondary HA gateways online. DDNS %s.', $secondaryOnlineCount, $secondaryEnabledCount, $ddnsConfigured ? 'configured (' . $ddnsHostname . ')' : ($ddnsEnabled ? 'enabled but incomplete' : 'disabled'))
+              : ($ddnsConfigured ? 'Dynamic DNS active for ' . $ddnsHostname . '. No secondary HA gateway configured.' : 'Single gateway mode without active DDNS.'),
+      ],
+      [
+          'label' => 'Total Traffic',
+          'value' => format_bytes($totalTransferBytes),
+          'description' => 'RX ' . format_bytes($totalRxBytes) . ' · TX ' . format_bytes($totalTxBytes),
+          'icon' => Icon::render('activity', ['size' => 'xs']),
+          'tooltip' => sprintf(
+              'Cumulative WireGuard transfer across all peers since last interface restart: RX %s, TX %s.',
+              format_bytes($totalRxBytes),
+              format_bytes($totalTxBytes)
+          ),
+      ],
+  ], ['align' => 'center']) ?>
 
   <?php if ($flash !== ''): ?>
     <?= Alert::render(['variant' => 'success', 'compact' => true, 'dismissible' => true, 'description' => $flash]) ?>
   <?php endif; ?>
   <?php if ($error !== ''): ?>
     <?= Alert::render(['variant' => 'destructive', 'compact' => true, 'dismissible' => true, 'description' => $error]) ?>
+  <?php endif; ?>
+
+  <?php if ($healthWarnings !== []): ?>
+    <?= Alert::render([
+        'variant' => 'warning',
+        'compact' => true,
+        'title' => 'Gateway or DNS/DDNS Attention Needed',
+        'description' => implode(' ', $healthWarnings),
+    ]) ?>
   <?php endif; ?>
 
   <?php if (!($prereqs['ok'] ?? true)):
@@ -720,6 +878,16 @@ $clientPayload = [
 
   const root = document.getElementById('vpn-admin-root');
   if (!root) return;
+
+  // Header Refresh button lives inside ModuleHeader (sibling above root).
+  document.addEventListener('click', function (event) {
+    const refreshBtn = event.target.closest('[data-vpn-action="refresh-page"]');
+    if (!refreshBtn) return;
+    if (refreshBtn instanceof HTMLButtonElement) {
+      refreshBtn.disabled = true;
+    }
+    window.location.reload();
+  });
 
   let state = {};
   try {

@@ -21,6 +21,7 @@ use App\Core\CSRF;
 use App\Core\EventBus;
 use WalkaboutExt\WebAnalytics\AnalyticsConfig;
 use WalkaboutExt\WebAnalytics\AnalyticsController;
+use WalkaboutExt\WebAnalytics\AnalyticsPresenter;
 use WalkaboutExt\WebAnalytics\CloudflareAnalyticsClient;
 
 // -------------------------------------------------------------------------
@@ -143,7 +144,7 @@ $manifestRaw = file_get_contents($moduleRoot . '/manifest.json');
 $manifest = is_string($manifestRaw) ? json_decode($manifestRaw, true) : null;
 assertTrue(is_array($manifest), 'manifest.json parses as valid JSON');
 assertSame('web-analytics', $manifest['slug'] ?? null, 'manifest slug is web-analytics');
-assertSame('0.2.0', $manifest['version'] ?? null, 'manifest version is 0.2.0');
+assertSame('0.2.1', $manifest['version'] ?? null, 'manifest version is 0.2.1');
 assertSame('stable', $manifest['status'] ?? null, 'manifest status is stable');
 assertSame('WalkaboutExt\\WebAnalytics\\', $manifest['namespace'] ?? null, 'manifest namespace matches');
 assertTrue(
@@ -808,6 +809,138 @@ ob_start();
 $codeBad = $cliHandler(['unknown-subcommand']);
 ob_end_clean();
 assertSame(1, $codeBad, 'cli unknown subcommand fails closed with exit 1');
+
+// -------------------------------------------------------------------------
+// 9. AnalyticsPresenter & View Rendering Checks
+// -------------------------------------------------------------------------
+
+$us = AnalyticsPresenter::resolveCountry('US');
+assertSame('US', $us['code'], 'resolveCountry maps US ISO code');
+assertSame('United States', $us['name'], 'resolveCountry maps US to United States');
+assertTrue($us['is_iso'], 'resolveCountry marks US as ISO country');
+
+$au = AnalyticsPresenter::resolveCountry('au');
+assertSame('AU', $au['code'], 'resolveCountry uppercases lowercase ISO code');
+assertSame('Australia', $au['name'], 'resolveCountry maps AU to Australia');
+
+$tor = AnalyticsPresenter::resolveCountry('T1');
+assertSame('Tor Network', $tor['name'], 'resolveCountry maps T1 to Tor Network');
+assertTrue(!$tor['is_iso'], 'resolveCountry does not treat T1 as ISO flag code');
+
+$unk = AnalyticsPresenter::resolveCountry('XX');
+assertSame('Unknown', $unk['name'], 'resolveCountry maps XX to Unknown');
+assertTrue(!$unk['is_iso'], 'resolveCountry does not treat XX as ISO flag code');
+
+$byName = AnalyticsPresenter::resolveCountry('United Kingdom');
+assertSame('GB', $byName['code'], 'resolveCountry resolves full country name to ISO code');
+assertTrue($byName['is_iso'], 'resolveCountry marks resolved country name as ISO');
+
+$s200 = AnalyticsPresenter::describeStatus(200);
+assertSame('Loaded normally', $s200['label'], 'describeStatus 200 has plain-English label');
+assertSame('success', $s200['variant'], 'describeStatus 200 uses success variant');
+
+$s301 = AnalyticsPresenter::describeStatus(301);
+assertSame('Moved permanently', $s301['label'], 'describeStatus 301 has plain-English label');
+assertSame('info', $s301['variant'], 'describeStatus 301 uses info variant');
+
+$s403 = AnalyticsPresenter::describeStatus(403);
+assertSame('Blocked for safety', $s403['label'], 'describeStatus 403 has plain-English label');
+assertSame('warning', $s403['variant'], 'describeStatus 403 uses warning variant');
+
+$s404 = AnalyticsPresenter::describeStatus(404);
+assertSame('Page not found', $s404['label'], 'describeStatus 404 has plain-English label');
+
+$s500 = AnalyticsPresenter::describeStatus(500);
+assertSame('Server error', $s500['label'], 'describeStatus 500 has plain-English label');
+assertSame('error', $s500['variant'], 'describeStatus 500 uses error variant (not destructive)');
+
+$s522 = AnalyticsPresenter::describeStatus(522);
+assertSame('Origin connection issue', $s522['label'], 'describeStatus 522 describes Cloudflare origin issue');
+assertSame('error', $s522['variant'], 'describeStatus 522 uses error variant');
+
+$s499 = AnalyticsPresenter::describeStatus(499);
+assertSame('Client closed early', $s499['label'], 'describeStatus 499 describes early disconnect');
+assertSame('secondary', $s499['variant'], 'describeStatus 499 uses secondary variant');
+
+$chartPoints = AnalyticsPresenter::buildTimeseriesChartData([
+    ['label' => 'May 01', 'requests' => 1200, 'cached_requests' => 900, 'threats' => 3],
+    ['label' => 'May 02', 'requests' => 1500, 'cached_requests' => 1100, 'threats' => 5],
+]);
+assertSame(2, count($chartPoints), 'buildTimeseriesChartData preserves chronological points');
+assertSame(900, $chartPoints[0]['cached'], 'buildTimeseriesChartData maps cached_requests to cached');
+assertSame(5, $chartPoints[1]['threats'], 'buildTimeseriesChartData maps threats');
+
+$outcomeSegs = AnalyticsPresenter::buildStatusOutcomeSegments(['2xx' => 900, '3xx' => 50, '4xx' => 40, '5xx' => 10]);
+assertSame(4, count($outcomeSegs), 'buildStatusOutcomeSegments returns all 4 HTTP buckets');
+assertSame(90.0, $outcomeSegs[0]['pct'], 'buildStatusOutcomeSegments calculates 2xx percentage');
+assertSame('danger', $outcomeSegs[3]['tone'], 'buildStatusOutcomeSegments marks 5xx with danger tone');
+
+// Render views/index.phtml with realistic populated summary to verify Chart, Flag, status labels, and CSP hygiene.
+$viewHtml = (static function (string $viewPath): string {
+    $isAdmin = true;
+    $canAdmin = true;
+    $configured = true;
+    $activeRange = '7d';
+    $csrfToken = 'test-csrf-token';
+    $configState = [
+        'configured' => true,
+        'source' => 'database',
+        'zone_id' => '0123456789abcdef0123456789abcdef',
+        'zone_name' => 'example.com',
+        'has_token' => true,
+        'token_mask' => '****7890',
+    ];
+    $summary = [
+        'cached' => false,
+        'totals' => [
+            'requests' => 2700,
+            'cached_requests' => 2000,
+            'cache_hit_pct' => 74.1,
+            'bytes' => 52428800,
+            'cached_bytes' => 36700160,
+            'uniques' => 420,
+            'threats' => 8,
+            'waf_events' => 2,
+        ],
+        'status_buckets' => ['2xx' => 2500, '3xx' => 100, '4xx' => 90, '5xx' => 10],
+        'top_paths' => [
+            ['path' => '/docs/getting-started-with-a-very-long-url-segment', 'requests' => 1200, 'share_pct' => 44.4, 'bytes' => 10485760],
+        ],
+        'top_countries' => [
+            ['country' => 'US', 'requests' => 1800, 'share_pct' => 66.7, 'threats' => 5],
+            ['country' => 'AU', 'requests' => 900, 'share_pct' => 33.3, 'threats' => 3],
+        ],
+        'status_codes' => [
+            ['code' => 200, 'class' => '2xx', 'requests' => 2500, 'share_pct' => 92.6, 'last_seen' => '2026-05-02'],
+            ['code' => 404, 'class' => '4xx', 'requests' => 90, 'share_pct' => 3.3, 'last_seen' => '2026-05-02'],
+            ['code' => 500, 'class' => '5xx', 'requests' => 10, 'share_pct' => 0.4, 'last_seen' => '2026-05-02'],
+        ],
+        'series' => [
+            ['timestamp' => '2026-05-01', 'label' => 'May 01', 'requests' => 1200, 'cached_requests' => 900, 'cache_hit_pct' => 75.0, 'bytes' => 20971520, 'uniques' => 190, 'threats' => 3],
+            ['timestamp' => '2026-05-02', 'label' => 'May 02', 'requests' => 1500, 'cached_requests' => 1100, 'cache_hit_pct' => 73.3, 'bytes' => 31457280, 'uniques' => 230, 'threats' => 5],
+        ],
+    ];
+    $error = null;
+    ob_start();
+    require $viewPath;
+    return (string)ob_get_clean();
+})($moduleRoot . '/views/index.phtml');
+
+assertTrue(str_contains($viewHtml, 'data-chart-container'), 'rendered view includes Chart::render container');
+assertTrue(str_contains($viewHtml, 'id="wa-traffic-chart"'), 'rendered view includes timeseries chart id');
+assertTrue(str_contains($viewHtml, '/assets/icons/flags/US.svg'), 'rendered view renders Flag::render for US');
+assertTrue(str_contains($viewHtml, 'United States'), 'rendered view renders full country name for US');
+assertTrue(str_contains($viewHtml, 'Australia'), 'rendered view renders full country name for AU');
+assertTrue(str_contains($viewHtml, 'Traffic Share'), 'rendered view renders Traffic Share column');
+assertTrue(str_contains($viewHtml, 'Loaded normally'), 'rendered view includes plain-English 200 status label');
+assertTrue(str_contains($viewHtml, 'Page not found'), 'rendered view includes plain-English 404 status label');
+assertTrue(str_contains($viewHtml, 'Server error'), 'rendered view includes plain-English 500 status label');
+assertTrue(str_contains($viewHtml, 'How requests were handled'), 'rendered view renders SegmentedCapacityBar outcome summary');
+assertTrue(str_contains($viewHtml, 'whitespace-normal'), 'rendered view allows wrapping on wide table cells');
+
+$viewSrc = (string)file_get_contents($moduleRoot . '/views/index.phtml');
+assertTrue(!preg_match('/\bon[a-z]+\s*=/i', $viewSrc), 'views/index.phtml has zero inline event handlers');
+assertTrue(!preg_match('/\bstyle\s*=/i', $viewSrc), 'views/index.phtml has zero inline style attributes');
 
 // -------------------------------------------------------------------------
 // Summary

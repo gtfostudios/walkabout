@@ -1,7 +1,7 @@
 {
   "slug": "bunyip-dns",
   "name": "Bunyip DNS",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "status": "stable",
   "has_os_deps": true,
   "license": "MIT",

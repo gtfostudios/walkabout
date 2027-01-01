@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace WalkaboutExt\Chat;
 
 use App\Core\EventBus;
+use App\Core\Json;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -149,6 +150,15 @@ final class ChatService
         $latestByThread = $this->repo->latestMessagesByThreadIds($threadIds);
         $unreadByThread = $this->repo->unreadCountsByThreadIds($userId, $threadIds);
 
+        // Batch-fetch member presence in one query across all threads (zero N+1).
+        $allMemberIds = [];
+        foreach ($membersByThread as $mList) {
+            foreach ($mList as $m) {
+                $allMemberIds[] = (int)$m['id'];
+            }
+        }
+        $presenceByUser = $this->repo->fetchPresenceByUserIds($allMemberIds);
+
         $threads = [];
         foreach ($rawThreads as $raw) {
             $tid = (int)$raw['id'];
@@ -157,7 +167,8 @@ final class ChatService
                 $userId,
                 $membersByThread[$tid] ?? [],
                 $latestByThread[$tid] ?? null,
-                $unreadByThread[$tid] ?? 0
+                $unreadByThread[$tid] ?? 0,
+                $presenceByUser
             );
         }
 
@@ -192,8 +203,10 @@ final class ChatService
         $members = $this->repo->listMembersByThreadIds([$threadId])[$threadId] ?? [];
         $latest = $this->repo->latestMessagesByThreadIds([$threadId])[$threadId] ?? null;
         $unread = $this->repo->unreadCountsByThreadIds($userId, [$threadId])[$threadId] ?? 0;
+        $memberIds = array_map(static fn (array $m): int => (int)$m['id'], $members);
+        $presenceByUser = $this->repo->fetchPresenceByUserIds($memberIds);
 
-        return $this->formatThread($raw, $userId, $members, $latest, $unread);
+        return $this->formatThread($raw, $userId, $members, $latest, $unread, $presenceByUser);
     }
 
     /**
@@ -309,7 +322,7 @@ final class ChatService
     // -------------------------------------------------------------------------
 
     /**
-     * List formatted messages in a thread (supports incremental `?after_id=` polling).
+     * List formatted messages in a thread (supports incremental `?after_id=` polling and `?q=` search).
      *
      * @return list<array{
      *   id: int,
@@ -320,23 +333,37 @@ final class ChatService
      *   body: string,
      *   edited_at: ?string,
      *   created_at: string,
+     *   reply_to_id: ?int,
+     *   reply_to: ?array{id: int, sender_name: string, body_preview: string, deleted: bool},
      *   reactions: list<array{emoji: string, count: int, reacted_by_me: bool}>
      * }>
      */
-    public function listMessages(int $threadId, int $userId, int $afterId = 0, int $limit = 100): array
+    public function listMessages(int $threadId, int $userId, int $afterId = 0, int $limit = 100, string $search = ''): array
     {
         $this->assertMember($threadId, $userId);
-        $rawMessages = $this->repo->listRawMessages($threadId, max(0, $afterId), $limit);
+        $rawMessages = $this->repo->listRawMessages($threadId, max(0, $afterId), $limit, $search);
         if ($rawMessages === []) {
             return [];
         }
 
         $senderIds = [];
         $messageIds = [];
+        $replyIds = [];
         foreach ($rawMessages as $m) {
             $messageIds[] = (int)$m['id'];
             if (isset($m['sender_user_id']) && is_numeric($m['sender_user_id'])) {
                 $senderIds[] = (int)$m['sender_user_id'];
+            }
+            $rid = self::extractReplyToId($m['metadata_json'] ?? '{}');
+            if ($rid !== null) {
+                $replyIds[] = $rid;
+            }
+        }
+
+        $replyRowsById = $replyIds !== [] ? $this->repo->findRawMessagesByIds($threadId, $replyIds) : [];
+        foreach ($replyRowsById as $rm) {
+            if (isset($rm['sender_user_id']) && is_numeric($rm['sender_user_id'])) {
+                $senderIds[] = (int)$rm['sender_user_id'];
             }
         }
 
@@ -346,17 +373,17 @@ final class ChatService
         $out = [];
         foreach ($rawMessages as $m) {
             $mid = (int)$m['id'];
-            $out[] = $this->formatMessage($m, $usersById, $reactionsByMsg[$mid] ?? []);
+            $out[] = $this->formatMessage($m, $usersById, $reactionsByMsg[$mid] ?? [], $replyRowsById);
         }
         return $out;
     }
 
     /**
-     * Send a message in a thread and trigger `chat.message.created` EventBus event.
+     * Send a message in a thread (with optional `reply_to_id`) and trigger `chat.message.created` EventBus event.
      *
      * @return array<string, mixed>
      */
-    public function sendMessage(int $threadId, int $userId, string $body): array
+    public function sendMessage(int $threadId, int $userId, string $body, ?int $replyToId = null): array
     {
         // 1. Verify membership and DM block status
         $thread = $this->repo->findRawThreadForUser($threadId, $userId);
@@ -373,7 +400,7 @@ final class ChatService
             }
         }
 
-        // 2. Validate body
+        // 2. Validate body and optional reply target (must belong to same thread)
         $cleanBody = trim(str_replace("\r\n", "\n", $body));
         if ($cleanBody === '') {
             throw new InvalidArgumentException('Message body cannot be empty.', 422);
@@ -382,8 +409,23 @@ final class ChatService
             throw new InvalidArgumentException('Message exceeds maximum length of ' . self::MAX_BODY_LENGTH . ' bytes.', 422);
         }
 
+        $replyRowsById = [];
+        $metadataJson = '{}';
+        if ($replyToId !== null && $replyToId > 0) {
+            $target = $this->repo->findRawMessage($replyToId);
+            if (
+                $target === null
+                || (int)$target['thread_id'] !== $threadId
+                || ($target['deleted_at'] !== null && (string)$target['deleted_at'] !== '')
+            ) {
+                throw new InvalidArgumentException('Replied message was not found in this thread.', 422);
+            }
+            $replyRowsById[$replyToId] = $target;
+            $metadataJson = Json::encode(['reply_to_id' => $replyToId]);
+        }
+
         // 3. Persist message, touch thread, and advance sender's read receipt
-        $row = $this->repo->insertMessage($threadId, $userId, $cleanBody, 'user', '{}');
+        $row = $this->repo->insertMessage($threadId, $userId, $cleanBody, 'user', $metadataJson);
         $messageId = (int)$row['id'];
         $this->repo->touchThread($threadId, (string)$row['created_at']);
         $this->repo->updateLastReadMessageId($threadId, $userId, $messageId);
@@ -395,13 +437,71 @@ final class ChatService
                 'message_id' => $messageId,
                 'sender_user_id' => $userId,
                 'body' => $cleanBody,
+                'reply_to_id' => ($replyToId !== null && $replyToId > 0) ? $replyToId : null,
             ]);
         } catch (\Throwable) {
             // Listener isolation: message is already stored cleanly.
         }
 
-        $users = $this->repo->findUsersByIds([$userId]);
-        return $this->formatMessage($row, $users, []);
+        $senderIds = [$userId];
+        foreach ($replyRowsById as $rm) {
+            if (isset($rm['sender_user_id']) && is_numeric($rm['sender_user_id'])) {
+                $senderIds[] = (int)$rm['sender_user_id'];
+            }
+        }
+        $users = $this->repo->findUsersByIds($senderIds);
+        return $this->formatMessage($row, $users, [], $replyRowsById);
+    }
+
+    /**
+     * Edit an existing message body (own messages only) and set `edited_at`.
+     *
+     * @return array<string, mixed>
+     */
+    public function editMessage(int $messageId, int $userId, string $body): array
+    {
+        $cleanBody = trim(str_replace("\r\n", "\n", $body));
+        if ($cleanBody === '') {
+            throw new InvalidArgumentException('Message body cannot be empty.', 422);
+        }
+        if (strlen($cleanBody) > self::MAX_BODY_LENGTH) {
+            throw new InvalidArgumentException('Message exceeds maximum length of ' . self::MAX_BODY_LENGTH . ' bytes.', 422);
+        }
+
+        $msg = $this->repo->findRawMessage($messageId);
+        if ($msg === null || ($msg['deleted_at'] !== null && (string)$msg['deleted_at'] !== '')) {
+            throw new RuntimeException('Message not found.', 404);
+        }
+
+        $threadId = (int)$msg['thread_id'];
+        $this->assertMember($threadId, $userId);
+
+        $senderId = isset($msg['sender_user_id']) && is_numeric($msg['sender_user_id'])
+            ? (int)$msg['sender_user_id']
+            : null;
+        if ($senderId !== $userId) {
+            throw new RuntimeException('You can only edit your own messages.', 403);
+        }
+
+        $editedAt = $this->repo->updateMessageBody($messageId, $cleanBody);
+        $msg['body'] = $cleanBody;
+        $msg['edited_at'] = $editedAt;
+
+        $replyRowsById = [];
+        $senderIds = [$userId];
+        $replyToId = self::extractReplyToId($msg['metadata_json'] ?? '{}');
+        if ($replyToId !== null) {
+            $replyRowsById = $this->repo->findRawMessagesByIds($threadId, [$replyToId]);
+            foreach ($replyRowsById as $rm) {
+                if (isset($rm['sender_user_id']) && is_numeric($rm['sender_user_id'])) {
+                    $senderIds[] = (int)$rm['sender_user_id'];
+                }
+            }
+        }
+
+        $users = $this->repo->findUsersByIds($senderIds);
+        $reactions = $this->repo->listReactionsByMessageIds([$messageId], $userId)[$messageId] ?? [];
+        return $this->formatMessage($msg, $users, $reactions, $replyRowsById);
     }
 
     /**
@@ -576,15 +676,33 @@ final class ChatService
         int $viewerUserId,
         array $members,
         ?array $latest,
-        int $unreadCount
+        int $unreadCount,
+        array $presenceByUser = []
     ): array {
         $type = (string)($raw['thread_type'] ?? 'dm') === 'group' ? 'group' : 'dm';
         $title = trim((string)($raw['title'] ?? ''));
 
+        $enrichedMembers = [];
+        $partnerPresence = null;
+        foreach ($members as $member) {
+            $mid = (int)$member['id'];
+            $pres = $presenceByUser[$mid]['presence'] ?? 'offline';
+            $lastActive = $presenceByUser[$mid]['last_active_at'] ?? null;
+            $member['presence'] = $pres;
+            $member['last_active_at'] = $lastActive;
+            $enrichedMembers[] = $member;
+            if ($type === 'dm' && $mid !== $viewerUserId && $partnerPresence === null) {
+                $partnerPresence = $pres;
+            }
+        }
+        if ($type === 'dm' && $partnerPresence === null) {
+            $partnerPresence = 'offline';
+        }
+
         if ($type === 'dm') {
             $displayTitle = $title;
             if ($displayTitle === '') {
-                foreach ($members as $member) {
+                foreach ($enrichedMembers as $member) {
                     if ($member['id'] !== $viewerUserId) {
                         $displayTitle = $member['display_name'];
                         break;
@@ -598,7 +716,7 @@ final class ChatService
             if ($title !== '') {
                 $displayTitle = $title;
             } else {
-                $names = array_map(static fn (array $m): string => $m['display_name'], array_slice($members, 0, 3));
+                $names = array_map(static fn (array $m): string => $m['display_name'], array_slice($enrichedMembers, 0, 3));
                 $displayTitle = $names !== [] ? implode(', ', $names) : 'Group Chat';
             }
         }
@@ -621,7 +739,8 @@ final class ChatService
             'unread_count' => max(0, $unreadCount),
             'last_message_preview' => $preview,
             'last_message_at' => $lastAt,
-            'members' => $members,
+            'partner_presence' => $partnerPresence,
+            'members' => $enrichedMembers,
         ];
     }
 
@@ -629,6 +748,7 @@ final class ChatService
      * @param array<string, mixed> $row
      * @param array<int, array{id: int, username: string, display_name: string}> $usersById
      * @param list<array{emoji: string, count: int, reacted_by_me: bool}> $reactions
+     * @param array<int, array<string, mixed>> $replyRowsById
      * @return array{
      *   id: int,
      *   thread_id: int,
@@ -638,27 +758,60 @@ final class ChatService
      *   body: string,
      *   edited_at: ?string,
      *   created_at: string,
+     *   reply_to_id: ?int,
+     *   reply_to: ?array{id: int, sender_name: string, body_preview: string, deleted: bool},
      *   reactions: list<array{emoji: string, count: int, reacted_by_me: bool}>
      * }
      */
-    private function formatMessage(array $row, array $usersById, array $reactions): array
-    {
+    private function formatMessage(
+        array $row,
+        array $usersById,
+        array $reactions,
+        array $replyRowsById = []
+    ): array {
         $senderType = (string)($row['sender_type'] ?? 'user');
         $senderUid = isset($row['sender_user_id']) && is_numeric($row['sender_user_id'])
             ? (int)$row['sender_user_id']
             : null;
 
-        if ($senderUid !== null && isset($usersById[$senderUid])) {
-            $senderName = $usersById[$senderUid]['display_name'];
-        } elseif ($senderType !== 'user' && $senderType !== '') {
-            $senderName = ucfirst($senderType);
-        } else {
-            $senderName = 'Deleted User';
-        }
+        $senderName = self::resolveSenderName($senderType, $senderUid, $usersById);
 
         $editedAt = isset($row['edited_at']) && (string)$row['edited_at'] !== ''
             ? (string)$row['edited_at']
             : null;
+
+        $replyToId = self::extractReplyToId($row['metadata_json'] ?? '{}');
+        $replyTo = null;
+        if ($replyToId !== null) {
+            if (isset($replyRowsById[$replyToId])) {
+                $target = $replyRowsById[$replyToId];
+                $tDeleted = isset($target['deleted_at']) && (string)$target['deleted_at'] !== '';
+                $tSenderUid = isset($target['sender_user_id']) && is_numeric($target['sender_user_id'])
+                    ? (int)$target['sender_user_id']
+                    : null;
+                $tSenderName = self::resolveSenderName(
+                    (string)($target['sender_type'] ?? 'user'),
+                    $tSenderUid,
+                    $usersById
+                );
+                $rawPreview = $tDeleted
+                    ? 'Message deleted'
+                    : trim((string)(preg_replace('/\s+/', ' ', (string)($target['body'] ?? '')) ?? ''));
+                $replyTo = [
+                    'id' => $replyToId,
+                    'sender_name' => $tSenderName,
+                    'body_preview' => self::truncateUtf8($rawPreview, 100),
+                    'deleted' => $tDeleted,
+                ];
+            } else {
+                $replyTo = [
+                    'id' => $replyToId,
+                    'sender_name' => 'Message',
+                    'body_preview' => 'Original message unavailable',
+                    'deleted' => true,
+                ];
+            }
+        }
 
         return [
             'id' => (int)$row['id'],
@@ -669,8 +822,37 @@ final class ChatService
             'body' => (string)($row['body'] ?? ''),
             'edited_at' => $editedAt,
             'created_at' => (string)($row['created_at'] ?? ''),
+            'reply_to_id' => $replyToId,
+            'reply_to' => $replyTo,
             'reactions' => $reactions,
         ];
+    }
+
+    /**
+     * @param array<int, array{id: int, username: string, display_name: string}> $usersById
+     */
+    private static function resolveSenderName(string $senderType, ?int $senderUid, array $usersById): string
+    {
+        if ($senderUid !== null && isset($usersById[$senderUid])) {
+            return $usersById[$senderUid]['display_name'];
+        }
+        if ($senderType !== 'user' && $senderType !== '') {
+            return ucfirst($senderType);
+        }
+        return 'Deleted User';
+    }
+
+    private static function extractReplyToId(mixed $metadataJson): ?int
+    {
+        if (!is_string($metadataJson) || trim($metadataJson) === '' || trim($metadataJson) === '{}') {
+            return null;
+        }
+        $decoded = Json::tryDecode($metadataJson, [], true);
+        if (!is_array($decoded)) {
+            return null;
+        }
+        $raw = $decoded['reply_to_id'] ?? null;
+        return is_numeric($raw) && (int)$raw > 0 ? (int)$raw : null;
     }
 
     /**

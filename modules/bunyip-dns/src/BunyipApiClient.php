@@ -662,7 +662,7 @@ final class BunyipApiClient
         $latencyMs = (int)round((microtime(true) - $started) * 1000);
         $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $err = curl_error($ch);
-        curl_close($ch);
+        unset($ch);
 
         return [
             'status' => $status,

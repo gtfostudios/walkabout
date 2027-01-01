@@ -637,6 +637,33 @@ $svc2->blockUser(1, 2);
 $allFriends = $svc2->listFriends(1);
 assertSame(1, count($allFriends), 'listFriends returns 1 accepted friend');
 assertSame('carol', $allFriends[0]['username'] ?? null, 'listFriends returns Carol');
+assertSame('offline', $allFriends[0]['presence'] ?? null, 'listFriends defaults presence to offline without sessions table');
+
+// Verify presence derivation from Core sessions table (online / away / offline)
+$pdo2->exec("
+    CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER,
+        ip_address TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        payload TEXT NOT NULL DEFAULT '',
+        last_activity_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+    );
+");
+$nowEpoch = time();
+$sessStmt = $pdo2->prepare(
+    'INSERT INTO sessions (id, user_id, payload, last_activity_at, created_at) VALUES (:id, :uid, :p, :act, :c)'
+);
+$sessStmt->execute([':id' => 'sess-carol', ':uid' => 3, ':p' => '{}', ':act' => $nowEpoch - 45, ':c' => gmdate('Y-m-d H:i:s')]);
+$sessStmt->execute([':id' => 'sess-dave', ':uid' => 4, ':p' => '{}', ':act' => $nowEpoch - 600, ':c' => gmdate('Y-m-d H:i:s')]);
+
+$allFriendsWithSess = $svc2->listFriends(1);
+assertSame('online', $allFriendsWithSess[0]['presence'] ?? null, 'Carol with 45s-old session resolves to online');
+$presMap = $svc2->fetchPresenceByUserIds([2, 3, 4]);
+assertSame('offline', $presMap[2]['presence'] ?? null, 'User without session resolves to offline');
+assertSame('online', $presMap[3]['presence'] ?? null, 'User active 45s ago resolves to online');
+assertSame('away', $presMap[4]['presence'] ?? null, 'User active 10m ago resolves to away');
 
 $filteredFriends = $svc2->listFriends(1, 'vance');
 assertSame(1, count($filteredFriends), 'listFriends search filter matches display_name');
@@ -665,7 +692,7 @@ $baseVars = [
     'searchQuery' => '',
     'chatActive' => true,
     'counts' => $svc2->getCounts(1),
-    'friends' => $allFriends,
+    'friends' => $allFriendsWithSess,
     'incomingRequests' => $svc2->listIncomingRequests(1),
     'outgoingRequests' => $svc2->listOutgoingRequests(1),
     'candidates' => $svc2->searchEligibleUsers(1, ''),
@@ -679,7 +706,12 @@ foreach (['friends', 'requests', 'find', 'blocked'] as $tab) {
     assertTrue($html !== '' && str_contains($html, 'friends-workspace-root'), "View renders tab={$tab} cleanly");
     if ($tab === 'friends') {
         assertTrue(str_contains($html, '/chat?dm=3'), 'Friends tab includes /chat?dm=3 when chatActive is true');
-        assertTrue(str_contains($html, 'pop-remove-d-3') && str_contains($html, 'pop-remove-m-3'), 'Friends tab uses distinct desktop/mobile Popconfirm IDs');
+        assertTrue(str_contains($html, '/chat?dm=3&amp;call=audio'), 'Friends tab includes audio call deep-link');
+        assertTrue(str_contains($html, '/chat?dm=3&amp;call=video'), 'Friends tab includes video call deep-link');
+        assertTrue(str_contains($html, 'friends-table-view') && str_contains($html, 'friends-cards-view'), 'Friends tab renders Table and Cards views');
+        assertTrue(str_contains($html, 'friends-presence-filter'), 'Friends tab renders All/Online presence filter');
+        assertTrue(str_contains($html, 'whitespace-normal max-w-md min-w-0'), 'Friends table wraps wide text cells cleanly');
+        assertTrue(str_contains($html, 'pop-remove-d-3') && str_contains($html, 'pop-remove-m-3') && str_contains($html, 'pop-remove-c-3'), 'Friends tab uses distinct desktop/mobile/card Popconfirm IDs');
     }
     if ($tab === 'blocked') {
         assertTrue(str_contains($html, '/api/friends/unblock'), 'Blocked tab renders unblock form');

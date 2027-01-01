@@ -18,6 +18,9 @@ use PDO;
  */
 final class ChatRepository
 {
+    public const int PRESENCE_ONLINE_SECONDS = 300;
+    public const int PRESENCE_AWAY_SECONDS = 1800;
+
     private PDO|DinkyConnection|null $db;
 
     public function __construct(PDO|DinkyConnection|null $db = null)
@@ -121,9 +124,60 @@ final class ChatRepository
         return $map;
     }
 
-    // -------------------------------------------------------------------------
-    // Threads & Members
-    // -------------------------------------------------------------------------
+    /**
+     * Batch-resolve presence (`online`, `away`, `offline`) for user IDs from Core
+     * `sessions.last_activity_at`. Gracefully defaults to `offline` if `sessions` is unavailable.
+     *
+     * @param list<int> $userIds
+     * @return array<int, array{presence: string, last_active_at: ?int}>
+     */
+    public function fetchPresenceByUserIds(array $userIds): array
+    {
+        $clean = self::uniquePositiveInts($userIds);
+        if ($clean === []) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($clean as $uid) {
+            $result[$uid] = ['presence' => 'offline', 'last_active_at' => null];
+        }
+
+        try {
+            $placeholders = self::placeholders(count($clean));
+            $stmt = $this->db()->prepare(
+                "SELECT user_id, MAX(last_activity_at) AS last_seen
+                 FROM sessions
+                 WHERE user_id IN ({$placeholders})
+                 GROUP BY user_id"
+            );
+            $stmt->execute($clean);
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            $now = time();
+
+            foreach (is_array($rows) ? $rows : [] as $row) {
+                $uid = (int)($row['user_id'] ?? 0);
+                $lastSeen = isset($row['last_seen']) && is_numeric($row['last_seen'])
+                    ? (int)$row['last_seen']
+                    : 0;
+                if ($uid <= 0 || $lastSeen <= 0) {
+                    continue;
+                }
+                $age = max(0, $now - $lastSeen);
+                $state = $age <= self::PRESENCE_ONLINE_SECONDS
+                    ? 'online'
+                    : ($age <= self::PRESENCE_AWAY_SECONDS ? 'away' : 'offline');
+                $result[$uid] = [
+                    'presence' => $state,
+                    'last_active_at' => $lastSeen,
+                ];
+            }
+        } catch (\Throwable) {
+            // Graceful offline default if sessions table is absent in minimal test schemas.
+        }
+
+        return $result;
+    }
 
     /**
      * Fetch raw threads a user belongs to along with that user's `last_read_message_id`.
@@ -450,11 +504,12 @@ final class ChatRepository
     // -------------------------------------------------------------------------
 
     /**
-     * Fetch non-deleted messages for a thread with optional incremental `after_id` cursor.
+     * Fetch non-deleted messages for a thread with optional incremental `after_id` cursor
+     * and optional case-insensitive substring `search` filter.
      *
      * @return list<array<string, mixed>>
      */
-    public function listRawMessages(int $threadId, int $afterId = 0, int $limit = 100): array
+    public function listRawMessages(int $threadId, int $afterId = 0, int $limit = 100, string $search = ''): array
     {
         $safeLimit = max(1, min(200, $limit));
         $sql = 'SELECT id, thread_id, sender_type, sender_user_id, body, metadata_json, edited_at, created_at
@@ -466,12 +521,46 @@ final class ChatRepository
             $sql .= ' AND id > :after_id';
             $params[':after_id'] = $afterId;
         }
+        $cleanSearch = trim($search);
+        if ($cleanSearch !== '') {
+            $sql .= ' AND LOWER(body) LIKE :search';
+            $params[':search'] = '%' . strtolower($cleanSearch) . '%';
+        }
         $sql .= ' ORDER BY id ASC LIMIT ' . $safeLimit;
 
         $stmt = $this->db()->prepare($sql);
         $stmt->execute($params);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         return is_array($rows) ? $rows : [];
+    }
+
+    /**
+     * Batch-load referenced messages within a single thread (used to resolve quoted reply previews).
+     *
+     * @param list<int> $messageIds
+     * @return array<int, array<string, mixed>>
+     */
+    public function findRawMessagesByIds(int $threadId, array $messageIds): array
+    {
+        $clean = self::uniquePositiveInts($messageIds);
+        if ($threadId <= 0 || $clean === []) {
+            return [];
+        }
+
+        $placeholders = self::placeholders(count($clean));
+        $stmt = $this->db()->prepare(
+            "SELECT id, thread_id, sender_type, sender_user_id, body, deleted_at, created_at
+             FROM chat_messages
+             WHERE thread_id = ? AND id IN ({$placeholders})"
+        );
+        $stmt->execute(array_merge([$threadId], $clean));
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $map = [];
+        foreach (is_array($rows) ? $rows : [] as $row) {
+            $map[(int)$row['id']] = $row;
+        }
+        return $map;
     }
 
     /**
@@ -529,6 +618,20 @@ final class ChatRepository
             'deleted_at' => null,
             'created_at' => $now,
         ];
+    }
+
+    public function updateMessageBody(int $messageId, string $body): string
+    {
+        $now = self::utcNow();
+        $stmt = $this->db()->prepare(
+            'UPDATE chat_messages SET body = :body, edited_at = :ts WHERE id = :id AND deleted_at IS NULL'
+        );
+        $stmt->execute([
+            ':body' => $body,
+            ':ts' => $now,
+            ':id' => $messageId,
+        ]);
+        return $now;
     }
 
     public function softDeleteMessage(int $messageId): void

@@ -9,6 +9,7 @@ use App\Core\Auth;
 use App\Core\Controller;
 use App\Core\CSRF;
 use App\Core\ErrorPage;
+use App\Core\ExtensionLoader;
 use App\Core\Json;
 use App\Core\ModuleRegistry;
 use App\Core\Router;
@@ -456,6 +457,9 @@ final class FriendsController extends Controller
     {
         if ($this->chatActiveResolver !== null) {
             return ($this->chatActiveResolver)();
+        }
+        if (class_exists(ExtensionLoader::class) && ExtensionLoader::isLoaded('chat')) {
+            return true;
         }
         return ModuleRegistry::isActive('chat');
     }

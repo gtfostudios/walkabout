@@ -255,7 +255,7 @@ echo "Running Chat extension test suite (" . ($useDinky ? 'DinkyDB embedded' : '
 
 $manifest = Json::decodeArray((string)file_get_contents($moduleRoot . '/manifest.json'));
 assertSame('chat', $manifest['slug'] ?? null, 'Manifest slug is chat');
-assertSame('0.2.0', $manifest['version'] ?? null, 'Manifest version is 0.2.0');
+assertSame('0.2.1', $manifest['version'] ?? null, 'Manifest version is 0.2.1');
 assertSame('WalkaboutExt\\Chat\\', $manifest['namespace'] ?? null, 'Manifest namespace matches PSR-4');
 assertTrue(is_array($manifest['requires']['bins'] ?? null) && isset($manifest['requires']['bins']['remote']), 'Manifest bins are mode-scoped');
 assertTrue(is_file($moduleRoot . '/migrations/0001_chat.dinky.sql'), '0001_chat.dinky.sql exists');
@@ -359,7 +359,38 @@ $r3 = $chatService->toggleReaction($msg1['id'], $bobId, '👍');
 assertSame(1, $r3['reactions'][0]['count'], 'Bob toggling off decrements count to 1');
 assertSame(false, $r3['reactions'][0]['reacted_by_me'], 'reacted_by_me is false for Bob after toggle off');
 
-// 4f. Soft-delete message permissions
+// 4f. Inline edit, reply/quote persistence, and in-thread search
+$editedMsg1 = $chatService->editMessage($msg1['id'], $aliceId, 'Hello Bob (edited)!');
+assertSame('Hello Bob (edited)!', $editedMsg1['body'], 'Alice edited her own message');
+assertTrue(!empty($editedMsg1['edited_at']), 'Edited message records edited_at timestamp');
+
+assertThrows(
+    static fn () => $chatService->editMessage($msg1['id'], $bobId, 'Hijack edit'),
+    RuntimeException::class,
+    403,
+    'Bob cannot edit Alice message'
+);
+
+$replyMsg = $chatService->sendMessage($dm1['id'], $bobId, 'Got it, thanks!', $msg1['id']);
+assertSame($msg1['id'], $replyMsg['reply_to_id'] ?? null, 'Reply message persists reply_to_id');
+assertSame('Alice Admin', $replyMsg['reply_to']['sender_name'] ?? null, 'Reply message resolves quoted sender_name');
+assertSame('Hello Bob (edited)!', $replyMsg['reply_to']['body_preview'] ?? null, 'Reply message resolves quoted body_preview');
+
+assertThrows(
+    static fn () => $chatService->sendMessage($group['id'], $aliceId, 'Cross-thread reply', $msg1['id']),
+    InvalidArgumentException::class,
+    422,
+    'Cross-thread reply_to_id is rejected with 422'
+);
+
+$searchHits = $chatService->listMessages($dm1['id'], $aliceId, 0, 100, 'thanks');
+assertSame(1, count($searchHits), 'In-thread server search matches reply message');
+assertSame($replyMsg['id'], $searchHits[0]['id'] ?? null, 'In-thread server search returned expected message');
+
+// Clean up replyMsg so downstream count assertions stay exact
+$chatService->deleteMessage($replyMsg['id'], $bobId, false);
+
+// 4g. Soft-delete message permissions
 assertThrows(
     static fn () => $chatService->deleteMessage($msg1['id'], $bobId, false),
     RuntimeException::class,
@@ -583,13 +614,66 @@ assertSame('turns:turn.example.test:5349', $vData['cooeeStatus']['turn_url'] ?? 
 assertSame(true, $vData['canCall'] ?? false, 'Admin canCall=true when Cooee configured');
 assertTrue(is_string($vData['csrfToken'] ?? null) && strlen((string)$vData['csrfToken']) === 64, 'View passes csrfToken');
 
-// 6c. GET /chat?dm=<user_id> redirects to /chat?thread=<id>
+// 6c. GET /chat?dm=<user_id> redirects to /chat?thread=<id> (and preserves call=audio|video)
 $ctrlDmRedirect = $makeController($aliceUser, [], ['dm' => (string)$carolId], [], null, false);
 $ctrlDmRedirect->index();
 assertTrue(
     is_string($lastRedirect) && str_starts_with($lastRedirect, '/chat?thread='),
     'GET /chat?dm=<user_id> redirects to /chat?thread=<id>'
 );
+
+$ctrlDmCallRedirect = $makeController($aliceUser, [], ['dm' => (string)$carolId, 'call' => 'video'], [], null, false);
+$ctrlDmCallRedirect->index();
+assertTrue(
+    is_string($lastRedirect) && str_contains($lastRedirect, '&start_call=video'),
+    'GET /chat?dm=<user_id>&call=video redirects with &start_call=video'
+);
+
+// 6c2. Edit message controller endpoint + presence check + view render check
+$ctrlEdit = $makeController($aliceUser, [], [], ['body' => 'Hello Bob (via controller)!'], $validCsrf, true);
+$ctrlEdit->editMessage(['id' => (string)$msg1['id']]);
+assertSame(200, $lastJson['status'] ?? 0, 'POST /api/chat/messages/{id}/edit returns 200');
+assertSame('Hello Bob (via controller)!', $lastJson['payload']['message']['body'] ?? '', 'Controller edit updates body');
+assertTrue(!empty($lastJson['payload']['message']['edited_at'] ?? null), 'Controller edit returns edited_at');
+
+// Presence check with sessions table present
+$db->exec("
+    CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER,
+        ip_address TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        payload TEXT NOT NULL DEFAULT '',
+        last_activity_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+    );
+");
+$db->prepare('INSERT INTO sessions (id, user_id, payload, last_activity_at, created_at) VALUES (:id, :uid, :p, :act, :c)')
+    ->execute([':id' => 'sess-bob', ':uid' => $bobId, ':p' => '{}', ':act' => time() - 30, ':c' => $now]);
+
+$dmWithPresence = $chatService->getThreadForUser($dm1['id'], $aliceId);
+assertSame('online', $dmWithPresence['partner_presence'] ?? null, 'DM partner_presence resolves to online from sessions table');
+
+// Render views/index.phtml cleanly and verify 0.2.1 UI landmarks
+require_once $coreAppDir . '/Core/helpers.php';
+$renderChatView = static function (array $vars) use ($moduleRoot): string {
+    $fn = static function (string $__file, array $__vars): string {
+        extract($__vars, EXTR_SKIP);
+        ob_start();
+        require $__file;
+        return (string)ob_get_clean();
+    };
+    return $fn($moduleRoot . '/views/index.phtml', $vars);
+};
+$chatHtml = $renderChatView(array_merge($vData, [
+    'threads' => $chatService->listThreadsForUser($aliceId),
+    'activeThread' => $dmWithPresence,
+    'messages' => $chatService->listMessages($dm1['id'], $aliceId),
+]));
+assertTrue(str_contains($chatHtml, 'chat-msg-search-toggle') && str_contains($chatHtml, 'chat-msg-search-bar'), 'Chat view renders in-thread search toggle and bar');
+assertTrue(str_contains($chatHtml, 'chat-reply-preview') && str_contains($chatHtml, 'data-reply-msg-id'), 'Chat view renders reply preview bar and reply buttons');
+assertTrue(str_contains($chatHtml, 'data-edit-msg-id') && str_contains($chatHtml, '(edited)'), 'Chat view renders inline edit trigger and edited marker');
+assertTrue(str_contains($chatHtml, 'data-thread-presence='), 'Chat view renders left-rail DM presence StatusDot');
 
 // 6d. Call start/end & `chat_calls` privilege gating
 $ctrlBobNoCall = $makeController(

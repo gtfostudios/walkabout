@@ -595,7 +595,7 @@ final class CloudflareAnalyticsClient
             CURLOPT_TIMEOUT => 15,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_USERAGENT => 'Walkabout-WebAnalytics/0.2.0',
+            CURLOPT_USERAGENT => 'Walkabout-WebAnalytics/0.2.1',
         ]);
 
         $raw = curl_exec($ch);

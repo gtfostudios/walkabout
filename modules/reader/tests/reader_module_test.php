@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Unit and contract test suite for the Walkabout Reader extension (v0.2.0).
+ * Unit and contract test suite for the Walkabout Reader extension (v0.2.1).
  *
  * Covers: manifest & portable SQL migrations (SQLite + DinkyDB when available),
  * FeedFetcher SSRF guard, open_basedir-safe tucker discovery, RSS 2.0 / Atom 1.0 /
@@ -158,7 +158,7 @@ try {
 
     $manifest = Json::decodeArray((string)file_get_contents($moduleRoot . '/manifest.json'));
     assertSame('reader', $manifest['slug'] ?? null, 'manifest slug is reader');
-    assertSame('0.2.0', $manifest['version'] ?? null, 'manifest version is 0.2.0');
+    assertSame('0.2.1', $manifest['version'] ?? null, 'manifest version is 0.2.1');
     assertTrue(
         in_array('reader_item_states', (array)($manifest['uninstall']['tables'] ?? []), true),
         'manifest uninstall.tables includes reader_item_states'

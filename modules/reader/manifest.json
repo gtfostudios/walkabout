@@ -1,7 +1,7 @@
 {
   "slug": "reader",
   "name": "Reader",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "status": "stable",
   "license": "MIT",
   "enabled": true,

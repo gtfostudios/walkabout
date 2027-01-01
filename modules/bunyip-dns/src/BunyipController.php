@@ -10,6 +10,7 @@ use App\Core\Controller;
 use App\Core\CSRF;
 use App\Core\ExtensionLoader;
 use App\Core\Json;
+use App\Core\Request;
 use App\Core\Router;
 use App\Core\View;
 use Closure;
@@ -162,6 +163,9 @@ final class BunyipController extends Controller
             ],
             'blocking' => ['enabled' => false, 'status' => 'unknown', 'timer' => null],
             'queries' => [],
+            'querySeries' => [],
+            'topBlocked' => [],
+            'topClients' => [],
             'adlists' => [],
             'domainRules' => [],
             'dnsHosts' => [],
@@ -194,6 +198,9 @@ final class BunyipController extends Controller
                 'blocking' => $dash['blocking'],
                 'filters' => $filters,
                 'queries' => $dash['queries'],
+                'query_series' => $dash['querySeries'] ?? [],
+                'top_blocked' => $dash['topBlocked'] ?? [],
+                'top_clients' => $dash['topClients'] ?? [],
                 'adlists' => $dash['adlists'],
                 'domain_rules' => $dash['domainRules'],
                 'dns_hosts' => $dash['dnsHosts'],
@@ -228,6 +235,9 @@ final class BunyipController extends Controller
             'blocking' => $dash['blocking'],
             'filters' => $filters,
             'queries' => $dash['queries'],
+            'querySeries' => $dash['querySeries'] ?? [],
+            'topBlocked' => $dash['topBlocked'] ?? [],
+            'topClients' => $dash['topClients'] ?? [],
             'adlists' => $dash['adlists'],
             'domainRules' => $dash['domainRules'],
             'dnsHosts' => $dash['dnsHosts'],
@@ -1044,12 +1054,15 @@ final class BunyipController extends Controller
         if (strtolower(trim((string)($query['format'] ?? ''))) === 'json') {
             return true;
         }
-        $accept = strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? ''));
-        if (str_contains($accept, 'application/json')) {
+        $ct = strtolower((string)($_SERVER['CONTENT_TYPE'] ?? ''));
+        if (str_contains($ct, 'application/json')) {
             return true;
         }
-        $ct = strtolower((string)($_SERVER['CONTENT_TYPE'] ?? ''));
-        return str_contains($ct, 'application/json');
+        $accept = trim((string)($_SERVER['HTTP_ACCEPT'] ?? ''));
+        if ($accept !== '' && (new Request())->negotiateContentType(['text/html', 'application/json']) === 'application/json') {
+            return true;
+        }
+        return false;
     }
 
     /**

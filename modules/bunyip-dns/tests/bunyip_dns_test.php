@@ -591,7 +591,7 @@ echo "1. Testing manifest.json v2 & mode-scoped prerequisites...\n";
 $manifestRaw = file_get_contents($moduleRoot . '/manifest.json');
 $manifest = is_string($manifestRaw) ? Json::decodeArray($manifestRaw) : [];
 assertSame('bunyip-dns', $manifest['slug'] ?? null, 'manifest slug is bunyip-dns');
-assertSame('0.2.0', $manifest['version'] ?? null, 'manifest version is 0.2.0');
+assertSame('0.2.1', $manifest['version'] ?? null, 'manifest version is 0.2.1');
 assertSame('stable', $manifest['status'] ?? null, 'manifest status is stable');
 assertSame(true, $manifest['has_os_deps'] ?? null, 'manifest has_os_deps is true');
 assertSame('/network/settings', $manifest['settings_route'] ?? null, 'manifest settings_route is /network/settings');
@@ -1091,6 +1091,32 @@ assertSame(2, count((array)($lastView['data']['nodes'] ?? [])), 'settings view p
 foreach ((array)($lastView['data']['nodes'] ?? []) as $n) {
     assertTrue(!array_key_exists('api_token_enc', $n), 'settings view never leaks api_token_enc');
 }
+
+// 6h. Overview analytics aggregation + view/PHP 8.5 invariants (v0.2.1)
+$sampleBaseTs = 1700000000;
+$sampleQueries = [
+    ['time' => $sampleBaseTs, 'domain' => 'ads.example.com', 'client_ip' => '10.0.0.10', 'client_name' => 'laptop', 'is_blocked' => true],
+    ['time' => $sampleBaseTs + 10, 'domain' => 'ads.example.com', 'client_ip' => '10.0.0.10', 'client_name' => 'laptop', 'is_blocked' => true],
+    ['time' => $sampleBaseTs + 20, 'domain' => 'tracker.example.net', 'client_ip' => '10.0.0.20', 'client_name' => 'phone', 'is_blocked' => true],
+    ['time' => $sampleBaseTs + 120, 'domain' => 'docs.example.org', 'client_ip' => '10.0.0.10', 'client_name' => 'laptop', 'is_blocked' => false],
+    ['time' => $sampleBaseTs + 180, 'domain' => 'api.example.org', 'client_ip' => '10.0.0.30', 'client_name' => '', 'is_blocked' => false],
+];
+$overviewSummary = BunyipService::summarizeOverviewQueries($sampleQueries);
+assertTrue(count($overviewSummary['querySeries']) >= 2, 'summarizeOverviewQueries produces >=2 timeseries buckets');
+assertSame('ads.example.com', $overviewSummary['topBlocked'][0]['domain'] ?? null, 'topBlocked ranks most-blocked domain first');
+assertSame(2, $overviewSummary['topBlocked'][0]['count'] ?? null, 'topBlocked counts blocked hits accurately');
+assertSame('laptop', $overviewSummary['topClients'][0]['client'] ?? null, 'topClients ranks busiest client first');
+assertSame(3, $overviewSummary['topClients'][0]['total'] ?? null, 'topClients sums total queries per client');
+assertSame(2, $overviewSummary['topClients'][0]['blocked'] ?? null, 'topClients sums blocked queries per client');
+
+$indexViewSrc = (string)file_get_contents($moduleRoot . '/views/index.phtml');
+assertTrue(str_contains($indexViewSrc, 'Chart::render('), 'index.phtml renders Core Chart::render() timeseries');
+assertTrue(str_contains($indexViewSrc, 'data-dialog-trigger="bunyip-dhcp-drawer"'), 'index.phtml uses data-dialog-trigger for DHCP reservation drawer');
+assertTrue(str_contains($indexViewSrc, 'data-bunyip-reserve-lease="1"'), 'index.phtml provides 1-click Reserve IP action on active DHCP leases');
+assertTrue(str_contains($indexViewSrc, 'id="bunyip-query-autorefresh"') || str_contains($indexViewSrc, "'id' => 'bunyip-query-autorefresh'"), 'index.phtml includes 10s live auto-refresh toggle');
+assertTrue(!str_contains($indexViewSrc, "Chip::render(") || !preg_match("/Chip::render\([^;]+'destructive'/", $indexViewSrc), 'index.phtml uses Chip error variant instead of destructive');
+$apiClientSrc = (string)file_get_contents($moduleRoot . '/src/BunyipApiClient.php');
+assertTrue(!str_contains($apiClientSrc, 'curl_close('), 'BunyipApiClient avoids deprecated PHP 8.5 curl_close()');
 
 // =========================================================================
 // TEST 7: CLI Subcommands (`status`, unknown subcommand)

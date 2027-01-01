@@ -22,8 +22,9 @@ use App\Core\Components\Textarea;
 
 /**
  * Chat workspace (/chat).
- * Two-column Option 3 Dark Zinc workspace: searchable thread list + active conversation timeline,
- * progressive-enhancement AJAX polling/composer, and slide-over New Conversation + Settings drawers.
+ * Two-column Option 3 Dark Zinc workspace: searchable thread list with DM presence StatusDot
+ * and unread polling indicators + active conversation timeline with inline edit, reply/quote,
+ * in-thread search, reactions, call signaling, and slide-over New Conversation + Settings drawers.
  *
  * @var string $title
  * @var string $activeNavSlug
@@ -36,6 +37,7 @@ use App\Core\Components\Textarea;
  * @var list<array{id?: string, name?: string}> $extraParticipants
  * @var array{configured?: bool, online?: bool, ws_url?: string, turn_configured?: bool, turn_url?: string} $cooeeStatus
  * @var bool $canCall
+ * @var string $autoStartCall
  * @var string $csrfToken
  */
 $currentUser = is_array($currentUser ?? null) ? $currentUser : [];
@@ -57,6 +59,9 @@ $cooeeWsUrl = trim((string)($cooeeStatus['ws_url'] ?? ''));
 $turnConfigured = !empty($cooeeStatus['turn_configured']);
 $turnUrl = trim((string)($cooeeStatus['turn_url'] ?? ''));
 $canCall = !empty($canCall);
+$autoStartCall = isset($autoStartCall) && in_array((string)$autoStartCall, ['audio', 'video'], true)
+    ? (string)$autoStartCall
+    : '';
 $csrfToken = (string)($csrfToken ?? csrf_token());
 
 $quickEmojis = ['👍', '❤️', '😂', '🎉'];
@@ -71,6 +76,16 @@ $initialsFor = static function (string $name): string {
         return strtoupper(substr($parts[0], 0, 1) . substr($parts[1], 0, 1));
     }
     return strtoupper(substr($clean, 0, 2));
+};
+
+$normalizePresence = static function (mixed $raw): array {
+    $state = strtolower(trim((string)$raw));
+    return match ($state) {
+        'online' => ['status' => 'online', 'label' => 'Online'],
+        'away' => ['status' => 'away', 'label' => 'Away'],
+        'busy' => ['status' => 'busy', 'label' => 'Busy'],
+        default => ['status' => 'offline', 'label' => 'Offline'],
+    };
 };
 
 $formatChatTime = static function (mixed $raw): string {
@@ -109,6 +124,14 @@ $formatMemberNames = static function (array $thread): string {
         return (($thread['thread_type'] ?? 'dm') === 'group') ? 'Group conversation' : 'Direct message';
     }
     return implode(', ', $names);
+};
+
+$truncatePreview = static function (string $text, int $max = 90): string {
+    $single = trim((string)(preg_replace('/\s+/', ' ', $text) ?? $text));
+    if (mb_strlen($single, 'UTF-8') <= $max) {
+        return $single;
+    }
+    return rtrim(mb_substr($single, 0, max(1, $max - 3), 'UTF-8')) . '...';
 };
 
 // Header icon-only top-right actions (zero status chips, badges, or back pills).
@@ -153,6 +176,13 @@ foreach ($messages as $m) {
     }
 }
 
+$initialUnreadMap = [];
+foreach ($threads as $tRow) {
+    if (is_array($tRow) && !empty($tRow['id'])) {
+        $initialUnreadMap[(string)(int)$tRow['id']] = max(0, (int)($tRow['unread_count'] ?? 0));
+    }
+}
+
 $activeUnreadCount = $activeThread !== null ? (int)($activeThread['unread_count'] ?? 0) : 0;
 
 $clientState = [
@@ -164,7 +194,9 @@ $clientState = [
     'activeUnreadCount' => $activeUnreadCount,
     'lastMessageId' => $lastMessageId,
     'canCall' => $canCall,
+    'autoStartCall' => $autoStartCall,
     'quickEmojis' => $quickEmojis,
+    'initialUnread' => $initialUnreadMap,
 ];
 
 // Build user options for New Conversation Drawer.
@@ -189,7 +221,7 @@ foreach ($users as $u) {
 <?= ModuleHeader::render([
     'title' => 'Chat',
     'subtitle' => 'Direct messages, group chats, and voice or video calls',
-    'icon' => 'users',
+    'icon' => 'message-circle',
     'flush' => true,
     'actions' => $headerActions,
 ]) ?>
@@ -240,6 +272,7 @@ foreach ($users as $u) {
               $tTime = $formatChatTime($thread['last_message_at'] ?? '');
               $tUnread = max(0, (int)($thread['unread_count'] ?? 0));
               $tMembersText = $formatMemberNames($thread);
+              $tPresence = !$isGroup ? $normalizePresence($thread['partner_presence'] ?? 'offline') : null;
               $isActive = ($tid > 0 && $tid === $activeThreadId);
               $searchHaystack = strtolower($tTitle . ' ' . $tMembersText . ' ' . $tPreview);
               $rowClass = $isActive
@@ -249,6 +282,8 @@ foreach ($users as $u) {
             <a href="/chat?thread=<?= $tid ?>"
                data-thread-row="true"
                data-thread-id="<?= $tid ?>"
+               data-thread-title="<?= e($tTitle) ?>"
+               data-thread-type="<?= $isGroup ? 'group' : 'dm' ?>"
                data-thread-search="<?= e($searchHaystack) ?>"
                <?= $isActive ? 'aria-current="page"' : '' ?>
                class="flex items-start gap-3 px-3.5 py-3 transition-colors <?= $rowClass ?>">
@@ -261,20 +296,29 @@ foreach ($users as $u) {
               ]) ?>
               <div class="min-w-0 flex-1 flex flex-col gap-1">
                 <div class="flex items-center justify-between gap-2 min-w-0">
-                  <span class="text-sm font-semibold text-text-primary truncate"><?= e($tTitle) ?></span>
-                  <?php if ($tTime !== ''): ?>
-                    <span class="text-xs text-text-muted shrink-0 tabular-nums" data-thread-time="<?= $tid ?>"><?= e($tTime) ?></span>
-                  <?php endif; ?>
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <?php if ($tPresence !== null): ?>
+                      <span data-thread-presence="<?= $tid ?>" class="inline-flex items-center shrink-0" data-tooltip="<?= e($tPresence['label']) ?>">
+                        <?= StatusDot::render($tPresence['status'], [
+                            'size' => 'xs',
+                            'srLabel' => $tPresence['label'],
+                        ]) ?>
+                      </span>
+                    <?php endif; ?>
+                    <span class="text-sm font-semibold text-text-primary truncate"><?= e($tTitle) ?></span>
+                  </div>
+                  <span class="text-xs text-text-muted shrink-0 tabular-nums" data-thread-time="<?= $tid ?>"><?= e($tTime) ?></span>
                 </div>
                 <div class="flex items-center justify-between gap-2 min-w-0">
                   <span class="text-xs text-text-secondary truncate" data-thread-preview="<?= $tid ?>">
                     <?= e($tPreview !== '' ? $tPreview : ($isGroup ? $tMembersText : 'No messages yet')) ?>
                   </span>
-                  <?php if ($tUnread > 0): ?>
-                    <span data-thread-unread="<?= $tid ?>" class="shrink-0">
-                      <?= Chip::render((string)$tUnread, ['variant' => 'primary', 'size' => 'sm']) ?>
+                  <span data-thread-unread="<?= $tid ?>" class="shrink-0 inline-flex items-center gap-1.5 <?= $tUnread > 0 ? '' : 'hidden' ?>">
+                    <span class="h-2 w-2 rounded-full bg-accent animate-pulse" aria-hidden="true"></span>
+                    <span data-thread-unread-count="<?= $tid ?>">
+                      <?= Chip::render((string)max(1, $tUnread), ['variant' => 'primary', 'size' => 'sm']) ?>
                     </span>
-                  <?php endif; ?>
+                  </span>
                 </div>
               </div>
             </a>
@@ -322,7 +366,7 @@ foreach ($users as $u) {
       <?php if ($activeThread === null || $activeThreadId <= 0): ?>
         <div class="flex-1 flex items-center justify-center p-6">
           <?= EmptyState::render([
-              'icon' => 'users',
+              'icon' => 'message-circle',
               'title' => $threads === [] ? 'No conversations yet' : 'Select a conversation',
               'description' => $threads === []
                   ? 'Start a direct message or group chat to begin messaging.'
@@ -342,14 +386,28 @@ foreach ($users as $u) {
               $activeTitle = $activeIsGroup ? 'Group #' . $activeThreadId : 'Conversation #' . $activeThreadId;
           }
           $activeMembersLine = $formatMemberNames($activeThread);
+          $activePartnerPresence = !$activeIsGroup ? $normalizePresence($activeThread['partner_presence'] ?? 'offline') : null;
 
-          $refreshBtn = Button::render('', [
-              'id' => 'chat-refresh-btn',
-              'variant' => 'secondary',
-              'size' => 'icon-sm',
-              'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
-              'tooltip' => "Refresh Messages\nCheck for new messages now",
-          ]);
+          $headerUtilityButtons = [
+              Button::render('', [
+                  'id' => 'chat-msg-search-toggle',
+                  'type' => 'button',
+                  'variant' => 'secondary',
+                  'size' => 'icon-sm',
+                  'icon' => Icon::render('search', ['size' => 'sm']),
+                  'tooltip' => "Search Messages\nFind text in this conversation",
+                  'attributes' => 'aria-expanded="false" aria-controls="chat-msg-search-bar"',
+              ]),
+              Button::render('', [
+                  'id' => 'chat-refresh-btn',
+                  'type' => 'button',
+                  'variant' => 'secondary',
+                  'size' => 'icon-sm',
+                  'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+                  'tooltip' => "Refresh Messages\nCheck for new messages now",
+              ]),
+          ];
+          $utilityButtonsHtml = ButtonGroup::render($headerUtilityButtons, ['variant' => 'joined', 'size' => 'sm']);
 
           $callButtonsHtml = '';
           if ($canCall) {
@@ -358,7 +416,7 @@ foreach ($users as $u) {
                   'type' => 'submit',
                   'variant' => 'secondary',
                   'size' => 'icon-sm',
-                  'icon' => Icon::render('globe', ['size' => 'sm']),
+                  'icon' => Icon::render('radio', ['size' => 'sm']),
                   'tooltip' => "Start Audio Call\nConnect via WebRTC voice call",
                   'attributes' => 'form="chat-call-audio-form" data-call-start="audio"',
               ]);
@@ -367,7 +425,7 @@ foreach ($users as $u) {
                   'type' => 'submit',
                   'variant' => 'secondary',
                   'size' => 'icon-sm',
-                  'icon' => Icon::render('eye', ['size' => 'sm']),
+                  'icon' => Icon::render('film', ['size' => 'sm']),
                   'tooltip' => "Start Video Call\nConnect via WebRTC video call",
                   'attributes' => 'form="chat-call-video-form" data-call-start="video"',
               ]);
@@ -385,7 +443,18 @@ foreach ($users as $u) {
                 'class' => 'shrink-0',
             ]) ?>
             <div class="min-w-0">
-              <h2 class="text-sm font-semibold text-text-primary truncate"><?= e($activeTitle) ?></h2>
+              <div class="flex items-center gap-2 min-w-0">
+                <h2 class="text-sm font-semibold text-text-primary truncate"><?= e($activeTitle) ?></h2>
+                <?php if ($activePartnerPresence !== null): ?>
+                  <span id="chat-active-partner-presence" class="inline-flex items-center shrink-0">
+                    <?= StatusDot::render($activePartnerPresence['status'], [
+                        'size' => 'xs',
+                        'label' => $activePartnerPresence['label'],
+                        'class' => 'text-xs text-text-muted',
+                    ]) ?>
+                  </span>
+                <?php endif; ?>
+              </div>
               <p class="text-xs text-text-secondary truncate"><?= e($activeMembersLine) ?></p>
             </div>
           </div>
@@ -394,8 +463,46 @@ foreach ($users as $u) {
             <?php if ($canCall): ?>
               <?= $callButtonsHtml ?>
             <?php endif; ?>
-            <?= $refreshBtn ?>
+            <?= $utilityButtonsHtml ?>
           </div>
+        </div>
+
+        <!-- Collapsible In-Thread Search Bar -->
+        <div id="chat-msg-search-bar" class="hidden px-4 py-2.5 border-b border-border-subtle bg-surface-sunken/70 flex flex-wrap items-center gap-2 shrink-0">
+          <div class="flex-1 min-w-[180px]">
+            <?= SearchField::render('chat_msg_search', [
+                'id' => 'chat-msg-search-input',
+                'placeholder' => 'Search messages in this thread...',
+                'size' => 'sm',
+            ]) ?>
+          </div>
+          <span id="chat-msg-search-count" class="text-xs text-text-muted tabular-nums shrink-0" aria-live="polite"></span>
+          <?= ButtonGroup::render([
+              Button::render('', [
+                  'id' => 'chat-msg-search-prev',
+                  'type' => 'button',
+                  'variant' => 'secondary',
+                  'size' => 'icon-sm',
+                  'icon' => Icon::render('chevron-left', ['size' => 'sm']),
+                  'tooltip' => 'Previous match',
+              ]),
+              Button::render('', [
+                  'id' => 'chat-msg-search-next',
+                  'type' => 'button',
+                  'variant' => 'secondary',
+                  'size' => 'icon-sm',
+                  'icon' => Icon::render('chevron-right', ['size' => 'sm']),
+                  'tooltip' => 'Next match',
+              ]),
+          ], ['variant' => 'joined', 'size' => 'sm']) ?>
+          <?= Button::render('', [
+              'id' => 'chat-msg-search-close',
+              'type' => 'button',
+              'variant' => 'ghost',
+              'size' => 'icon-sm',
+              'icon' => Icon::render('x', ['size' => 'sm']),
+              'tooltip' => 'Close search',
+          ]) ?>
         </div>
 
         <?php if ($canCall): ?>
@@ -451,6 +558,7 @@ foreach ($users as $u) {
                 $msgBody = (string)($msg['body'] ?? '');
                 $msgTime = $formatChatTime($msg['created_at'] ?? '');
                 $msgEdited = !empty($msg['edited_at']);
+                $replyTo = is_array($msg['reply_to'] ?? null) ? $msg['reply_to'] : null;
                 $isMine = ($currentUserId > 0 && $senderUserId === $currentUserId);
                 $canDelete = ($isMine || $isAdmin);
                 $reactions = is_array($msg['reactions'] ?? null) ? $msg['reactions'] : [];
@@ -463,37 +571,77 @@ foreach ($users as $u) {
                 $cardTone = $isMine
                     ? 'bg-accent-container/30 border-accent-border/60 ml-auto'
                     : 'bg-surface-sunken border-border-subtle mr-auto';
+                $replyPreviewText = $truncatePreview($msgBody, 90);
             ?>
-              <article class="flex flex-col <?= $isMine ? 'items-end' : 'items-start' ?>"
+              <article id="chat-msg-<?= $msgId ?>"
+                       class="flex flex-col <?= $isMine ? 'items-end' : 'items-start' ?>"
                        data-message-item="true"
-                       data-message-id="<?= $msgId ?>">
-                <div class="w-full max-w-2xl rounded-xl border px-3.5 py-2.5 <?= $cardTone ?>">
+                       data-message-id="<?= $msgId ?>"
+                       data-message-sender="<?= e($senderName) ?>">
+                <div class="w-full max-w-2xl rounded-xl border px-3.5 py-2.5 transition-colors <?= $cardTone ?>" data-message-card="<?= $msgId ?>">
                   <div class="flex items-center justify-between gap-3 mb-1">
                     <div class="flex items-center gap-2 min-w-0">
                       <span class="text-xs font-semibold text-text-primary truncate"><?= e($senderName) ?></span>
                       <?php if ($msgTime !== ''): ?>
                         <span class="text-xs text-text-muted tabular-nums shrink-0"><?= e($msgTime) ?></span>
                       <?php endif; ?>
-                      <?php if ($msgEdited): ?>
-                        <span class="text-xs text-text-muted shrink-0">(edited)</span>
-                      <?php endif; ?>
+                      <span data-message-edited="<?= $msgId ?>" class="<?= $msgEdited ? '' : 'hidden ' ?>text-xs text-text-muted shrink-0">(edited)</span>
                     </div>
-                    <?php if ($canDelete && $msgId > 0): ?>
-                      <form method="post" action="/api/chat/messages/<?= $msgId ?>/delete" data-message-delete-form="<?= $msgId ?>" class="shrink-0">
-                        <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
+                    <?php if ($msgId > 0): ?>
+                      <div class="inline-flex items-center gap-0.5 shrink-0">
                         <?= Button::render('', [
-                            'type' => 'submit',
+                            'type' => 'button',
                             'variant' => 'ghost',
                             'size' => 'icon-sm',
-                            'dangerHover' => true,
-                            'icon' => Icon::render('trash-2', ['size' => 'xs']),
-                            'tooltip' => 'Delete message',
+                            'icon' => Icon::render('arrow-left', ['size' => 'xs']),
+                            'tooltip' => 'Reply to message',
+                            'attributes' => 'data-reply-msg-id="' . $msgId . '" data-reply-sender="' . e($senderName) . '" data-reply-preview="' . e($replyPreviewText) . '"',
                         ]) ?>
-                      </form>
+                        <?php if ($isMine): ?>
+                          <?= Button::render('', [
+                              'type' => 'button',
+                              'variant' => 'ghost',
+                              'size' => 'icon-sm',
+                              'icon' => Icon::render('file-text', ['size' => 'xs']),
+                              'tooltip' => 'Edit message',
+                              'attributes' => 'data-edit-msg-id="' . $msgId . '"',
+                          ]) ?>
+                        <?php endif; ?>
+                        <?php if ($canDelete): ?>
+                          <form method="post" action="/api/chat/messages/<?= $msgId ?>/delete" data-message-delete-form="<?= $msgId ?>" class="inline-flex shrink-0">
+                            <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
+                            <?= Button::render('', [
+                                'type' => 'submit',
+                                'variant' => 'ghost',
+                                'size' => 'icon-sm',
+                                'dangerHover' => true,
+                                'icon' => Icon::render('trash-2', ['size' => 'xs']),
+                                'tooltip' => 'Delete message',
+                            ]) ?>
+                          </form>
+                        <?php endif; ?>
+                      </div>
                     <?php endif; ?>
                   </div>
 
-                  <p class="text-sm text-text-primary whitespace-pre-wrap break-words leading-relaxed"><?= e($msgBody) ?></p>
+                  <?php if ($replyTo !== null): ?>
+                    <?php
+                    $rtId = (int)($replyTo['id'] ?? 0);
+                    $rtSender = trim((string)($replyTo['sender_name'] ?? 'Message'));
+                    $rtPreview = trim((string)($replyTo['body_preview'] ?? ''));
+                    $rtDeleted = !empty($replyTo['deleted']);
+                    ?>
+                    <a href="#chat-msg-<?= $rtId ?>"
+                       data-jump-message-id="<?= $rtId ?>"
+                       class="block w-full text-left border-l-2 border-accent-border bg-surface-raised/70 hover:bg-surface-raised rounded-r-xl px-2.5 py-1.5 mb-2 transition-colors cursor-pointer">
+                      <div class="text-xs font-semibold text-text-secondary truncate"><?= e($rtSender) ?></div>
+                      <div class="text-xs <?= $rtDeleted ? 'italic text-text-muted' : 'text-text-muted' ?> truncate"><?= e($rtPreview) ?></div>
+                    </a>
+                  <?php endif; ?>
+
+                  <p class="text-sm text-text-primary whitespace-pre-wrap break-words leading-relaxed"
+                     data-message-body="<?= $msgId ?>"
+                     data-raw-body="<?= e($msgBody) ?>"><?= e($msgBody) ?></p>
 
                   <?php if ($msgId > 0): ?>
                     <div class="flex flex-wrap items-center gap-1.5 mt-2" data-message-reactions="<?= $msgId ?>">
@@ -549,11 +697,30 @@ foreach ($users as $u) {
 
         <!-- Bottom Composer -->
         <div class="border-t border-border-subtle bg-surface-sunken/40 p-3.5 shrink-0">
+          <!-- Reply Preview Bar (populated when replying to a message) -->
+          <div id="chat-reply-preview" class="hidden mb-2.5 flex items-center justify-between gap-2 rounded-xl border border-accent-border/60 bg-accent-container/25 px-3 py-2">
+            <div class="min-w-0 flex-1 border-l-2 border-accent-border pl-2.5">
+              <div class="text-xs font-semibold text-text-primary truncate">
+                Replying to <span id="chat-reply-preview-sender"></span>
+              </div>
+              <div id="chat-reply-preview-body" class="text-xs text-text-secondary truncate"></div>
+            </div>
+            <?= Button::render('', [
+                'id' => 'chat-reply-cancel-btn',
+                'type' => 'button',
+                'variant' => 'ghost',
+                'size' => 'icon-sm',
+                'icon' => Icon::render('x', ['size' => 'xs']),
+                'tooltip' => 'Cancel reply',
+            ]) ?>
+          </div>
+
           <form id="chat-composer-form"
                 method="post"
                 action="/api/chat/threads/<?= $activeThreadId ?>/messages"
                 class="flex flex-col gap-2.5">
             <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
+            <input type="hidden" name="reply_to_id" id="chat-composer-reply-to" value="">
             <?= Textarea::render('body', [
                 'id' => 'chat-composer-input',
                 'rows' => 2,
@@ -602,7 +769,14 @@ foreach ($users as $u) {
       <?php endif; ?>
     </section>
   </div>
+
+  <!-- Icon templates for dynamically rendered message cards (CSP-safe, zero inline SVG strings) -->
   <template id="chat-trash-icon-tpl"><?= Icon::render('trash-2', ['size' => 'xs']) ?></template>
+  <template id="chat-edit-icon-tpl"><?= Icon::render('file-text', ['size' => 'xs']) ?></template>
+  <template id="chat-reply-icon-tpl"><?= Icon::render('arrow-left', ['size' => 'xs']) ?></template>
+  <template id="chat-dot-online-tpl"><?= StatusDot::render('online', ['size' => 'xs', 'srLabel' => 'Online']) ?></template>
+  <template id="chat-dot-away-tpl"><?= StatusDot::render('away', ['size' => 'xs', 'srLabel' => 'Away']) ?></template>
+  <template id="chat-dot-offline-tpl"><?= StatusDot::render('offline', ['size' => 'xs', 'srLabel' => 'Offline']) ?></template>
 </div>
 
 <?php
@@ -808,17 +982,36 @@ if ($isAdmin) {
   const currentUserId = Number(state.currentUserId || 0);
   const isAdmin = Boolean(state.isAdmin);
   const activeThreadId = Number(state.activeThreadId || 0);
+  const canCall = Boolean(state.canCall);
+  const autoStartCall = String(state.autoStartCall || '');
   const quickEmojis = Array.isArray(state.quickEmojis) ? state.quickEmojis : ['👍', '❤️', '😂', '🎉'];
   let lastMessageId = Number(state.lastMessageId || 0);
+
+  const baseDocTitle = document.title || 'Chat';
+  const lastUnreadByThread = Object.assign({}, state.initialUnread || {});
 
   const threadSearchInput = document.getElementById('chat-thread-search');
   const threadSearchEmpty = document.getElementById('chat-thread-search-empty');
   const timelineEl = document.getElementById('chat-message-timeline');
   const composerForm = document.getElementById('chat-composer-form');
   const composerInput = document.getElementById('chat-composer-input');
+  const composerReplyInput = document.getElementById('chat-composer-reply-to');
   const composerSubmit = document.getElementById('chat-composer-submit');
   const composerError = document.getElementById('chat-composer-error');
   const refreshBtn = document.getElementById('chat-refresh-btn');
+
+  const replyPreviewEl = document.getElementById('chat-reply-preview');
+  const replyPreviewSender = document.getElementById('chat-reply-preview-sender');
+  const replyPreviewBody = document.getElementById('chat-reply-preview-body');
+  const replyCancelBtn = document.getElementById('chat-reply-cancel-btn');
+
+  const msgSearchToggle = document.getElementById('chat-msg-search-toggle');
+  const msgSearchBar = document.getElementById('chat-msg-search-bar');
+  const msgSearchInput = document.getElementById('chat-msg-search-input');
+  const msgSearchCount = document.getElementById('chat-msg-search-count');
+  const msgSearchPrev = document.getElementById('chat-msg-search-prev');
+  const msgSearchNext = document.getElementById('chat-msg-search-next');
+  const msgSearchClose = document.getElementById('chat-msg-search-close');
 
   const callBanner = document.getElementById('chat-active-call-banner');
   const callLabelEl = document.getElementById('chat-active-call-label');
@@ -850,6 +1043,20 @@ if ($isAdmin) {
     if (!el) return;
     el.textContent = message || '';
     el.classList.toggle('hidden', !message);
+  }
+
+  function cloneTemplateIcon(tplId, fallbackText) {
+    const tpl = document.getElementById(tplId);
+    if (tpl && tpl.content) {
+      return tpl.content.cloneNode(true);
+    }
+    return document.createTextNode(fallbackText || '');
+  }
+
+  function truncateLine(text, maxLen) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (clean.length <= maxLen) return clean;
+    return clean.slice(0, Math.max(1, maxLen - 3)).trimEnd() + '...';
   }
 
   async function apiRequest(url, method, payload) {
@@ -898,15 +1105,89 @@ if ($isAdmin) {
     });
   }
 
+  function updateDocumentUnreadTitle() {
+    let totalUnread = 0;
+    Object.keys(lastUnreadByThread).forEach(function (tid) {
+      if (Number(tid) !== activeThreadId) {
+        totalUnread += Math.max(0, Number(lastUnreadByThread[tid] || 0));
+      }
+    });
+    document.title = totalUnread > 0 ? ('(' + totalUnread + ') ' + baseDocTitle) : baseDocTitle;
+  }
+
   function updateThreadPreview(threadId, previewText, createdAt) {
     const previewEl = document.querySelector('[data-thread-preview="' + threadId + '"]');
     if (previewEl && previewText) {
-      previewEl.textContent = previewText.length > 80 ? previewText.slice(0, 77) + '...' : previewText;
+      previewEl.textContent = truncateLine(previewText, 80);
     }
     const timeEl = document.querySelector('[data-thread-time="' + threadId + '"]');
-    if (timeEl) {
-      timeEl.textContent = formatShortTime(createdAt || (Date.now() / 1000));
+    if (timeEl && createdAt) {
+      timeEl.textContent = formatShortTime(createdAt);
     }
+  }
+
+  function updateThreadPresence(threadId, presence) {
+    const holder = document.querySelector('[data-thread-presence="' + threadId + '"]');
+    if (!holder) return;
+    const stateKey = presence === 'online' ? 'online' : (presence === 'away' ? 'away' : 'offline');
+    const label = stateKey === 'online' ? 'Online' : (stateKey === 'away' ? 'Away' : 'Offline');
+    holder.setAttribute('data-tooltip', label);
+    holder.replaceChildren(cloneTemplateIcon('chat-dot-' + stateKey + '-tpl', ''));
+  }
+
+  function updateThreadUnreadBadge(threadId, count) {
+    const wrap = document.querySelector('[data-thread-unread="' + threadId + '"]');
+    if (!wrap) return;
+    const safeCount = Math.max(0, Number(count || 0));
+    wrap.classList.toggle('hidden', safeCount <= 0);
+    const chipHolder = wrap.querySelector('[data-thread-unread-count="' + threadId + '"]');
+    if (chipHolder && safeCount > 0) {
+      const chipSpan = chipHolder.querySelector('span');
+      if (chipSpan) {
+        chipSpan.textContent = String(safeCount);
+      } else {
+        chipHolder.textContent = String(safeCount);
+      }
+    }
+  }
+
+  // Reply composer helpers
+  function setReplyTarget(messageId, senderName, previewText) {
+    if (!replyPreviewEl || !composerReplyInput) return;
+    composerReplyInput.value = String(messageId);
+    if (replyPreviewSender) replyPreviewSender.textContent = String(senderName || 'Message');
+    if (replyPreviewBody) replyPreviewBody.textContent = truncateLine(previewText, 90);
+    replyPreviewEl.classList.remove('hidden');
+    if (composerInput) composerInput.focus();
+  }
+
+  function clearReplyTarget() {
+    if (composerReplyInput) composerReplyInput.value = '';
+    if (replyPreviewEl) replyPreviewEl.classList.add('hidden');
+  }
+
+  if (replyCancelBtn) {
+    replyCancelBtn.addEventListener('click', clearReplyTarget);
+  }
+
+  function buildQuotedBlock(replyTo) {
+    if (!replyTo || !replyTo.id) return null;
+    const link = document.createElement('a');
+    link.href = '#chat-msg-' + String(replyTo.id);
+    link.setAttribute('data-jump-message-id', String(replyTo.id));
+    link.className = 'block w-full text-left border-l-2 border-accent-border bg-surface-raised/70 hover:bg-surface-raised rounded-r-xl px-2.5 py-1.5 mb-2 transition-colors cursor-pointer';
+
+    const senderDiv = document.createElement('div');
+    senderDiv.className = 'text-xs font-semibold text-text-secondary truncate';
+    senderDiv.textContent = String(replyTo.sender_name || 'Message');
+
+    const bodyDiv = document.createElement('div');
+    bodyDiv.className = 'text-xs text-text-muted truncate' + (replyTo.deleted ? ' italic' : '');
+    bodyDiv.textContent = String(replyTo.body_preview || '');
+
+    link.appendChild(senderDiv);
+    link.appendChild(bodyDiv);
+    return link;
   }
 
   function renderReactionStrip(container, messageId, reactions) {
@@ -952,16 +1233,21 @@ if ($isAdmin) {
   function buildMessageNode(msg) {
     const msgId = Number(msg.id || 0);
     const senderId = Number(msg.sender_user_id || 0);
+    const senderName = String(msg.sender_name || 'Unknown');
+    const msgBody = String(msg.body || '');
     const isMine = currentUserId > 0 && senderId === currentUserId;
     const canDelete = isMine || isAdmin;
 
     const article = document.createElement('article');
+    article.id = 'chat-msg-' + String(msgId);
     article.className = 'flex flex-col ' + (isMine ? 'items-end' : 'items-start');
     article.setAttribute('data-message-item', 'true');
     article.setAttribute('data-message-id', String(msgId));
+    article.setAttribute('data-message-sender', senderName);
 
     const card = document.createElement('div');
-    card.className = 'w-full max-w-2xl rounded-xl border px-3.5 py-2.5 '
+    card.setAttribute('data-message-card', String(msgId));
+    card.className = 'w-full max-w-2xl rounded-xl border px-3.5 py-2.5 transition-colors '
       + (isMine ? 'bg-accent-container/30 border-accent-border/60 ml-auto' : 'bg-surface-sunken border-border-subtle mr-auto');
 
     const header = document.createElement('div');
@@ -972,7 +1258,7 @@ if ($isAdmin) {
 
     const nameSpan = document.createElement('span');
     nameSpan.className = 'text-xs font-semibold text-text-primary truncate';
-    nameSpan.textContent = String(msg.sender_name || 'Unknown');
+    nameSpan.textContent = senderName;
     meta.appendChild(nameSpan);
 
     const formattedTime = formatShortTime(msg.created_at);
@@ -983,36 +1269,66 @@ if ($isAdmin) {
       meta.appendChild(timeSpan);
     }
 
-    if (msg.edited_at) {
-      const editSpan = document.createElement('span');
-      editSpan.className = 'text-xs text-text-muted shrink-0';
-      editSpan.textContent = '(edited)';
-      meta.appendChild(editSpan);
-    }
+    const editSpan = document.createElement('span');
+    editSpan.setAttribute('data-message-edited', String(msgId));
+    editSpan.className = (msg.edited_at ? '' : 'hidden ') + 'text-xs text-text-muted shrink-0';
+    editSpan.textContent = '(edited)';
+    meta.appendChild(editSpan);
 
     header.appendChild(meta);
 
-    if (canDelete && msgId > 0) {
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.setAttribute('data-delete-ajax', String(msgId));
-      delBtn.setAttribute('aria-label', 'Delete message');
-      delBtn.setAttribute('data-tooltip', 'Delete message');
-      delBtn.className = 'inline-flex items-center justify-center h-8 w-8 rounded-xl text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer transition-colors shrink-0';
-      const trashTpl = document.getElementById('chat-trash-icon-tpl');
-      if (trashTpl && trashTpl.content) {
-        delBtn.appendChild(trashTpl.content.cloneNode(true));
-      } else {
-        delBtn.textContent = 'Delete';
+    if (msgId > 0) {
+      const actions = document.createElement('div');
+      actions.className = 'inline-flex items-center gap-0.5 shrink-0';
+
+      const replyBtn = document.createElement('button');
+      replyBtn.type = 'button';
+      replyBtn.setAttribute('data-reply-msg-id', String(msgId));
+      replyBtn.setAttribute('data-reply-sender', senderName);
+      replyBtn.setAttribute('data-reply-preview', truncateLine(msgBody, 90));
+      replyBtn.setAttribute('aria-label', 'Reply to message');
+      replyBtn.setAttribute('data-tooltip', 'Reply to message');
+      replyBtn.className = 'inline-flex items-center justify-center h-8 w-8 rounded-xl text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer transition-colors shrink-0';
+      replyBtn.appendChild(cloneTemplateIcon('chat-reply-icon-tpl', 'Reply'));
+      actions.appendChild(replyBtn);
+
+      if (isMine) {
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.setAttribute('data-edit-msg-id', String(msgId));
+        editBtn.setAttribute('aria-label', 'Edit message');
+        editBtn.setAttribute('data-tooltip', 'Edit message');
+        editBtn.className = 'inline-flex items-center justify-center h-8 w-8 rounded-xl text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer transition-colors shrink-0';
+        editBtn.appendChild(cloneTemplateIcon('chat-edit-icon-tpl', 'Edit'));
+        actions.appendChild(editBtn);
       }
-      header.appendChild(delBtn);
+
+      if (canDelete) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.setAttribute('data-delete-ajax', String(msgId));
+        delBtn.setAttribute('aria-label', 'Delete message');
+        delBtn.setAttribute('data-tooltip', 'Delete message');
+        delBtn.className = 'inline-flex items-center justify-center h-8 w-8 rounded-xl text-text-secondary hover:text-status-danger hover:bg-surface-elevated cursor-pointer transition-colors shrink-0';
+        delBtn.appendChild(cloneTemplateIcon('chat-trash-icon-tpl', 'Delete'));
+        actions.appendChild(delBtn);
+      }
+
+      header.appendChild(actions);
+    }
+
+    card.appendChild(header);
+
+    const quoted = buildQuotedBlock(msg.reply_to || null);
+    if (quoted) {
+      card.appendChild(quoted);
     }
 
     const bodyP = document.createElement('p');
     bodyP.className = 'text-sm text-text-primary whitespace-pre-wrap break-words leading-relaxed';
-    bodyP.textContent = String(msg.body || '');
-
-    card.appendChild(header);
+    bodyP.setAttribute('data-message-body', String(msgId));
+    bodyP.setAttribute('data-raw-body', msgBody);
+    bodyP.textContent = msgBody;
     card.appendChild(bodyP);
 
     if (msgId > 0) {
@@ -1048,6 +1364,9 @@ if ($isAdmin) {
 
     if (added) {
       scrollTimelineToBottom(true);
+      if (msgSearchInput && msgSearchInput.value.trim() !== '') {
+        applyMessageSearch();
+      }
     }
     return added;
   }
@@ -1069,6 +1388,262 @@ if ($isAdmin) {
       callRoomEl.textContent = room ? ('Room: ' + room) : '';
     }
     callBanner.classList.remove('hidden');
+  }
+
+  // Inline Message Edit
+  function openInlineEdit(messageId) {
+    if (!timelineEl || !messageId) return;
+    const card = timelineEl.querySelector('[data-message-card="' + messageId + '"]');
+    const bodyP = timelineEl.querySelector('[data-message-body="' + messageId + '"]');
+    if (!card || !bodyP) return;
+
+    const existingForm = card.querySelector('[data-inline-edit-form="true"]');
+    if (existingForm) {
+      const ta = existingForm.querySelector('textarea');
+      if (ta) ta.focus();
+      return;
+    }
+
+    const currentBody = String(bodyP.getAttribute('data-raw-body') || bodyP.textContent || '');
+    bodyP.classList.add('hidden');
+
+    const form = document.createElement('form');
+    form.setAttribute('data-inline-edit-form', 'true');
+    form.className = 'flex flex-col gap-2 my-1';
+
+    const textarea = document.createElement('textarea');
+    textarea.rows = 2;
+    textarea.required = true;
+    textarea.value = currentBody;
+    textarea.className = 'w-full rounded-xl border border-border-subtle bg-surface-raised px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent-border resize-y';
+
+    const errP = document.createElement('p');
+    errP.className = 'hidden text-xs font-medium text-status-danger';
+
+    const btnRow = document.createElement('div');
+    btnRow.className = 'flex items-center justify-end gap-1.5';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'h-7 px-2.5 rounded-xl text-xs font-medium bg-surface-elevated text-text-secondary hover:text-text-primary border border-border-subtle cursor-pointer transition-colors';
+    cancelBtn.textContent = 'Cancel';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'submit';
+    saveBtn.className = 'h-7 px-3 rounded-xl text-xs font-semibold bg-accent text-on-accent hover:opacity-90 cursor-pointer transition-opacity';
+    saveBtn.textContent = 'Save';
+
+    btnRow.appendChild(cancelBtn);
+    btnRow.appendChild(saveBtn);
+    form.appendChild(textarea);
+    form.appendChild(errP);
+    form.appendChild(btnRow);
+    bodyP.insertAdjacentElement('afterend', form);
+
+    const closeEditor = function () {
+      form.remove();
+      bodyP.classList.remove('hidden');
+    };
+
+    cancelBtn.addEventListener('click', closeEditor);
+    textarea.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeEditor();
+      } else if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+        ev.preventDefault();
+        form.requestSubmit();
+      }
+    });
+
+    form.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      const nextBody = String(textarea.value || '').trim();
+      if (!nextBody) {
+        showError(errP, 'Message body cannot be empty.');
+        return;
+      }
+      showError(errP, '');
+      saveBtn.disabled = true;
+      try {
+        const data = await apiRequest('/api/chat/messages/' + messageId + '/edit', 'POST', { body: nextBody });
+        const updatedBody = (data.message && data.message.body) ? String(data.message.body) : nextBody;
+        bodyP.setAttribute('data-raw-body', updatedBody);
+        bodyP.textContent = updatedBody;
+
+        const editedBadge = timelineEl.querySelector('[data-message-edited="' + messageId + '"]');
+        if (editedBadge) editedBadge.classList.remove('hidden');
+
+        const replyBtn = card.querySelector('[data-reply-msg-id="' + messageId + '"]');
+        if (replyBtn) replyBtn.setAttribute('data-reply-preview', truncateLine(updatedBody, 90));
+
+        closeEditor();
+        if (msgSearchInput && msgSearchInput.value.trim() !== '') {
+          applyMessageSearch();
+        }
+        notify('Message updated.', 'success');
+      } catch (err) {
+        showError(errP, err.message || 'Unable to edit message.');
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+  }
+
+  // In-Thread Message Search (CSP-safe DOM highlighting, zero innerHTML)
+  let searchMatchArticles = [];
+  let searchMatchIdx = -1;
+
+  function renderHighlightedText(el, rawText, query) {
+    if (!query) {
+      el.textContent = rawText;
+      return false;
+    }
+    const lowerRaw = rawText.toLowerCase();
+    const lowerQuery = query.toLowerCase();
+    let idx = lowerRaw.indexOf(lowerQuery);
+    if (idx === -1) {
+      el.textContent = rawText;
+      return false;
+    }
+    const frag = document.createDocumentFragment();
+    let cursor = 0;
+    while (idx !== -1) {
+      if (idx > cursor) {
+        frag.appendChild(document.createTextNode(rawText.slice(cursor, idx)));
+      }
+      const mark = document.createElement('mark');
+      mark.className = 'bg-accent-container text-on-accent-container rounded px-0.5';
+      mark.textContent = rawText.slice(idx, idx + query.length);
+      frag.appendChild(mark);
+      cursor = idx + query.length;
+      idx = lowerRaw.indexOf(lowerQuery, cursor);
+    }
+    if (cursor < rawText.length) {
+      frag.appendChild(document.createTextNode(rawText.slice(cursor)));
+    }
+    el.replaceChildren(frag);
+    return true;
+  }
+
+  function highlightCurrentSearchMatch() {
+    if (!timelineEl) return;
+    timelineEl.querySelectorAll('[data-message-card]').forEach(function (card) {
+      card.classList.remove('ring-2', 'ring-accent');
+    });
+    if (searchMatchArticles.length === 0 || searchMatchIdx < 0) return;
+    const target = searchMatchArticles[searchMatchIdx];
+    const card = target ? target.querySelector('[data-message-card]') : null;
+    if (card) {
+      card.classList.add('ring-2', 'ring-accent');
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    if (msgSearchCount) {
+      msgSearchCount.textContent = (searchMatchIdx + 1) + ' / ' + searchMatchArticles.length;
+    }
+  }
+
+  function applyMessageSearch() {
+    if (!timelineEl || !msgSearchInput) return;
+    const query = String(msgSearchInput.value || '').trim();
+    const articles = timelineEl.querySelectorAll('[data-message-item="true"]');
+    searchMatchArticles = [];
+    searchMatchIdx = -1;
+
+    articles.forEach(function (art) {
+      const bodyP = art.querySelector('[data-message-body]');
+      if (!bodyP) return;
+      const raw = String(bodyP.getAttribute('data-raw-body') || bodyP.textContent || '');
+      const matched = renderHighlightedText(bodyP, raw, query);
+      if (!query) {
+        art.classList.remove('opacity-40');
+      } else {
+        art.classList.toggle('opacity-40', !matched);
+        if (matched) {
+          searchMatchArticles.push(art);
+        }
+      }
+    });
+
+    if (!query) {
+      if (msgSearchCount) msgSearchCount.textContent = '';
+      highlightCurrentSearchMatch();
+      return;
+    }
+
+    if (searchMatchArticles.length > 0) {
+      searchMatchIdx = searchMatchArticles.length - 1;
+      highlightCurrentSearchMatch();
+    } else if (msgSearchCount) {
+      msgSearchCount.textContent = '0 matches';
+      highlightCurrentSearchMatch();
+    }
+  }
+
+  function closeMessageSearch() {
+    if (msgSearchInput) msgSearchInput.value = '';
+    applyMessageSearch();
+    if (msgSearchBar) msgSearchBar.classList.add('hidden');
+    if (msgSearchToggle) msgSearchToggle.setAttribute('aria-expanded', 'false');
+  }
+
+  if (msgSearchToggle && msgSearchBar) {
+    msgSearchToggle.addEventListener('click', function () {
+      const isHidden = msgSearchBar.classList.contains('hidden');
+      if (isHidden) {
+        msgSearchBar.classList.remove('hidden');
+        msgSearchToggle.setAttribute('aria-expanded', 'true');
+        if (msgSearchInput) msgSearchInput.focus();
+      } else {
+        closeMessageSearch();
+      }
+    });
+  }
+
+  if (msgSearchInput) {
+    msgSearchInput.addEventListener('input', applyMessageSearch);
+    msgSearchInput.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeMessageSearch();
+      } else if (ev.key === 'Enter' && searchMatchArticles.length > 0) {
+        ev.preventDefault();
+        searchMatchIdx = ev.shiftKey
+          ? (searchMatchIdx - 1 + searchMatchArticles.length) % searchMatchArticles.length
+          : (searchMatchIdx + 1) % searchMatchArticles.length;
+        highlightCurrentSearchMatch();
+      }
+    });
+    const sr = msgSearchInput.closest('[data-search-field-root="true"]');
+    if (sr) {
+      const clr = sr.querySelector('[data-search-clear="true"]');
+      if (clr) {
+        clr.addEventListener('click', function () {
+          setTimeout(applyMessageSearch, 0);
+        });
+      }
+    }
+  }
+
+  if (msgSearchPrev) {
+    msgSearchPrev.addEventListener('click', function () {
+      if (searchMatchArticles.length === 0) return;
+      searchMatchIdx = (searchMatchIdx - 1 + searchMatchArticles.length) % searchMatchArticles.length;
+      highlightCurrentSearchMatch();
+    });
+  }
+  if (msgSearchNext) {
+    msgSearchNext.addEventListener('click', function () {
+      if (searchMatchArticles.length === 0) return;
+      searchMatchIdx = (searchMatchIdx + 1) % searchMatchArticles.length;
+      highlightCurrentSearchMatch();
+    });
+  }
+  if (msgSearchClose) {
+    msgSearchClose.addEventListener('click', closeMessageSearch);
   }
 
   // 1. Thread search filter.
@@ -1105,14 +1680,16 @@ if ($isAdmin) {
     if (Number(state.activeUnreadCount || 0) > 0) {
       apiRequest('/api/chat/threads/' + activeThreadId + '/read', 'POST', {})
         .then(function () {
-          const badge = document.querySelector('[data-thread-unread="' + activeThreadId + '"]');
-          if (badge) badge.remove();
+          lastUnreadByThread[String(activeThreadId)] = 0;
+          updateThreadUnreadBadge(activeThreadId, 0);
+          updateDocumentUnreadTitle();
         })
         .catch(function () {});
     }
   }
+  updateDocumentUnreadTitle();
 
-  // 3. Composer AJAX send + Ctrl/Cmd+Enter shortcut.
+  // 3. Composer AJAX send (with reply_to_id) + Ctrl/Cmd+Enter shortcut.
   if (composerForm && composerInput && activeThreadId > 0) {
     composerInput.addEventListener('keydown', function (ev) {
       if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
@@ -1122,6 +1699,8 @@ if ($isAdmin) {
         } else {
           composerForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
         }
+      } else if (ev.key === 'Escape' && composerReplyInput && composerReplyInput.value) {
+        clearReplyTarget();
       }
     });
 
@@ -1133,9 +1712,16 @@ if ($isAdmin) {
       showError(composerError, '');
       if (composerSubmit) composerSubmit.disabled = true;
 
+      const replyId = composerReplyInput && composerReplyInput.value ? Number(composerReplyInput.value) : 0;
+      const payload = { body: bodyText };
+      if (replyId > 0) {
+        payload.reply_to_id = replyId;
+      }
+
       try {
-        const data = await apiRequest('/api/chat/threads/' + activeThreadId + '/messages', 'POST', { body: bodyText });
+        const data = await apiRequest('/api/chat/threads/' + activeThreadId + '/messages', 'POST', payload);
         composerInput.value = '';
+        clearReplyTarget();
         if (data.message) {
           appendMessages([data.message]);
         }
@@ -1173,7 +1759,7 @@ if ($isAdmin) {
     }
   });
 
-  // 5. Reaction toggle & delete message delegation (supports both server-rendered forms and dynamic AJAX buttons).
+  // 5. Reaction toggle, Reply, Edit, Jump-to-Quoted, & Delete delegation.
   if (timelineEl) {
     const toggleReaction = async function (messageId, emoji) {
       if (!messageId || !emoji) return;
@@ -1215,11 +1801,45 @@ if ($isAdmin) {
     });
 
     timelineEl.addEventListener('click', function (ev) {
+      const replyBtn = ev.target.closest('[data-reply-msg-id]');
+      if (replyBtn) {
+        const mid = Number(replyBtn.getAttribute('data-reply-msg-id') || 0);
+        const sender = String(replyBtn.getAttribute('data-reply-sender') || 'Message');
+        const preview = String(replyBtn.getAttribute('data-reply-preview') || '');
+        if (mid > 0) setReplyTarget(mid, sender, preview);
+        return;
+      }
+
+      const editBtn = ev.target.closest('[data-edit-msg-id]');
+      if (editBtn) {
+        openInlineEdit(Number(editBtn.getAttribute('data-edit-msg-id') || 0));
+        return;
+      }
+
+      const jumpBtn = ev.target.closest('[data-jump-message-id]');
+      if (jumpBtn) {
+        ev.preventDefault();
+        const targetId = Number(jumpBtn.getAttribute('data-jump-message-id') || 0);
+        const targetNode = timelineEl.querySelector('[data-message-item="true"][data-message-id="' + targetId + '"]');
+        if (targetNode) {
+          targetNode.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const card = targetNode.querySelector('[data-message-card]');
+          if (card) {
+            card.classList.add('ring-2', 'ring-accent');
+            setTimeout(function () {
+              card.classList.remove('ring-2', 'ring-accent');
+            }, 1500);
+          }
+        }
+        return;
+      }
+
       const reactBtn = ev.target.closest('[data-react-ajax="true"]');
       if (reactBtn) {
         toggleReaction(Number(reactBtn.getAttribute('data-message-id') || 0), String(reactBtn.getAttribute('data-emoji') || ''));
         return;
       }
+
       const delBtn = ev.target.closest('[data-delete-ajax]');
       if (delBtn) {
         deleteMessage(Number(delBtn.getAttribute('data-delete-ajax') || 0));
@@ -1227,7 +1847,7 @@ if ($isAdmin) {
     });
   }
 
-  // 6. Lightweight polling + manual Refresh.
+  // 6. Lightweight active-thread polling + 10s thread-list unread/presence polling + manual Refresh.
   let pollInFlight = false;
   async function pollMessages(manual) {
     if (!activeThreadId || pollInFlight) return;
@@ -1251,40 +1871,94 @@ if ($isAdmin) {
     }
   }
 
+  let threadsPollInFlight = false;
+  async function pollThreads() {
+    if (threadsPollInFlight) return;
+    threadsPollInFlight = true;
+    try {
+      const data = await apiRequest('/api/chat/threads', 'GET');
+      const list = Array.isArray(data.threads) ? data.threads : [];
+      list.forEach(function (t) {
+        const tid = Number(t.id || 0);
+        if (tid <= 0) return;
+        const key = String(tid);
+        const nextUnread = tid === activeThreadId ? 0 : Math.max(0, Number(t.unread_count || 0));
+        const prevUnread = Number(lastUnreadByThread[key] || 0);
+
+        if (t.last_message_preview) {
+          updateThreadPreview(tid, String(t.last_message_preview), t.last_message_at || '');
+        }
+        if (t.thread_type === 'dm' && t.partner_presence) {
+          updateThreadPresence(tid, String(t.partner_presence));
+        }
+        updateThreadUnreadBadge(tid, nextUnread);
+
+        if (tid !== activeThreadId && nextUnread > prevUnread) {
+          const title = String(t.display_title || t.title || 'Chat');
+          notify('New message in ' + title, 'info');
+        }
+        lastUnreadByThread[key] = nextUnread;
+      });
+      updateDocumentUnreadTitle();
+    } catch (_err) {
+      // Quiet background poll; ignore transient network errors.
+    } finally {
+      threadsPollInFlight = false;
+    }
+  }
+
   if (refreshBtn && activeThreadId > 0) {
     refreshBtn.addEventListener('click', function () {
       pollMessages(true);
+      pollThreads();
     });
   }
 
-  if (activeThreadId > 0) {
-    setInterval(function () {
-      if (document.visibilityState === 'visible') {
-        pollMessages(false);
-      }
-    }, 4000);
+  setInterval(function () {
+    if (document.visibilityState !== 'visible') return;
+    if (activeThreadId > 0) {
+      pollMessages(false);
+    }
+    pollThreads();
+  }, 10000);
+
+  // 7. Audio / Video Call start & end handlers (plus Friends deep-link ?start_call=audio|video).
+  async function initiateCall(callType) {
+    if (!activeThreadId) return;
+    const normalized = callType === 'video' ? 'video' : 'audio';
+    try {
+      const data = await apiRequest('/api/calls/start', 'POST', {
+        thread_id: activeThreadId,
+        call_type: normalized,
+      });
+      syncActiveCall(data.call || null, data.signaling || null);
+      notify((normalized === 'video' ? 'Video' : 'Audio') + ' call started.', 'success');
+    } catch (err) {
+      notify(err.message || 'Unable to start call.', 'error');
+    }
   }
 
-  // 7. Audio / Video Call start & end handlers.
   ['chat-call-audio-form', 'chat-call-video-form'].forEach(function (formId) {
     const callForm = document.getElementById(formId);
     if (!callForm) return;
-    callForm.addEventListener('submit', async function (ev) {
+    callForm.addEventListener('submit', function (ev) {
       ev.preventDefault();
       const typeInput = callForm.querySelector('input[name="call_type"]');
-      const callType = typeInput ? String(typeInput.value || 'audio') : 'audio';
-      try {
-        const data = await apiRequest('/api/calls/start', 'POST', {
-          thread_id: activeThreadId,
-          call_type: callType,
-        });
-        syncActiveCall(data.call || null, data.signaling || null);
-        notify((callType === 'video' ? 'Video' : 'Audio') + ' call started.', 'success');
-      } catch (err) {
-        notify(err.message || 'Unable to start call.', 'error');
-      }
+      initiateCall(typeInput ? String(typeInput.value || 'audio') : 'audio');
     });
   });
+
+  if (autoStartCall && activeThreadId > 0) {
+    if (window.history && typeof window.history.replaceState === 'function') {
+      const cleanUrl = '/chat?thread=' + activeThreadId;
+      window.history.replaceState(null, '', cleanUrl);
+    }
+    if (canCall) {
+      initiateCall(autoStartCall);
+    } else {
+      notify('Voice and video calling is not configured or permitted for this account.', 'info');
+    }
+  }
 
   if (endCallBtn && callBanner) {
     endCallBtn.addEventListener('click', async function () {

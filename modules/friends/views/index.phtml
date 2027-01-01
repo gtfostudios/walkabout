@@ -5,18 +5,23 @@ declare(strict_types=1);
 use App\Core\Components\Alert;
 use App\Core\Components\Avatar;
 use App\Core\Components\Button;
+use App\Core\Components\ButtonGroup;
 use App\Core\Components\Chip;
 use App\Core\Components\EmptyState;
 use App\Core\Components\Icon;
 use App\Core\Components\ModuleHeader;
 use App\Core\Components\Popconfirm;
 use App\Core\Components\SearchField;
+use App\Core\Components\SegmentedControl;
+use App\Core\Components\StatusDot;
 use App\Core\Components\Table;
 use App\Core\Components\Tabs;
 
 /**
  * Friends workspace (/friends).
- * Option 3 hairline layout with underline tabs: friends, requests, find, blocked.
+ * Option 3 hairline layout with underline tabs (friends, requests, find, blocked),
+ * presence StatusDot indicators, All/Online filtering, Table/Cards view switcher,
+ * and joined Chat DM/Audio/Video deep-links when Chat is active.
  *
  * @var string $activeTab
  * @var string $searchQuery
@@ -52,7 +57,17 @@ $error = trim((string)($error ?? ''));
 $currentUrl = '/friends?tab=' . rawurlencode($activeTab)
     . ($searchQuery !== '' ? '&q=' . rawurlencode($searchQuery) : '');
 
-$renderPersonCell = static function (array $person): string {
+$normalizePresence = static function (array $person): array {
+    $raw = strtolower(trim((string)($person['presence'] ?? 'offline')));
+    return match ($raw) {
+        'online' => ['status' => 'online', 'label' => 'Online', 'active' => true],
+        'away' => ['status' => 'away', 'label' => 'Away', 'active' => true],
+        'busy' => ['status' => 'busy', 'label' => 'Busy', 'active' => true],
+        default => ['status' => 'offline', 'label' => 'Offline', 'active' => false],
+    };
+};
+
+$renderPersonCell = static function (array $person, bool $showPresence = false) use ($normalizePresence): string {
     $label = (string)($person['label'] ?? $person['username'] ?? 'User');
     $username = (string)($person['username'] ?? '');
     $initials = (string)($person['initials'] ?? '?');
@@ -66,10 +81,24 @@ $renderPersonCell = static function (array $person): string {
         'variant' => 'auto',
     ]);
 
+    $dotHtml = '';
+    if ($showPresence) {
+        $pres = $normalizePresence($person);
+        $dotHtml = StatusDot::render($pres['status'], [
+            'size' => 'xs',
+            'srLabel' => $pres['label'],
+            'class' => 'shrink-0',
+            'attributes' => 'data-tooltip="' . e($pres['label']) . '"',
+        ]);
+    }
+
     return '<div class="flex items-center gap-3 min-w-0">'
         . $avatarHtml
-        . '<div class="min-w-0">'
-        . '<div class="text-sm font-semibold text-text-primary truncate">' . e($label) . '</div>'
+        . '<div class="min-w-0 flex-1">'
+        . '<div class="flex items-center gap-1.5 min-w-0">'
+        . $dotHtml
+        . '<span class="text-sm font-semibold text-text-primary truncate">' . e($label) . '</span>'
+        . '</div>'
         . '<div class="text-xs text-text-muted truncate">@' . e($username) . '</div>'
         . '</div>'
         . '</div>';
@@ -96,6 +125,50 @@ $renderTimestamp = static function (string $ts): string {
     }
     return format_human_date($ts);
 };
+
+$buildChatQuickGroup = static function (int $targetUserId, string $label): string {
+    return ButtonGroup::render([
+        Button::render('', [
+            'href' => '/chat?dm=' . $targetUserId,
+            'variant' => 'secondary',
+            'size' => 'icon-sm',
+            'icon' => Icon::render('message-circle', ['size' => 'sm']),
+            'tooltip' => "Direct Message\nOpen a conversation with {$label}",
+        ]),
+        Button::render('', [
+            'href' => '/chat?dm=' . $targetUserId . '&call=audio',
+            'variant' => 'secondary',
+            'size' => 'icon-sm',
+            'icon' => Icon::render('radio', ['size' => 'sm']),
+            'tooltip' => "Audio Call\nStart a voice call with {$label}",
+        ]),
+        Button::render('', [
+            'href' => '/chat?dm=' . $targetUserId . '&call=video',
+            'variant' => 'secondary',
+            'size' => 'icon-sm',
+            'icon' => Icon::render('film', ['size' => 'sm']),
+            'tooltip' => "Video Call\nStart a video call with {$label}",
+        ]),
+    ], ['variant' => 'joined', 'size' => 'sm']);
+};
+
+$headerActionButtons = [
+    Button::render('', [
+        'href' => '/friends?tab=find',
+        'variant' => 'tonal',
+        'size' => 'icon-sm',
+        'icon' => Icon::render('user-plus', ['size' => 'sm']),
+        'tooltip' => "Find People\nSearch members and send friend requests",
+    ]),
+    Button::render('', [
+        'href' => $currentUrl,
+        'variant' => 'tonal',
+        'size' => 'icon-sm',
+        'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+        'tooltip' => "Refresh\nReload current friends list",
+    ]),
+];
+$headerActions = ButtonGroup::render($headerActionButtons, ['variant' => 'joined', 'size' => 'sm']);
 
 $tabItems = [
     [
@@ -135,6 +208,7 @@ $tabItems = [
     'flush' => true,
     'fullBleed' => true,
     'module' => 'friends',
+    'actions' => $headerActions,
 ]) ?>
 
 <div id="friends-workspace-root" class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-5">
@@ -150,7 +224,15 @@ $tabItems = [
   <?php endif; ?>
 
   <?php if ($activeTab === 'friends'): ?>
-    <!-- Friends Tab -->
+    <?php
+    $onlineCount = 0;
+    foreach ($friends as $fCheck) {
+        if ($normalizePresence($fCheck)['active']) {
+            $onlineCount++;
+        }
+    }
+    ?>
+    <!-- Friends Tab Toolbar -->
     <div class="flex flex-wrap items-center justify-between gap-3">
       <form method="get" action="/friends" class="flex flex-1 min-w-0 items-center gap-2 max-w-md">
         <input type="hidden" name="tab" value="friends">
@@ -177,12 +259,45 @@ $tabItems = [
         <?php endif; ?>
       </form>
 
-      <?= Button::render('Find People', [
-          'href' => '/friends?tab=find',
-          'variant' => 'tonal',
-          'size' => 'sm',
-          'icon' => Icon::render('user-plus', ['size' => 'xs']),
-      ]) ?>
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <?php if ($friends !== []): ?>
+          <?= SegmentedControl::render('friends_presence_filter', [
+              ['value' => 'all', 'label' => 'All (' . count($friends) . ')'],
+              ['value' => 'online', 'label' => 'Online (' . $onlineCount . ')'],
+          ], 'all', [
+              'id' => 'friends-presence-filter',
+              'size' => 'sm',
+          ]) ?>
+
+          <?= ButtonGroup::render([
+              Button::render('', [
+                  'variant' => 'secondary',
+                  'size' => 'icon-sm',
+                  'icon' => Icon::render('layers', ['size' => 'sm']),
+                  'tooltip' => 'Table view',
+                  'attributes' => 'type="button" data-friends-view-btn="table" aria-pressed="true"',
+              ]),
+              Button::render('', [
+                  'variant' => 'secondary',
+                  'size' => 'icon-sm',
+                  'icon' => Icon::render('layout-dashboard', ['size' => 'sm']),
+                  'tooltip' => 'Cards view',
+                  'attributes' => 'type="button" data-friends-view-btn="cards" aria-pressed="false"',
+              ]),
+          ], [
+              'variant' => 'joined',
+              'size' => 'sm',
+              'attributes' => 'id="friends-view-switcher" role="group" aria-label="View mode"',
+          ]) ?>
+        <?php else: ?>
+          <?= Button::render('Find People', [
+              'href' => '/friends?tab=find',
+              'variant' => 'tonal',
+              'size' => 'sm',
+              'icon' => Icon::render('user-plus', ['size' => 'xs']),
+          ]) ?>
+        <?php endif; ?>
+      </div>
     </div>
 
     <?php if ($friends === []): ?>
@@ -205,25 +320,33 @@ $tabItems = [
       <?php
       $friendHeaders = [
           ['text' => 'Person'],
-          ['text' => 'Connected', 'options' => ['hideBelow' => 'sm']],
+          ['text' => 'Status', 'options' => ['hideBelow' => 'sm', 'class' => 'w-px whitespace-nowrap']],
+          ['text' => 'Connected', 'options' => ['hideBelow' => 'md']],
           ['text' => 'Actions', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
       ];
       $friendRows = [];
+      $friendCardsHtml = '';
+
       foreach ($friends as $friend) {
           $fid = (int)($friend['id'] ?? 0);
           $label = (string)($friend['label'] ?? $friend['username'] ?? 'User');
+          $username = (string)($friend['username'] ?? '');
           $since = $renderTimestamp((string)($friend['since'] ?? ''));
+          $pres = $normalizePresence($friend);
+          $isOnlineAttr = $pres['active'] ? '1' : '0';
+          $searchHaystack = strtolower(trim($label . ' ' . $username));
 
-          $buildFriendActions = static function (string $prefix) use ($fid, $label, $chatActive, $currentUrl, $csrfToken): string {
+          $buildFriendActions = static function (string $prefix) use (
+              $fid,
+              $label,
+              $chatActive,
+              $currentUrl,
+              $csrfToken,
+              $buildChatQuickGroup
+          ): string {
               $parts = [];
               if ($chatActive) {
-                  $parts[] = Button::render('Message', [
-                      'href' => '/chat?dm=' . $fid,
-                      'variant' => 'tonal',
-                      'size' => 'sm',
-                      'icon' => Icon::render('external-link', ['size' => 'xs']),
-                      'tooltip' => "Message {$label}\nOpen a direct message in Chat",
-                  ]);
+                  $parts[] = $buildChatQuickGroup($fid, $label);
               }
               $parts[] = Popconfirm::render([
                   'id' => 'pop-remove-' . $prefix . '-' . $fid,
@@ -269,27 +392,72 @@ $tabItems = [
               return '<div class="inline-flex items-center gap-1.5">' . implode('', $parts) . '</div>';
           };
 
-          $personHtml = $renderPersonCell($friend);
+          $personHtml = $renderPersonCell($friend, true);
+          $statusHtml = StatusDot::render($pres['status'], [
+              'size' => 'xs',
+              'label' => $pres['label'],
+              'class' => 'text-xs text-text-secondary',
+          ]);
+
+          $rowAttrs = 'data-friend-item="true" data-friend-online="' . $isOnlineAttr . '" data-friend-search="' . e($searchHaystack) . '"';
           $friendRows[] = [
+              'options' => ['attributes' => $rowAttrs],
               'cells' => [
-                  ['text' => $personHtml],
+                  ['text' => $personHtml, 'options' => ['class' => 'whitespace-normal max-w-md min-w-0']],
+                  ['text' => $statusHtml, 'options' => ['class' => 'w-px whitespace-nowrap']],
                   ['text' => '<span class="text-xs text-text-secondary">' . e($since) . '</span>'],
                   Table::actionsCell($buildFriendActions('d'), ['class' => 'w-px whitespace-nowrap']),
               ],
               'mobile' => [
                   'primary' => $personHtml,
                   'trailing' => $buildFriendActions('m'),
-                  'meta' => ['Connected ' . e($since)],
+                  'meta' => [$statusHtml, 'Connected ' . e($since)],
               ],
           ];
+
+          $cardActionsHtml = $buildFriendActions('c');
+          $friendCardsHtml .= '<article ' . $rowAttrs
+              . ' class="rounded-xl border border-border-subtle bg-surface-raised p-4 flex flex-col justify-between gap-3 transition-colors hover:border-border-strong">'
+              . '<div class="flex items-start justify-between gap-3 min-w-0">'
+              . $personHtml
+              . '</div>'
+              . '<div class="flex items-center justify-between gap-2 text-xs text-text-muted pt-1 border-t border-border-subtle">'
+              . '<span>' . $statusHtml . '</span>'
+              . '<span class="truncate">Connected ' . e($since) . '</span>'
+              . '</div>'
+              . '<div class="flex items-center justify-end gap-1.5 pt-1">'
+              . $cardActionsHtml
+              . '</div>'
+              . '</article>';
       }
       ?>
-      <?= Table::render($friendHeaders, $friendRows, [
-          'ariaLabel' => 'Accepted friends list',
-          'density' => 'compact',
-          'mobile' => 'md',
-          'rounded' => false,
-      ]) ?>
+
+      <div id="friends-table-view">
+        <?= Table::render($friendHeaders, $friendRows, [
+            'ariaLabel' => 'Accepted friends list',
+            'density' => 'compact',
+            'mobile' => 'md',
+            'rounded' => false,
+        ]) ?>
+      </div>
+
+      <div id="friends-cards-view" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" aria-label="Accepted friends cards">
+        <?= $friendCardsHtml ?>
+      </div>
+
+      <div id="friends-filter-empty" class="hidden">
+        <?= EmptyState::render([
+            'icon' => 'users',
+            'title' => 'No matching friends',
+            'description' => 'No friends match your active online or search filter.',
+            'actions' => Button::render('Show All Friends', [
+                'id' => 'friends-reset-filter-btn',
+                'type' => 'button',
+                'variant' => 'secondary',
+                'size' => 'sm',
+            ]),
+        ]) ?>
+      </div>
     <?php endif; ?>
 
   <?php elseif ($activeTab === 'requests'): ?>
@@ -388,7 +556,7 @@ $tabItems = [
 
           $reqRows[] = [
               'cells' => [
-                  ['text' => $personHtml],
+                  ['text' => $personHtml, 'options' => ['class' => 'whitespace-normal max-w-md min-w-0']],
                   ['text' => $dirChip, 'options' => ['align' => 'center']],
                   ['text' => '<span class="text-xs text-text-secondary">' . e($requestedAt) . '</span>'],
                   Table::actionsCell($actionsHtml, ['class' => 'w-px whitespace-nowrap']),
@@ -459,7 +627,7 @@ $tabItems = [
           $cid = (int)($cand['id'] ?? 0);
           $label = (string)($cand['label'] ?? $cand['username'] ?? 'User');
           $rel = (string)($cand['relationship'] ?? 'none');
-          $personHtml = $renderPersonCell($cand);
+          $personHtml = $renderPersonCell($cand, true);
 
           $statusHtml = match ($rel) {
               'friend' => Chip::render('Friends', ['variant' => 'success', 'size' => 'sm']),
@@ -468,16 +636,20 @@ $tabItems = [
               default => '<span class="text-xs text-text-muted">Not connected</span>',
           };
 
-          $buildFindActions = static function (string $prefix) use ($cid, $label, $rel, $chatActive, $currentUrl, $csrfToken, $renderPostButton): string {
+          $buildFindActions = static function (string $prefix) use (
+              $cid,
+              $label,
+              $rel,
+              $chatActive,
+              $currentUrl,
+              $csrfToken,
+              $renderPostButton,
+              $buildChatQuickGroup
+          ): string {
               $parts = [];
               if ($rel === 'friend') {
                   if ($chatActive) {
-                      $parts[] = Button::render('Message', [
-                          'href' => '/chat?dm=' . $cid,
-                          'variant' => 'tonal',
-                          'size' => 'sm',
-                          'icon' => Icon::render('external-link', ['size' => 'xs']),
-                      ]);
+                      $parts[] = $buildChatQuickGroup($cid, $label);
                   } else {
                       $parts[] = '<span class="text-xs text-text-muted">Connected</span>';
                   }
@@ -548,7 +720,7 @@ $tabItems = [
 
           $findRows[] = [
               'cells' => [
-                  ['text' => $personHtml],
+                  ['text' => $personHtml, 'options' => ['class' => 'whitespace-normal max-w-md min-w-0']],
                   ['text' => $statusHtml, 'options' => ['align' => 'center']],
                   Table::actionsCell($buildFindActions('d'), ['class' => 'w-px whitespace-nowrap']),
               ],
@@ -605,7 +777,7 @@ $tabItems = [
 
           $blockedRows[] = [
               'cells' => [
-                  ['text' => $personHtml],
+                  ['text' => $personHtml, 'options' => ['class' => 'whitespace-normal max-w-md min-w-0']],
                   ['text' => $statusChip, 'options' => ['align' => 'center']],
                   ['text' => '<span class="text-xs text-text-secondary">' . e($blockedAt) . '</span>'],
                   Table::actionsCell($unblockHtml, ['class' => 'w-px whitespace-nowrap']),
@@ -627,3 +799,135 @@ $tabItems = [
     <?php endif; ?>
   <?php endif; ?>
 </div>
+
+<?php if ($activeTab === 'friends' && $friends !== []): ?>
+<script nonce="<?= e(csp_nonce()) ?>">
+(function () {
+  'use strict';
+
+  const VIEW_KEY = 'walkabout_friends_view_mode';
+  const tableView = document.getElementById('friends-table-view');
+  const cardsView = document.getElementById('friends-cards-view');
+  const emptyView = document.getElementById('friends-filter-empty');
+  const viewSwitcher = document.getElementById('friends-view-switcher');
+  const presenceControl = document.getElementById('friends-presence-filter');
+  const filterInput = document.getElementById('friends-filter-input');
+  const resetFilterBtn = document.getElementById('friends-reset-filter-btn');
+
+  if (!tableView || !cardsView) return;
+
+  let activeView = 'table';
+  let presenceMode = 'all';
+
+  try {
+    const saved = window.localStorage.getItem(VIEW_KEY);
+    if (saved === 'cards' || saved === 'table') {
+      activeView = saved;
+    }
+  } catch (_err) {
+    // Ignore storage restriction in private browsing.
+  }
+
+  function applyViewMode(mode, persist) {
+    activeView = mode === 'cards' ? 'cards' : 'table';
+    if (persist) {
+      try {
+        window.localStorage.setItem(VIEW_KEY, activeView);
+      } catch (_err) {
+        // Ignore storage write failure.
+      }
+    }
+    if (viewSwitcher) {
+      viewSwitcher.querySelectorAll('[data-friends-view-btn]').forEach(function (btn) {
+        const isCurrent = btn.getAttribute('data-friends-view-btn') === activeView;
+        btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+        btn.classList.toggle('bg-accent-container', isCurrent);
+        btn.classList.toggle('text-on-accent-container', isCurrent);
+        btn.classList.toggle('border-accent-border', isCurrent);
+      });
+    }
+    applyFilters();
+  }
+
+  function applyFilters() {
+    const q = filterInput ? String(filterInput.value || '').trim().toLowerCase() : '';
+    let visibleTableItems = 0;
+    let visibleCardItems = 0;
+
+    tableView.querySelectorAll('[data-friend-item="true"]').forEach(function (el) {
+      const online = el.getAttribute('data-friend-online') === '1';
+      const hay = String(el.getAttribute('data-friend-search') || '');
+      const matches = (presenceMode !== 'online' || online) && (q === '' || hay.indexOf(q) !== -1);
+      el.classList.toggle('hidden', !matches);
+      if (matches) visibleTableItems++;
+    });
+
+    cardsView.querySelectorAll('[data-friend-item="true"]').forEach(function (el) {
+      const online = el.getAttribute('data-friend-online') === '1';
+      const hay = String(el.getAttribute('data-friend-search') || '');
+      const matches = (presenceMode !== 'online' || online) && (q === '' || hay.indexOf(q) !== -1);
+      el.classList.toggle('hidden', !matches);
+      if (matches) visibleCardItems++;
+    });
+
+    const hasMatches = activeView === 'cards' ? visibleCardItems > 0 : visibleTableItems > 0;
+    tableView.classList.toggle('hidden', activeView !== 'table' || !hasMatches);
+    cardsView.classList.toggle('hidden', activeView !== 'cards' || !hasMatches);
+    if (emptyView) {
+      emptyView.classList.toggle('hidden', hasMatches);
+    }
+  }
+
+  if (viewSwitcher) {
+    viewSwitcher.addEventListener('click', function (ev) {
+      const btn = ev.target.closest('[data-friends-view-btn]');
+      if (!btn) return;
+      applyViewMode(String(btn.getAttribute('data-friends-view-btn') || 'table'), true);
+    });
+  }
+
+  if (presenceControl) {
+    presenceControl.addEventListener('click', function (ev) {
+      const item = ev.target.closest('.ui-segmented-item');
+      if (!item) return;
+      presenceMode = String(item.getAttribute('data-value') || 'all');
+      applyFilters();
+    });
+    const hiddenInput = presenceControl.querySelector('.ui-segmented-input');
+    if (hiddenInput) {
+      hiddenInput.addEventListener('change', function () {
+        presenceMode = String(hiddenInput.value || 'all');
+        applyFilters();
+      });
+    }
+  }
+
+  if (filterInput) {
+    filterInput.addEventListener('input', applyFilters);
+    const searchRoot = filterInput.closest('[data-search-field-root="true"]');
+    if (searchRoot) {
+      const clearBtn = searchRoot.querySelector('[data-search-clear="true"]');
+      if (clearBtn) {
+        clearBtn.addEventListener('click', function () {
+          setTimeout(applyFilters, 0);
+        });
+      }
+    }
+  }
+
+  if (resetFilterBtn) {
+    resetFilterBtn.addEventListener('click', function () {
+      presenceMode = 'all';
+      if (filterInput) filterInput.value = '';
+      if (presenceControl) {
+        const allItem = presenceControl.querySelector('.ui-segmented-item[data-value="all"]');
+        if (allItem) allItem.click();
+      }
+      applyFilters();
+    });
+  }
+
+  applyViewMode(activeView, false);
+})();
+</script>
+<?php endif; ?>

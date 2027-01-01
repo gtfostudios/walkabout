@@ -1216,6 +1216,14 @@ assertSame('local', $localCfgLoaded['mode'] ?? null, 'Local gateway persists mod
 
 $vpnManifest = json_decode((string)file_get_contents($moduleRoot . '/manifest.json'), true);
 assertTrue(is_array($vpnManifest), 'Loaded modules/vpn/manifest.json for prerequisite check');
+assertSame('0.2.1', $vpnManifest['version'] ?? null, 'VPN manifest version is 0.2.1');
+
+foreach (['index.phtml', 'admin.phtml'] as $kpiViewName) {
+    $kpiSrc = (string)file_get_contents($moduleRoot . '/views/' . $kpiViewName);
+    assertTrue(str_contains($kpiSrc, 'Stat::strip('), "{$kpiViewName} renders top Stat::strip KPIs");
+    assertTrue(str_contains($kpiSrc, 'data-vpn-action="refresh-page"'), "{$kpiViewName} renders ModuleHeader Refresh button");
+    assertTrue(str_contains($kpiSrc, '$healthWarnings'), "{$kpiViewName} renders degraded gateway/DNS/DDNS warning Alert");
+}
 $expectedLocalPrereqs = ExtensionLoader::checkPrerequisites($vpnManifest, 'local');
 $ctrlAdminPages->settings();
 $localPrereqs = $lastView['data']['prereqs'] ?? [];

@@ -6,17 +6,22 @@ use App\Core\Auth;
 use App\Core\Components\Alert;
 use App\Core\Components\Button;
 use App\Core\Components\ButtonGroup;
+use App\Core\Components\Chart;
 use App\Core\Components\Chip;
 use App\Core\Components\Drawer;
 use App\Core\Components\EmptyState;
+use App\Core\Components\Flag;
 use App\Core\Components\Icon;
 use App\Core\Components\Input;
 use App\Core\Components\ModuleHeader;
+use App\Core\Components\Progress;
+use App\Core\Components\SegmentedCapacityBar;
 use App\Core\Components\SegmentedControl;
 use App\Core\Components\Stat;
 use App\Core\Components\Table;
 use App\Core\Components\Tabs;
 use App\Core\Format;
+use WalkaboutExt\WebAnalytics\AnalyticsPresenter;
 
 /**
  * Walkabout Web Analytics workspace (/admin/analytics).
@@ -108,16 +113,6 @@ $totalUniques = (int)($totals['uniques'] ?? 0);
 $totalThreats = (int)($totals['threats'] ?? 0);
 $wafEventsTotal = (int)($totals['waf_events'] ?? 0);
 $fiveXxCount = (int)($statusBuckets['5xx'] ?? 0);
-
-$statusChipVariant = static function (string $bucket): string {
-    return match ($bucket) {
-        '2xx' => 'success',
-        '3xx' => 'info',
-        '4xx' => 'warning',
-        '5xx' => 'error',
-        default => 'secondary',
-    };
-};
 ?>
 
 <?= ModuleHeader::render([
@@ -242,6 +237,63 @@ $statusChipVariant = static function (string $bucket): string {
     ], ['align' => 'center']) ?>
 
     <?php
+    // Interactive Timeseries Chart promoted directly beneath KPI strip.
+    $chartData = AnalyticsPresenter::buildTimeseriesChartData($series);
+    $chartType = count($chartData) === 1 ? 'bar' : 'area';
+    $chartConfig = [
+        'requests' => ['label' => 'Requests', 'color' => 'accent'],
+        'cached' => ['label' => 'Cached', 'color' => 'success'],
+        'threats' => ['label' => 'Threats', 'color' => 'warning'],
+    ];
+    $intervalUnit = $activeRange === '24h' ? 'hour' : 'day';
+    $intervalCount = count($chartData);
+    $peakRequests = 0;
+    foreach ($chartData as $pt) {
+        if ($pt['requests'] > $peakRequests) {
+            $peakRequests = $pt['requests'];
+        }
+    }
+    $chartMeta = $intervalCount > 0
+        ? sprintf(
+            '%d %s%s · Peak %s req/%s',
+            $intervalCount,
+            $intervalUnit,
+            $intervalCount === 1 ? '' : 's',
+            Format::compactNumber($peakRequests),
+            $intervalUnit
+        )
+        : '';
+    ?>
+
+    <section aria-labelledby="wa-traffic-chart-title"
+             class="rounded-xl border border-border-subtle bg-surface-raised/40 p-4 sm:p-5">
+      <div class="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+        <div>
+          <h2 id="wa-traffic-chart-title" class="text-sm font-semibold text-text-primary leading-5">
+            Traffic Over Time
+          </h2>
+          <p class="text-xs text-text-secondary mt-0.5">
+            Edge requests, cache hits, and mitigated threats across the selected window.
+          </p>
+        </div>
+        <?php if ($chartMeta !== ''): ?>
+          <span class="text-xs font-mono tabular-nums text-text-secondary"><?= e($chartMeta) ?></span>
+        <?php endif; ?>
+      </div>
+      <?= Chart::render($chartType, $chartData, $chartConfig, [
+          'id' => 'wa-traffic-chart',
+          'height' => '260px',
+          'minPoints' => 1,
+          'emptyText' => 'No interval traffic data recorded yet for this window.',
+          'showLegend' => true,
+          'showGrid' => true,
+          'showXAxis' => true,
+          'showYAxis' => true,
+          'showTooltip' => true,
+      ]) ?>
+    </section>
+
+    <?php
     // 1. Top Paths Table Panel
     if ($topPaths === []) {
         $pathsPanelHtml = EmptyState::render([
@@ -253,7 +305,10 @@ $statusChipVariant = static function (string $bucket): string {
         $pathRows = [];
         foreach ($topPaths as $row) {
             $pathRows[] = [
-                '<span class="font-mono text-xs text-text-primary break-all">' . e((string)($row['path'] ?? '/')) . '</span>',
+                [
+                    'text' => '<span class="font-mono text-xs text-text-primary break-all">' . e((string)($row['path'] ?? '/')) . '</span>',
+                    'options' => ['class' => 'whitespace-normal max-w-md min-w-0'],
+                ],
                 ['text' => Format::number((int)($row['requests'] ?? 0)), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-primary font-medium']],
                 ['text' => Format::percent((float)($row['share_pct'] ?? 0.0), 1), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
                 ['text' => Format::bytes((int)($row['bytes'] ?? 0), 1), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
@@ -276,7 +331,7 @@ $statusChipVariant = static function (string $bucket): string {
         );
     }
 
-    // 2. Top Countries Table Panel
+    // 2. Top Countries Table Panel (Flag::render + full country name + traffic share bar)
     if ($topCountries === []) {
         $countriesPanelHtml = EmptyState::render([
             'icon' => Icon::render('globe', ['size' => 'md']),
@@ -286,14 +341,52 @@ $statusChipVariant = static function (string $bucket): string {
     } else {
         $countryRows = [];
         foreach ($topCountries as $row) {
+            $country = AnalyticsPresenter::resolveCountry((string)($row['country'] ?? ''));
+            $cRequests = (int)($row['requests'] ?? 0);
+            $cSharePct = max(0.0, min(100.0, (float)($row['share_pct'] ?? 0.0)));
             $cThreats = (int)($row['threats'] ?? 0);
             $threatClass = $cThreats > 0
                 ? 'font-mono tabular-nums whitespace-nowrap text-status-warning font-medium'
                 : 'font-mono tabular-nums whitespace-nowrap text-text-secondary';
+
+            $flagHtml = $country['is_iso']
+                ? '<span class="wa-country-flag inline-flex items-center shrink-0" data-country-code="' . e($country['code']) . '">'
+                    . Flag::render($country['code'], [
+                        'size' => 'sm',
+                        'rounded' => 'xs',
+                        'title' => $country['name'],
+                    ])
+                    . '</span>'
+                : '<span class="inline-flex items-center justify-center w-4.5 h-3 rounded-xs border border-border-subtle bg-surface-elevated text-text-muted shrink-0">'
+                    . Icon::render('globe', ['size' => 'xs'])
+                    . '</span>';
+
+            $countryCellHtml = '<div class="inline-flex items-center gap-2 min-w-0">'
+                . $flagHtml
+                . '<span class="font-medium text-text-primary break-words">' . e($country['name']) . '</span>'
+                . ($country['code'] !== ''
+                    ? '<span class="font-mono text-xs text-text-muted shrink-0">' . e($country['code']) . '</span>'
+                    : '')
+                . '</div>';
+
+            $shareBarHtml = '<div class="inline-flex items-center justify-end gap-2.5 min-w-0">'
+                . Progress::render($cSharePct, [
+                    'size' => 'xs',
+                    'variant' => 'default',
+                    'class' => 'w-20 shrink-0',
+                ])
+                . '<span class="font-mono text-xs tabular-nums text-text-secondary w-11 text-right shrink-0">'
+                . e(Format::percent($cSharePct, 1))
+                . '</span>'
+                . '</div>';
+
             $countryRows[] = [
-                '<span class="font-medium text-text-primary">' . e((string)($row['country'] ?? 'Unknown')) . '</span>',
-                ['text' => Format::number((int)($row['requests'] ?? 0)), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-primary font-medium']],
-                ['text' => Format::percent((float)($row['share_pct'] ?? 0.0), 1), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
+                [
+                    'text' => $countryCellHtml,
+                    'options' => ['class' => 'whitespace-normal max-w-xs min-w-0'],
+                ],
+                ['text' => Format::number($cRequests), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-primary font-medium']],
+                ['text' => $shareBarHtml, 'options' => ['align' => 'right', 'class' => 'whitespace-nowrap']],
                 ['text' => Format::number($cThreats), 'options' => ['class' => $threatClass]],
             ];
         }
@@ -301,7 +394,7 @@ $statusChipVariant = static function (string $bucket): string {
             [
                 'Country',
                 ['text' => 'Requests', 'options' => ['align' => 'right']],
-                ['text' => 'Share', 'options' => ['align' => 'right', 'hideBelow' => 'md']],
+                ['text' => 'Traffic Share', 'options' => ['align' => 'right', 'hideBelow' => 'md']],
                 ['text' => 'Threats', 'options' => ['align' => 'right']],
             ],
             $countryRows,
@@ -314,9 +407,40 @@ $statusChipVariant = static function (string $bucket): string {
         );
     }
 
-    // 3. Status Codes Table Panel
+    // 3. Status Codes Table Panel (outcome summary strip + plain-English descriptions)
+    $outcomeSegments = AnalyticsPresenter::buildStatusOutcomeSegments($statusBuckets);
+    $outcomeTotal = array_sum(array_column($outcomeSegments, 'count'));
+    $statusIntroHtml = '';
+    if ($outcomeTotal > 0) {
+        $capacitySegments = [];
+        foreach ($outcomeSegments as $seg) {
+            $capacitySegments[] = [
+                'label' => $seg['label'],
+                'value' => $seg['count'],
+                'display' => Format::number($seg['count']) . ' (' . Format::percent($seg['pct'], 1) . ')',
+                'tone' => $seg['tone'],
+            ];
+        }
+        $statusIntroHtml .= '<div class="rounded-xl border border-border-subtle bg-surface-raised/40 p-4">'
+            . SegmentedCapacityBar::render($capacitySegments, [
+                'title' => 'How requests were handled',
+                'subtitle' => 'Share of edge traffic that loaded cleanly vs redirects, blocked/missing probes, and server errors.',
+                'total' => $outcomeTotal,
+                'totalLabel' => Format::number($outcomeTotal) . ' responses',
+                'showLegend' => true,
+            ])
+            . '</div>';
+    }
+    if ($fiveXxCount > 0) {
+        $statusIntroHtml .= Alert::render([
+            'variant' => 'warning',
+            'title' => Format::number($fiveXxCount) . ' server errors recorded',
+            'description' => 'Review the 5xx rows below to inspect failure codes and when each error was last seen.',
+        ]);
+    }
+
     if ($statusCodes === []) {
-        $statusPanelHtml = EmptyState::render([
+        $statusTableHtml = EmptyState::render([
             'icon' => Icon::render('shield', ['size' => 'md']),
             'title' => 'No HTTP Status Data Recorded',
             'description' => 'HTTP edge response code counts will appear here once requests are processed.',
@@ -325,29 +449,44 @@ $statusChipVariant = static function (string $bucket): string {
         $statusRows = [];
         foreach ($statusCodes as $row) {
             $code = (int)($row['code'] ?? 0);
-            $bucket = (string)($row['class'] ?? 'other');
+            $desc = AnalyticsPresenter::describeStatus($code);
             $lastSeen = (string)($row['last_seen'] ?? '');
+
+            $countClass = match ($desc['variant']) {
+                'error' => 'font-mono tabular-nums whitespace-nowrap text-status-danger font-semibold',
+                'warning' => 'font-mono tabular-nums whitespace-nowrap text-status-warning font-medium',
+                default => 'font-mono tabular-nums whitespace-nowrap text-text-primary font-medium',
+            };
+
+            $outcomeCellHtml = '<div class="inline-flex items-center gap-2 min-w-0">'
+                . Chip::render((string)$code, [
+                    'variant' => $desc['variant'],
+                    'size' => 'sm',
+                ])
+                . '<span class="font-medium text-text-primary">' . e($desc['label']) . '</span>'
+                . '</div>';
+
             $statusRows[] = [
-                '<span class="font-mono font-semibold text-text-primary">' . e((string)$code) . '</span>',
                 [
-                    'text' => Chip::render(strtoupper($bucket), [
-                        'variant' => $statusChipVariant($bucket),
-                        'size' => 'sm',
-                    ]),
-                    'options' => ['align' => 'center'],
+                    'text' => $outcomeCellHtml,
+                    'options' => ['class' => 'whitespace-normal max-w-xs min-w-0'],
                 ],
-                ['text' => Format::number((int)($row['requests'] ?? 0)), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-primary font-medium']],
+                [
+                    'text' => '<span class="text-xs text-text-secondary">' . e($desc['description']) . '</span>',
+                    'options' => ['class' => 'whitespace-normal max-w-md min-w-0'],
+                ],
+                ['text' => Format::number((int)($row['requests'] ?? 0)), 'options' => ['class' => $countClass]],
                 ['text' => Format::percent((float)($row['share_pct'] ?? 0.0), 1), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
                 ['text' => $lastSeen !== '' ? e($lastSeen) : 'N/A', 'options' => ['class' => 'font-mono text-xs tabular-nums whitespace-nowrap text-text-secondary']],
             ];
         }
-        $statusPanelHtml = Table::render(
+        $statusTableHtml = Table::render(
             [
-                'Status Code',
-                ['text' => 'Class', 'options' => ['align' => 'center']],
+                'Outcome',
+                ['text' => 'What it means', 'options' => ['hideBelow' => 'lg']],
                 ['text' => 'Requests', 'options' => ['align' => 'right']],
                 ['text' => 'Share', 'options' => ['align' => 'right', 'hideBelow' => 'md']],
-                ['text' => 'Last Seen', 'options' => ['align' => 'right', 'hideBelow' => 'lg']],
+                ['text' => 'Last Seen', 'options' => ['align' => 'right', 'hideBelow' => 'xl']],
             ],
             $statusRows,
             [
@@ -358,11 +497,14 @@ $statusChipVariant = static function (string $bucket): string {
             ]
         );
     }
+    $statusPanelHtml = $statusIntroHtml !== ''
+        ? '<div class="flex flex-col gap-4">' . $statusIntroHtml . $statusTableHtml . '</div>'
+        : $statusTableHtml;
 
     // 4. Traffic Time Series Table Panel
     if ($series === []) {
         $seriesPanelHtml = EmptyState::render([
-            'icon' => Icon::render('sliders-horizontal', ['size' => 'md']),
+            'icon' => Icon::render('activity', ['size' => 'md']),
             'title' => 'No Time Series Data Recorded',
             'description' => 'Interval traffic totals will appear here as requests arrive.',
         ]);
@@ -409,24 +551,28 @@ $statusChipVariant = static function (string $bucket): string {
             'value' => 'paths',
             'label' => 'Top Paths',
             'icon' => Icon::render('file-text', ['size' => 'sm']),
+            'count' => count($topPaths),
             'content' => $pathsPanelHtml,
         ],
         [
             'value' => 'countries',
             'label' => 'Top Countries',
             'icon' => Icon::render('globe', ['size' => 'sm']),
+            'count' => count($topCountries),
             'content' => $countriesPanelHtml,
         ],
         [
             'value' => 'status',
             'label' => 'Status Codes',
             'icon' => Icon::render('shield', ['size' => 'sm']),
+            'count' => count($statusCodes),
             'content' => $statusPanelHtml,
         ],
         [
             'value' => 'timeline',
             'label' => 'Timeline',
-            'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+            'icon' => Icon::render('activity', ['size' => 'sm']),
+            'count' => count($series),
             'content' => $seriesPanelHtml,
         ],
     ], $defaultBreakdownTab, ['variant' => 'line', 'compact' => true]) ?>
@@ -541,20 +687,420 @@ echo Drawer::render([
 <script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   var root = document.getElementById('wa-analytics-root');
-  var rangeControl = document.getElementById('wa-range-control');
-  if (!root || !rangeControl) {
+  if (!root) {
     return;
   }
-  var currentRange = root.getAttribute('data-active-range') || '7d';
-  rangeControl.addEventListener('click', function (ev) {
-    var btn = ev.target && ev.target.closest ? ev.target.closest('.ui-segmented-item') : null;
-    if (!btn) {
+
+  // 1. Range selector navigation.
+  var rangeControl = document.getElementById('wa-range-control');
+  if (rangeControl) {
+    var currentRange = root.getAttribute('data-active-range') || '7d';
+    rangeControl.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('.ui-segmented-item') : null;
+      if (!btn) {
+        return;
+      }
+      var nextRange = btn.getAttribute('data-value') || '';
+      if (nextRange && nextRange !== currentRange) {
+        window.location.assign('/admin/analytics?range=' + encodeURIComponent(nextRange));
+      }
+    });
+  }
+
+  // 2. Graceful fallback when an SVG flag asset is unavailable: replace with ISO badge.
+  function degradeFlagImage(img) {
+    if (!img || img.dataset.flagDegraded === 'true') {
       return;
     }
-    var nextRange = btn.getAttribute('data-value') || '';
-    if (nextRange && nextRange !== currentRange) {
-      window.location.assign('/admin/analytics?range=' + encodeURIComponent(nextRange));
+    img.dataset.flagDegraded = 'true';
+    var wrap = img.closest('.wa-country-flag');
+    var code = (wrap && wrap.getAttribute('data-country-code')) || img.getAttribute('alt') || '??';
+    var badge = document.createElement('span');
+    badge.className = 'inline-flex items-center justify-center px-1 h-4 rounded-xs border border-border-subtle bg-surface-elevated font-mono text-xs leading-none font-semibold text-text-secondary shrink-0';
+    badge.textContent = code.slice(0, 2).toUpperCase();
+    img.replaceWith(badge);
+  }
+
+  root.querySelectorAll('.wa-country-flag img').forEach(function (img) {
+    img.addEventListener('error', function () {
+      degradeFlagImage(img);
+    });
+    if (img.complete && img.naturalWidth === 0) {
+      degradeFlagImage(img);
     }
   });
+
+  // 3. Progressive interactive SVG chart hydration when Core charts.js is not loaded.
+  function hydrateFallbackChart() {
+    var container = document.getElementById('wa-traffic-chart');
+    if (!container || container.dataset.chartInitialized === 'true' || container.querySelector('svg')) {
+      return;
+    }
+    if (typeof window.initCharts === 'function') {
+      window.initCharts();
+      if (container.querySelector('svg')) {
+        return;
+      }
+    }
+
+    var type = container.getAttribute('data-chart-type') || 'area';
+    var data = [];
+    var config = {};
+    var options = {};
+    try {
+      data = JSON.parse(container.getAttribute('data-chart-data') || '[]');
+      config = JSON.parse(container.getAttribute('data-chart-config') || '{}');
+      options = JSON.parse(container.getAttribute('data-chart-options') || '{}');
+    } catch (_err) {
+      return;
+    }
+    if (!Array.isArray(data) || data.length === 0) {
+      return;
+    }
+    container.dataset.chartInitialized = 'true';
+
+    var SVG_NS = 'http://www.w3.org/2000/svg';
+    var palette = [
+      'var(--color-accent)',
+      'var(--color-status-success)',
+      'var(--color-status-warning)',
+      'var(--color-status-info)',
+      'var(--color-status-danger-solid)'
+    ];
+    var keys = Object.keys(data[0] || {});
+    var configKeys = Object.keys(config).filter(function (k) {
+      return isNaN(Number(k));
+    });
+    var xKey = keys.find(function (k) {
+      return configKeys.indexOf(k) === -1;
+    }) || keys[0];
+
+    var tooltip = container.querySelector('[data-chart-tooltip]');
+    if (!tooltip && options.showTooltip !== false) {
+      tooltip = document.createElement('div');
+      tooltip.setAttribute('data-chart-tooltip', 'true');
+      tooltip.className = 'absolute pointer-events-none opacity-0 transition-opacity duration-150 z-30 bg-surface-overlay/95 backdrop-blur-md border border-border-strong text-text-primary px-3 py-2.5 rounded-xl shadow-xl text-xs space-y-1 min-w-[150px]';
+      container.appendChild(tooltip);
+    }
+
+    function safeColor(raw, idx) {
+      var val = String(raw || '').trim();
+      if (/^(var\(--[a-zA-Z0-9_-]+\)|#[0-9a-fA-F]{3,8}|rgba?\([0-9.,\s%]+\)|hsla?\([0-9.,\s%deg]+\))$/.test(val)) {
+        return val;
+      }
+      return palette[idx % palette.length];
+    }
+
+    function bezierPath(pts) {
+      if (pts.length === 0) return '';
+      if (pts.length === 1) return 'M ' + pts[0].x + ' ' + pts[0].y;
+      var d = 'M ' + pts[0].x + ' ' + pts[0].y;
+      for (var i = 0; i < pts.length - 1; i++) {
+        var p0 = pts[i];
+        var p1 = pts[i + 1];
+        var c1x = p0.x + (p1.x - p0.x) / 3.2;
+        var c2x = p0.x + (2 * (p1.x - p0.x)) / 3.2;
+        d += ' C ' + c1x + ' ' + p0.y + ', ' + c2x + ' ' + p1.y + ', ' + p1.x + ' ' + p1.y;
+      }
+      return d;
+    }
+
+    function formatCompact(v) {
+      var n = Math.round(Number(v || 0));
+      if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
+      if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
+      return n.toLocaleString();
+    }
+
+    function renderSvg() {
+      var oldSvg = container.querySelector('svg');
+      if (oldSvg) {
+        oldSvg.remove();
+      }
+      var width = container.clientWidth;
+      var height = container.clientHeight || 260;
+      if (width <= 0 || height <= 0) {
+        return;
+      }
+
+      var maxVal = 0;
+      data.forEach(function (item) {
+        configKeys.forEach(function (k) {
+          var v = Number(item[k] || 0);
+          if (v > maxVal) maxVal = v;
+        });
+      });
+
+      var ticks = 4;
+      var yMax = 10;
+      if (maxVal > 0) {
+        var rough = (maxVal * 1.15) / ticks;
+        var mag = Math.pow(10, Math.floor(Math.log10(rough)));
+        var norm = rough / mag;
+        var nice = norm <= 1 ? 1 : (norm <= 2 ? 2 : (norm <= 2.5 ? 2.5 : (norm <= 5 ? 5 : 10)));
+        yMax = nice * mag * ticks;
+      }
+
+      var margin = { top: 16, right: 16, bottom: 28, left: 44 };
+      var plotW = Math.max(40, width - margin.left - margin.right);
+      var plotH = Math.max(40, height - margin.top - margin.bottom);
+
+      function getX(idx) {
+        if (type === 'bar') {
+          var col = plotW / data.length;
+          return margin.left + idx * col + col / 2;
+        }
+        if (data.length <= 1) return margin.left + plotW / 2;
+        return margin.left + (idx / (data.length - 1)) * plotW;
+      }
+
+      function getY(val) {
+        return margin.top + plotH - (Math.max(0, Number(val || 0)) / Math.max(yMax, 1)) * plotH;
+      }
+
+      var svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('width', '100%');
+      svg.setAttribute('height', '100%');
+      svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', 'Traffic over time chart');
+      svg.style.overflow = 'visible';
+      container.appendChild(svg);
+
+      if (type === 'area') {
+        var defs = document.createElementNS(SVG_NS, 'defs');
+        configKeys.forEach(function (key, idx) {
+          var color = safeColor(config[key] && config[key].color, idx);
+          var grad = document.createElementNS(SVG_NS, 'linearGradient');
+          grad.setAttribute('id', 'wa-grad-' + key);
+          grad.setAttribute('x1', '0');
+          grad.setAttribute('y1', '0');
+          grad.setAttribute('x2', '0');
+          grad.setAttribute('y2', '1');
+          var s1 = document.createElementNS(SVG_NS, 'stop');
+          s1.setAttribute('offset', '0%');
+          s1.setAttribute('stop-color', color);
+          s1.setAttribute('stop-opacity', '0.24');
+          var s2 = document.createElementNS(SVG_NS, 'stop');
+          s2.setAttribute('offset', '100%');
+          s2.setAttribute('stop-color', color);
+          s2.setAttribute('stop-opacity', '0.0');
+          grad.append(s1, s2);
+          defs.appendChild(grad);
+        });
+        svg.appendChild(defs);
+      }
+
+      // Gridlines and Y-axis ticks.
+      for (var t = 0; t <= ticks; t++) {
+        var tickVal = (yMax / ticks) * t;
+        var y = getY(tickVal);
+        if (options.showGrid !== false) {
+          var gLine = document.createElementNS(SVG_NS, 'line');
+          gLine.setAttribute('x1', String(margin.left));
+          gLine.setAttribute('y1', String(y));
+          gLine.setAttribute('x2', String(width - margin.right));
+          gLine.setAttribute('y2', String(y));
+          gLine.setAttribute('stroke', 'var(--color-border-subtle)');
+          gLine.setAttribute('stroke-opacity', '0.75');
+          gLine.setAttribute('stroke-dasharray', '3,3');
+          svg.appendChild(gLine);
+        }
+        if (options.showYAxis !== false) {
+          var yLbl = document.createElementNS(SVG_NS, 'text');
+          yLbl.setAttribute('x', String(margin.left - 8));
+          yLbl.setAttribute('y', String(y + 3.5));
+          yLbl.setAttribute('fill', 'var(--color-text-muted)');
+          yLbl.setAttribute('font-size', '10px');
+          yLbl.setAttribute('text-anchor', 'end');
+          yLbl.textContent = formatCompact(tickVal);
+          svg.appendChild(yLbl);
+        }
+      }
+
+      // X-axis labels.
+      if (options.showXAxis !== false) {
+        var step = Math.max(1, Math.ceil(data.length / 8));
+        data.forEach(function (item, idx) {
+          if (idx % step !== 0 && idx !== data.length - 1) {
+            return;
+          }
+          var xLbl = document.createElementNS(SVG_NS, 'text');
+          xLbl.setAttribute('x', String(getX(idx)));
+          xLbl.setAttribute('y', String(height - margin.bottom + 18));
+          xLbl.setAttribute('fill', 'var(--color-text-muted)');
+          xLbl.setAttribute('font-size', '10px');
+          xLbl.setAttribute('text-anchor', 'middle');
+          xLbl.textContent = String(item[xKey] || '');
+          svg.appendChild(xLbl);
+        });
+      }
+
+      // Series geometry.
+      if (type === 'bar') {
+        var colW = plotW / data.length;
+        var grpW = Math.min(colW * 0.68, 120);
+        var barW = Math.max(6, grpW / Math.max(1, configKeys.length) - 4);
+        data.forEach(function (item, idx) {
+          var startX = margin.left + idx * colW + (colW - grpW) / 2;
+          configKeys.forEach(function (key, kIdx) {
+            var color = safeColor(config[key] && config[key].color, kIdx);
+            var val = Number(item[key] || 0);
+            var bx = startX + kIdx * (barW + 4);
+            var by = getY(val);
+            var bh = Math.max(0, getY(0) - by);
+            if (bh > 0) {
+              var rect = document.createElementNS(SVG_NS, 'rect');
+              rect.setAttribute('x', String(bx));
+              rect.setAttribute('y', String(by));
+              rect.setAttribute('width', String(barW));
+              rect.setAttribute('height', String(bh));
+              rect.setAttribute('rx', '3');
+              rect.setAttribute('fill', color);
+              svg.appendChild(rect);
+            }
+          });
+        });
+      } else {
+        configKeys.forEach(function (key, kIdx) {
+          var color = safeColor(config[key] && config[key].color, kIdx);
+          var pts = data.map(function (item, idx) {
+            return { x: getX(idx), y: getY(item[key]) };
+          });
+          var pathD = bezierPath(pts);
+          if (type === 'area' && pts.length > 0) {
+            var area = document.createElementNS(SVG_NS, 'path');
+            area.setAttribute('d', pathD + ' L ' + pts[pts.length - 1].x + ' ' + (margin.top + plotH) + ' L ' + pts[0].x + ' ' + (margin.top + plotH) + ' Z');
+            area.setAttribute('fill', 'url(#wa-grad-' + key + ')');
+            svg.appendChild(area);
+          }
+          var line = document.createElementNS(SVG_NS, 'path');
+          line.setAttribute('d', pathD);
+          line.setAttribute('fill', 'none');
+          line.setAttribute('stroke', color);
+          line.setAttribute('stroke-width', '2');
+          line.setAttribute('stroke-linecap', 'round');
+          svg.appendChild(line);
+        });
+      }
+
+      // Interactive hover guide and tooltip.
+      if (tooltip) {
+        var guide = document.createElementNS(SVG_NS, 'line');
+        guide.setAttribute('y1', String(margin.top));
+        guide.setAttribute('y2', String(margin.top + plotH));
+        guide.setAttribute('stroke', 'var(--color-border-strong)');
+        guide.setAttribute('stroke-dasharray', '4,4');
+        guide.setAttribute('opacity', '0');
+        svg.appendChild(guide);
+
+        var dots = configKeys.map(function (key, kIdx) {
+          var color = safeColor(config[key] && config[key].color, kIdx);
+          var c = document.createElementNS(SVG_NS, 'circle');
+          c.setAttribute('r', '4');
+          c.setAttribute('fill', 'var(--color-surface-base)');
+          c.setAttribute('stroke', color);
+          c.setAttribute('stroke-width', '2');
+          c.setAttribute('opacity', '0');
+          svg.appendChild(c);
+          return { el: c, key: key };
+        });
+
+        function hideTip() {
+          guide.setAttribute('opacity', '0');
+          dots.forEach(function (d) {
+            d.el.setAttribute('opacity', '0');
+          });
+          tooltip.style.opacity = '0';
+        }
+
+        svg.addEventListener('pointermove', function (ev) {
+          var rect = svg.getBoundingClientRect();
+          var mx = ev.clientX - rect.left;
+          var my = ev.clientY - rect.top;
+          if (mx < margin.left || mx > width - margin.right) {
+            hideTip();
+            return;
+          }
+          var closest = 0;
+          var best = Infinity;
+          data.forEach(function (_, idx) {
+            var diff = Math.abs(getX(idx) - mx);
+            if (diff < best) {
+              best = diff;
+              closest = idx;
+            }
+          });
+          var item = data[closest];
+          var tx = getX(closest);
+          guide.setAttribute('x1', String(tx));
+          guide.setAttribute('x2', String(tx));
+          guide.setAttribute('opacity', '1');
+          dots.forEach(function (d) {
+            d.el.setAttribute('cx', String(tx));
+            d.el.setAttribute('cy', String(getY(item[d.key])));
+            d.el.setAttribute('opacity', '1');
+          });
+
+          var frag = document.createDocumentFragment();
+          var head = document.createElement('div');
+          head.className = 'font-semibold text-text-primary mb-1';
+          head.textContent = String(item[xKey] || '');
+          frag.appendChild(head);
+          configKeys.forEach(function (key, kIdx) {
+            var conf = config[key] || {};
+            var row = document.createElement('div');
+            row.className = 'flex items-center justify-between gap-4';
+            var left = document.createElement('span');
+            left.className = 'inline-flex items-center gap-1.5 text-text-secondary';
+            var sw = document.createElement('span');
+            sw.className = 'w-2 h-2 rounded-full shrink-0';
+            sw.style.backgroundColor = safeColor(conf.color, kIdx);
+            var nm = document.createElement('span');
+            nm.textContent = String(conf.label || key);
+            left.append(sw, nm);
+            var val = document.createElement('span');
+            val.className = 'font-mono font-semibold text-text-primary tabular-nums';
+            val.textContent = Math.round(Number(item[key] || 0)).toLocaleString();
+            row.append(left, val);
+            frag.appendChild(row);
+          });
+          tooltip.replaceChildren(frag);
+          tooltip.style.opacity = '1';
+
+          var tw = tooltip.offsetWidth || 160;
+          var th = tooltip.offsetHeight || 80;
+          var leftPos = tx + 14;
+          if (leftPos + tw > width) {
+            leftPos = Math.max(4, tx - tw - 14);
+          }
+          var topPos = Math.max(4, Math.min(height - th - 4, my - 36));
+          tooltip.style.left = leftPos + 'px';
+          tooltip.style.top = topPos + 'px';
+        });
+
+        svg.addEventListener('pointerleave', hideTip);
+      }
+    }
+
+    renderSvg();
+    if (typeof ResizeObserver !== 'undefined') {
+      var lastW = container.clientWidth;
+      var ro = new ResizeObserver(function () {
+        var w = container.clientWidth;
+        if (w > 0 && w !== lastW) {
+          lastW = w;
+          renderSvg();
+        }
+      });
+      ro.observe(container);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', hydrateFallbackChart);
+  } else {
+    setTimeout(hydrateFallbackChart, 0);
+  }
 })();
 </script>

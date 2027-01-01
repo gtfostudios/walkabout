@@ -6,6 +6,7 @@ use App\Core\Auth;
 use App\Core\Components\Alert;
 use App\Core\Components\Button;
 use App\Core\Components\ButtonGroup;
+use App\Core\Components\Chart;
 use App\Core\Components\Chip;
 use App\Core\Components\Dialog;
 use App\Core\Components\Drawer;
@@ -20,6 +21,7 @@ use App\Core\Components\StatusDot;
 use App\Core\Components\SwitchControl;
 use App\Core\Components\Table;
 use App\Core\Components\Tabs;
+use WalkaboutExt\BunyipDns\BunyipService;
 
 /**
  * Bunyip DNS workspace (/network).
@@ -70,6 +72,12 @@ $warnings = is_array($warnings ?? null) ? array_values(array_filter(array_map('s
 $error = isset($error) && is_string($error) ? trim($error) : '';
 
 $queries = is_array($queries ?? null) ? $queries : [];
+$derivedOverview = (!isset($querySeries) || !isset($topBlocked) || !isset($topClients))
+    ? BunyipService::summarizeOverviewQueries($queries)
+    : null;
+$querySeries = is_array($querySeries ?? null) ? $querySeries : ($derivedOverview['querySeries'] ?? []);
+$topBlocked = is_array($topBlocked ?? null) ? $topBlocked : ($derivedOverview['topBlocked'] ?? []);
+$topClients = is_array($topClients ?? null) ? $topClients : ($derivedOverview['topClients'] ?? []);
 $adlists = is_array($adlists ?? null) ? $adlists : [];
 $domainRules = is_array($domainRules ?? null) ? $domainRules : [];
 $dnsHosts = is_array($dnsHosts ?? null) ? $dnsHosts : [];
@@ -467,6 +475,125 @@ $clientState = [
         ],
     ], ['align' => 'center']) ?>
 
+    <!-- Overview Insights: Query Volume Chart + Top Blocked / Top Clients Strip -->
+    <div id="bunyip-overview-insights-region" class="flex flex-col gap-5">
+      <section class="flex flex-col gap-2.5" aria-label="DNS query volume">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <?= Icon::render('chart-bar', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+            <h2 class="text-sm font-bold text-text-primary tracking-tight">Query Volume</h2>
+            <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+            <span class="text-xs text-text-muted">Permitted vs blocked over recent queries</span>
+          </div>
+          <?php if ($querySeries !== []): ?>
+            <span class="text-xs text-text-muted tabular-nums"><?= count($querySeries) ?> intervals</span>
+          <?php endif; ?>
+        </div>
+
+        <div class="border-t border-b border-border-subtle py-4">
+          <?= Chart::render('area', $querySeries, [
+              'permitted' => ['label' => 'Permitted', 'color' => 'info'],
+              'blocked' => ['label' => 'Blocked', 'color' => 'danger'],
+          ], [
+              'id' => 'bunyip-query-volume-chart',
+              'height' => '220px',
+              'emptyText' => 'Not enough timestamped DNS queries yet to plot query volume.',
+              'minPoints' => 2,
+          ]) ?>
+        </div>
+      </section>
+
+      <section class="grid grid-cols-1 lg:grid-cols-2 gap-6" aria-label="Top blocked domains and active clients">
+        <!-- Top Blocked Domains -->
+        <div class="flex flex-col gap-2.5 min-w-0">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <?= Icon::render('shield-alert', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+              <h2 class="text-sm font-bold text-text-primary tracking-tight">Top Blocked Domains</h2>
+            </div>
+            <span class="text-xs text-text-muted tabular-nums">Top <?= count($topBlocked) ?></span>
+          </div>
+
+          <?php if ($topBlocked === []): ?>
+            <div class="border-t border-b border-border-subtle py-4 text-xs text-text-muted">
+              No blocked domains in the recent query window.
+            </div>
+          <?php else: ?>
+            <div class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+              <?php foreach ($topBlocked as $tb):
+                  $tbDomain = (string)($tb['domain'] ?? '');
+                  $tbCount = (int)($tb['count'] ?? 0);
+                  $tbShare = (float)($tb['share'] ?? 0.0);
+                  $tbHref = '/network?tab=overview&status=blocklist&q=' . rawurlencode($tbDomain);
+              ?>
+                <div class="py-2.5 px-1 flex items-center justify-between gap-3 transition-colors hover:bg-surface-raised/40">
+                  <a href="<?= e($tbHref) ?>"
+                     class="font-mono text-xs text-text-primary hover:text-accent truncate min-w-0 flex-1 transition-colors"
+                     data-tooltip="<?= e('Filter query log for ' . $tbDomain) ?>">
+                    <?= e($tbDomain) ?>
+                  </a>
+                  <div class="flex items-center gap-2 shrink-0 text-xs tabular-nums">
+                    <span class="font-semibold text-status-danger"><?= number_format($tbCount) ?></span>
+                    <span class="text-text-muted w-12 text-right"><?= number_format($tbShare, 1) ?>%</span>
+                  </div>
+                </div>
+              <?php endforeach; ?>
+            </div>
+          <?php endif; ?>
+        </div>
+
+        <!-- Top Clients -->
+        <div class="flex flex-col gap-2.5 min-w-0">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <?= Icon::render('users', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+              <h2 class="text-sm font-bold text-text-primary tracking-tight">Top Clients</h2>
+            </div>
+            <span class="text-xs text-text-muted tabular-nums">Top <?= count($topClients) ?></span>
+          </div>
+
+          <?php if ($topClients === []): ?>
+            <div class="border-t border-b border-border-subtle py-4 text-xs text-text-muted">
+              No client activity recorded in the recent query window.
+            </div>
+          <?php else: ?>
+            <div class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+              <?php foreach ($topClients as $tc):
+                  $tcClient = (string)($tc['client'] ?? '');
+                  $tcIp = (string)($tc['ip'] ?? '');
+                  $tcTotal = (int)($tc['total'] ?? 0);
+                  $tcBlocked = (int)($tc['blocked'] ?? 0);
+                  $tcShare = (float)($tc['share'] ?? 0.0);
+                  $tcFilterVal = $tcIp !== '' ? $tcIp : $tcClient;
+                  $tcHref = '/network?tab=overview&client=' . rawurlencode($tcFilterVal);
+              ?>
+                <div class="py-2.5 px-1 flex items-center justify-between gap-3 transition-colors hover:bg-surface-raised/40">
+                  <a href="<?= e($tcHref) ?>"
+                     class="flex items-center gap-2 min-w-0 flex-1 group"
+                     data-tooltip="<?= e('Filter query log for ' . ($tcClient !== '' ? $tcClient : $tcIp)) ?>">
+                    <span class="text-xs font-medium text-text-primary group-hover:text-accent truncate transition-colors">
+                      <?= e($tcClient !== '' ? $tcClient : $tcIp) ?>
+                    </span>
+                    <?php if ($tcIp !== '' && $tcClient !== $tcIp): ?>
+                      <span class="text-xs font-mono text-text-muted truncate hidden sm:inline"><?= e($tcIp) ?></span>
+                    <?php endif; ?>
+                  </a>
+                  <div class="flex items-center gap-2 shrink-0 text-xs tabular-nums">
+                    <span class="font-semibold text-text-primary"><?= number_format($tcTotal) ?></span>
+                    <?php if ($tcBlocked > 0): ?>
+                      <span class="text-status-danger"><?= number_format($tcBlocked) ?> blk</span>
+                    <?php else: ?>
+                      <span class="text-text-muted w-12 text-right"><?= number_format($tcShare, 1) ?>%</span>
+                    <?php endif; ?>
+                  </div>
+                </div>
+              <?php endforeach; ?>
+            </div>
+          <?php endif; ?>
+        </div>
+      </section>
+    </div>
+
     <!-- Recent DNS Query Log -->
     <section class="flex flex-col gap-3" aria-label="Recent DNS queries">
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -474,7 +601,18 @@ $clientState = [
           <?= Icon::render('search', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
           <h2 class="text-sm font-bold text-text-primary tracking-tight">Recent DNS Queries</h2>
           <span aria-hidden="true" class="text-xs text-text-muted">·</span>
-          <span class="text-xs text-text-muted tabular-nums"><?= count($queries) ?> shown</span>
+          <span id="bunyip-query-shown-count" class="text-xs text-text-muted tabular-nums"><?= count($queries) ?> shown</span>
+        </div>
+
+        <div class="flex items-center gap-3 ml-auto">
+          <span id="bunyip-query-autorefresh-status" class="text-xs text-text-muted tabular-nums hidden sm:inline" aria-live="polite">
+            Auto-refresh off
+          </span>
+          <?= SwitchControl::render('query_auto_refresh', [
+              'id' => 'bunyip-query-autorefresh',
+              'checked' => false,
+              'label' => 'Live (10s)',
+          ]) ?>
         </div>
       </div>
 
@@ -559,6 +697,7 @@ $clientState = [
         </form>
       <?php endif; ?>
 
+      <div id="bunyip-query-log-region">
       <?php if ($queries === []): ?>
         <?= EmptyState::render([
             'icon' => 'search',
@@ -609,19 +748,19 @@ $clientState = [
 
             $domainHtml = '<div class="flex flex-col min-w-0 max-w-md">'
                 . '<div class="flex items-center gap-1.5 min-w-0">'
-                . '<span class="font-mono text-xs font-medium text-text-primary truncate">' . e($qDomain !== '' ? $qDomain : '(empty)') . '</span>'
+                . '<span class="font-mono text-xs font-medium text-text-primary break-all">' . e($qDomain !== '' ? $qDomain : '(empty)') . '</span>'
                 . '<span class="text-xs font-mono text-text-muted shrink-0">' . e($qType) . '</span>'
                 . '</div>'
-                . ($qCname !== '' ? '<span class="text-xs font-mono text-text-muted truncate">CNAME ' . e($qCname) . '</span>' : '')
+                . ($qCname !== '' ? '<span class="text-xs font-mono text-text-muted break-all">CNAME ' . e($qCname) . '</span>' : '')
                 . '</div>';
 
             $clientDisplay = $qClientName !== '' && $qClientName !== $qClientIp
-                ? '<div class="flex flex-col min-w-0"><span class="text-xs font-medium text-text-primary truncate">' . e($qClientName) . '</span><span class="text-xs font-mono text-text-muted truncate">' . e($qClientIp) . '</span></div>'
-                : '<span class="text-xs font-mono text-text-secondary">' . e($qClientIp !== '' ? $qClientIp : 'Unknown') . '</span>';
+                ? '<div class="flex flex-col min-w-0 max-w-[14rem]"><span class="text-xs font-medium text-text-primary truncate">' . e($qClientName) . '</span><span class="text-xs font-mono text-text-muted truncate">' . e($qClientIp) . '</span></div>'
+                : '<span class="text-xs font-mono text-text-secondary break-all">' . e($qClientIp !== '' ? $qClientIp : 'Unknown') . '</span>';
 
             // Reserve Chip for blocked exception; keep normal permitted rows quiet text.
             $statusHtml = $qIsBlocked
-                ? Chip::render($qStatus !== '' ? $qStatus : 'Blocked', ['variant' => 'destructive', 'size' => 'sm'])
+                ? Chip::render($qStatus !== '' ? $qStatus : 'Blocked', ['variant' => 'error', 'size' => 'sm'])
                 : '<span class="text-xs text-text-secondary">' . e($qStatus !== '' ? $qStatus : 'Permitted') . '</span>';
 
             $replyParts = array_filter([$qReplyType, $qReplyMs]);
@@ -633,8 +772,8 @@ $clientState = [
 
             $cells = [
                 ['text' => '<span class="text-xs font-mono tabular-nums text-text-muted">' . e($qTime) . '</span>', 'options' => ['class' => 'whitespace-nowrap']],
-                ['text' => $domainHtml],
-                ['text' => $clientDisplay],
+                ['text' => $domainHtml, 'options' => ['class' => 'whitespace-normal max-w-md min-w-0']],
+                ['text' => $clientDisplay, 'options' => ['class' => 'whitespace-normal max-w-[14rem] min-w-0']],
                 ['text' => $statusHtml, 'options' => ['align' => 'center']],
                 ['text' => $replyHtml, 'options' => ['align' => 'right', 'class' => 'whitespace-nowrap']],
             ];
@@ -689,6 +828,7 @@ $clientState = [
         ]);
         ?>
       <?php endif; ?>
+      </div>
     </section>
 
   <?php elseif ($activeTab === 'blocklists'): ?>
@@ -886,7 +1026,7 @@ $clientState = [
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="text-sm font-mono font-semibold text-text-primary break-all"><?= e($rDomain) ?></span>
                   <?= Chip::render($rType === 'allow' ? 'Allow' : 'Deny', [
-                      'variant' => $rType === 'allow' ? 'success' : 'destructive',
+                      'variant' => $rType === 'allow' ? 'success' : 'error',
                       'size' => 'sm',
                   ]) ?>
                   <?= Chip::render($rKind === 'regex' ? 'Regex' : 'Exact', [
@@ -1160,6 +1300,13 @@ $clientState = [
         ]) ?>
       <?php else: ?>
         <?php
+        $reservedMacs = [];
+        foreach ($dhcpHosts as $resHost) {
+            if (is_array($resHost) && !empty($resHost['mac'])) {
+                $reservedMacs[strtolower(trim((string)$resHost['mac']))] = true;
+            }
+        }
+
         $leaseHeaders = [
             ['text' => 'Host'],
             ['text' => 'IP Address', 'options' => ['class' => 'whitespace-nowrap']],
@@ -1168,6 +1315,9 @@ $clientState = [
         ];
         if ($multiNode) {
             $leaseHeaders[] = ['text' => 'Node', 'options' => ['hideBelow' => 'xl', 'class' => 'whitespace-nowrap']];
+        }
+        if ($canAdmin) {
+            $leaseHeaders[] = ['text' => 'Actions', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']];
         }
 
         $leaseRows = [];
@@ -1178,16 +1328,20 @@ $clientState = [
             $lName = trim((string)($lease['name'] ?? ''));
             $lIp = trim((string)($lease['ip'] ?? ''));
             $lMac = trim((string)($lease['hwaddr'] ?? ''));
-            $lExp = $formatExpiry($lease['expires'] ?? null);
+            $rawExp = $lease['expires'] ?? null;
+            $lExp = $formatExpiry($rawExp);
             $lNode = trim((string)($lease['node_name'] ?? ''));
 
-            $hostCell = '<span class="text-xs font-medium text-text-primary">' . e($lName !== '' ? $lName : 'Unnamed device') . '</span>';
+            $isStaticLease = ($rawExp === null || $rawExp === '' || $rawExp === 0 || $rawExp === '0' || (is_numeric($rawExp) && (int)$rawExp <= 0))
+                || ($lMac !== '' && isset($reservedMacs[strtolower($lMac)]));
+
+            $hostCell = '<span class="text-xs font-medium text-text-primary break-words">' . e($lName !== '' ? $lName : 'Unnamed device') . '</span>';
             $ipCell = '<span class="text-xs font-mono tabular-nums text-text-secondary">' . e($lIp) . '</span>';
             $macCell = '<span class="text-xs font-mono text-text-muted">' . e($lMac !== '' ? $lMac : 'Unknown') . '</span>';
             $expCell = '<span class="text-xs font-mono tabular-nums text-text-muted">' . e($lExp) . '</span>';
 
             $cells = [
-                ['text' => $hostCell],
+                ['text' => $hostCell, 'options' => ['class' => 'whitespace-normal max-w-xs min-w-0']],
                 ['text' => $ipCell],
                 ['text' => $macCell],
                 ['text' => $expCell, 'options' => ['align' => 'right']],
@@ -1196,13 +1350,35 @@ $clientState = [
                 $cells[] = ['text' => '<span class="text-xs text-text-muted">' . e($lNode) . '</span>'];
             }
 
+            $mobileActionHtml = '';
+            if ($canAdmin) {
+                if (!$isStaticLease && $lMac !== '' && $lIp !== '') {
+                    $reserveBtn = Button::render('Reserve IP', [
+                        'variant' => 'secondary',
+                        'size' => 'sm',
+                        'icon' => Icon::render('lock', ['size' => 'xs']),
+                        'tooltip' => "Reserve IP\nPre-fill static DHCP reservation for " . ($lName !== '' ? $lName : $lIp),
+                        'attributes' => 'data-dialog-trigger="bunyip-dhcp-drawer" data-bunyip-reserve-lease="1" data-mac="' . e($lMac) . '" data-ip="' . e($lIp) . '" data-hostname="' . e($lName) . '"',
+                    ]);
+                    $cells[] = Table::actionsCell($reserveBtn, ['class' => 'w-px whitespace-nowrap']);
+                    $mobileActionHtml = $reserveBtn;
+                } else {
+                    $cells[] = Table::actionsCell('<span class="text-xs text-text-muted">Reserved</span>', ['class' => 'w-px whitespace-nowrap']);
+                }
+            }
+
+            $mobileDef = [
+                'primary' => $hostCell,
+                'trailing' => $ipCell,
+                'meta' => array_values(array_filter([$lMac, 'Expires ' . $lExp, $multiNode ? $lNode : ''])),
+            ];
+            if ($mobileActionHtml !== '') {
+                $mobileDef['actions'] = $mobileActionHtml;
+            }
+
             $leaseRows[] = [
                 'cells' => $cells,
-                'mobile' => [
-                    'primary' => $hostCell,
-                    'trailing' => $ipCell,
-                    'meta' => array_values(array_filter([$lMac, 'Expires ' . $lExp, $multiNode ? $lNode : ''])),
-                ],
+                'mobile' => $mobileDef,
             ];
         }
 
@@ -1236,7 +1412,7 @@ $clientState = [
                 'size' => 'sm',
                 'pill' => true,
                 'icon' => Icon::render('plus', ['size' => 'xs']),
-                'attributes' => 'data-bunyip-open-drawer="bunyip-dhcp-drawer"',
+                'attributes' => 'data-dialog-trigger="bunyip-dhcp-drawer" data-bunyip-reserve-clear="1"',
             ]) ?>
           </div>
         <?php endif; ?>
@@ -1256,7 +1432,7 @@ $clientState = [
                         'size' => 'sm',
                         'pill' => true,
                         'icon' => Icon::render('plus', ['size' => 'xs']),
-                        'attributes' => 'data-bunyip-open-drawer="bunyip-dhcp-drawer"',
+                        'attributes' => 'data-dialog-trigger="bunyip-dhcp-drawer" data-bunyip-reserve-clear="1"',
                     ]),
                 ]
                 : [],
@@ -1780,11 +1956,58 @@ $clientState = [
   }
 
   root.addEventListener('click', function (event) {
+    const reserveBtn = event.target.closest('[data-bunyip-reserve-lease]');
+    if (reserveBtn) {
+      const macInput = document.getElementById('bunyip-dhcp-mac');
+      const ipInput = document.getElementById('bunyip-dhcp-ip');
+      const hostInput = document.getElementById('bunyip-dhcp-hostname');
+      if (macInput instanceof HTMLInputElement) {
+        macInput.value = reserveBtn.getAttribute('data-mac') || '';
+      }
+      if (ipInput instanceof HTMLInputElement) {
+        ipInput.value = reserveBtn.getAttribute('data-ip') || '';
+      }
+      if (hostInput instanceof HTMLInputElement) {
+        hostInput.value = reserveBtn.getAttribute('data-hostname') || '';
+      }
+      // Core's [data-dialog-trigger] listener opens #bunyip-dhcp-drawer on document bubble;
+      // defer focus and fallback open so showModal() is never invoked twice.
+      setTimeout(function () {
+        const drawerEl = document.getElementById('bunyip-dhcp-drawer');
+        if (drawerEl && !drawerEl.open && typeof drawerEl.showModal === 'function') {
+          drawerEl.showModal();
+        }
+        if (hostInput instanceof HTMLInputElement) {
+          hostInput.focus();
+        }
+      }, 0);
+      return;
+    }
+
+    const reserveClearBtn = event.target.closest('[data-bunyip-reserve-clear]');
+    if (reserveClearBtn) {
+      ['bunyip-dhcp-mac', 'bunyip-dhcp-ip', 'bunyip-dhcp-hostname'].forEach(function (id) {
+        const el = document.getElementById(id);
+        if (el instanceof HTMLInputElement) el.value = '';
+      });
+      setTimeout(function () {
+        const drawerEl = document.getElementById('bunyip-dhcp-drawer');
+        if (drawerEl && !drawerEl.open && typeof drawerEl.showModal === 'function') {
+          drawerEl.showModal();
+        }
+        const macInput = document.getElementById('bunyip-dhcp-mac');
+        if (macInput instanceof HTMLInputElement) {
+          macInput.focus();
+        }
+      }, 0);
+      return;
+    }
+
     const drawerBtn = event.target.closest('[data-bunyip-open-drawer]');
     if (drawerBtn) {
       const drawerId = drawerBtn.getAttribute('data-bunyip-open-drawer') || '';
       const drawerEl = drawerId ? document.getElementById(drawerId) : null;
-      if (drawerEl && typeof drawerEl.showModal === 'function') {
+      if (drawerEl && !drawerEl.open && typeof drawerEl.showModal === 'function') {
         drawerEl.showModal();
         const firstInput = drawerEl.querySelector('input:not([type="hidden"]), select');
         if (firstInput) firstInput.focus();
@@ -1889,6 +2112,118 @@ $clientState = [
         notify(err instanceof Error ? err.message : 'Unable to toggle blocklist.', 'error');
       } finally {
         input.disabled = false;
+      }
+    });
+  }
+  // 4. 10-second Live Auto-Refresh toggle for Overview query log & insights (pauses when hidden).
+  const autoRefreshSwitch = document.getElementById('bunyip-query-autorefresh');
+  const autoRefreshStatus = document.getElementById('bunyip-query-autorefresh-status');
+  if (autoRefreshSwitch instanceof HTMLInputElement) {
+    const storageKey = 'bunyip_query_autorefresh';
+    const intervalMs = 10000;
+    let pollTimer = null;
+    let inFlight = false;
+
+    function setAutoStatus(text) {
+      if (autoRefreshStatus) {
+        autoRefreshStatus.textContent = text;
+      }
+    }
+
+    function stopPolling() {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    async function refreshOverviewOnce() {
+      if (inFlight || document.hidden || !autoRefreshSwitch.checked) {
+        return;
+      }
+      inFlight = true;
+      setAutoStatus('Refreshing...');
+      try {
+        const resp = await fetch(window.location.href, {
+          method: 'GET',
+          headers: { 'Accept': 'text/html' },
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        if (!resp.ok) {
+          throw new Error('HTTP ' + resp.status);
+        }
+        const html = await resp.text();
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        ['bunyip-overview-insights-region', 'bunyip-query-shown-count', 'bunyip-query-log-region'].forEach(function (id) {
+          const nextEl = doc.getElementById(id);
+          const curEl = document.getElementById(id);
+          if (nextEl && curEl) {
+            curEl.replaceWith(nextEl);
+          }
+        });
+        if (typeof window.initCharts === 'function') {
+          window.initCharts();
+        }
+        const now = new Date();
+        const stamp = now.toTimeString().slice(0, 8);
+        setAutoStatus('Live · updated ' + stamp);
+      } catch (_err) {
+        setAutoStatus('Live · retrying in 10s');
+      } finally {
+        inFlight = false;
+      }
+    }
+
+    function startPolling() {
+      stopPolling();
+      if (!autoRefreshSwitch.checked) {
+        setAutoStatus('Auto-refresh off');
+        return;
+      }
+      if (document.hidden) {
+        setAutoStatus('Paused (tab hidden)');
+        return;
+      }
+      setAutoStatus('Live · every 10s');
+      pollTimer = window.setInterval(refreshOverviewOnce, intervalMs);
+    }
+
+    try {
+      if (window.sessionStorage.getItem(storageKey) === '1') {
+        autoRefreshSwitch.checked = true;
+        autoRefreshSwitch.setAttribute('aria-checked', 'true');
+        startPolling();
+      }
+    } catch (_err) {
+      // Storage unavailable; stay off by default.
+    }
+
+    autoRefreshSwitch.addEventListener('change', function () {
+      const enabled = autoRefreshSwitch.checked;
+      autoRefreshSwitch.setAttribute('aria-checked', enabled ? 'true' : 'false');
+      try {
+        window.sessionStorage.setItem(storageKey, enabled ? '1' : '0');
+      } catch (_err) {
+        // Ignore storage restrictions.
+      }
+      if (enabled) {
+        startPolling();
+        refreshOverviewOnce();
+      } else {
+        stopPolling();
+        setAutoStatus('Auto-refresh off');
+      }
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      if (!autoRefreshSwitch.checked) return;
+      if (document.hidden) {
+        stopPolling();
+        setAutoStatus('Paused (tab hidden)');
+      } else {
+        startPolling();
+        refreshOverviewOnce();
       }
     });
   }

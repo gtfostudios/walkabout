@@ -769,12 +769,16 @@ final class VpnController extends Controller
         if ($this->jsonResponder !== null) {
             return true;
         }
-        $accept = strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? ''));
         $contentType = strtolower((string)($_SERVER['CONTENT_TYPE'] ?? $_SERVER['HTTP_CONTENT_TYPE'] ?? ''));
         $xhr = strtolower((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? ''));
-        return str_contains($accept, 'application/json')
-            || str_contains($contentType, 'application/json')
-            || $xhr === 'xmlhttprequest';
+        if (str_contains($contentType, 'application/json') || $xhr === 'xmlhttprequest') {
+            return true;
+        }
+        $accept = trim((string)($_SERVER['HTTP_ACCEPT'] ?? ''));
+        if ($accept !== '' && (new Request())->negotiateContentType(['text/html', 'application/json']) === 'application/json') {
+            return true;
+        }
+        return false;
     }
 
     /**

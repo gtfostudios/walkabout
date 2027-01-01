@@ -120,16 +120,22 @@ final class ChatController extends Controller
         $isAdmin = !empty($user['is_admin']);
         $query = $this->requestQuery();
 
-        // 2. Handle `?dm=<user_id>` quick-start shortcut
+        // 2. Handle `?dm=<user_id>` quick-start shortcut (and optional `&call=audio|video`)
         if (isset($query['dm']) && is_numeric($query['dm']) && (int)$query['dm'] > 0) {
             $targetUserId = (int)$query['dm'];
+            $rawCall = strtolower(trim((string)($query['call'] ?? '')));
+            $requestedCall = in_array($rawCall, ['audio', 'video'], true) ? $rawCall : '';
             try {
                 $thread = $this->service->findOrCreateDm($uid, $targetUserId);
                 if ($this->wantsJson()) {
-                    $this->emitJsonOk(['thread' => $thread]);
+                    $this->emitJsonOk(['thread' => $thread, 'requested_call' => $requestedCall !== '' ? $requestedCall : null]);
                     return;
                 }
-                $this->redirectTo('/chat?thread=' . (int)$thread['id']);
+                $dest = '/chat?thread=' . (int)$thread['id'];
+                if ($requestedCall !== '') {
+                    $dest .= '&start_call=' . $requestedCall;
+                }
+                $this->redirectTo($dest);
                 return;
             } catch (InvalidArgumentException|RuntimeException $e) {
                 $code = $this->normalizeErrorCode($e->getCode(), 400);
@@ -191,6 +197,8 @@ final class ChatController extends Controller
         $cooeeStatus = $this->service->config()->cooeeStatus(true);
         $canCall = ($isAdmin || $this->hasPriv('chat_calls')) && !empty($cooeeStatus['configured']);
         $csrfToken = $this->resolveCurrentCsrfToken();
+        $rawStartCall = strtolower(trim((string)($query['start_call'] ?? '')));
+        $autoStartCall = in_array($rawStartCall, ['audio', 'video'], true) ? $rawStartCall : '';
 
         $viewData = [
             'title' => 'Chat',
@@ -205,6 +213,7 @@ final class ChatController extends Controller
             'extraParticipants' => $extraParticipants,
             'cooeeStatus' => $cooeeStatus,
             'canCall' => $canCall,
+            'autoStartCall' => $autoStartCall,
             'csrfToken' => $csrfToken,
         ];
 
@@ -287,9 +296,10 @@ final class ChatController extends Controller
         $threadId = (int)($params['id'] ?? 0);
         $query = $this->requestQuery();
         $afterId = isset($query['after_id']) && is_numeric($query['after_id']) ? max(0, (int)$query['after_id']) : 0;
+        $search = trim((string)($query['q'] ?? ''));
 
         try {
-            $messages = $this->service->listMessages($threadId, (int)$user['id'], $afterId);
+            $messages = $this->service->listMessages($threadId, (int)$user['id'], $afterId, 100, $search);
             $activeCall = $this->service->activeCallForThread($threadId);
             $this->emitJsonOk([
                 'messages' => $messages,
@@ -301,7 +311,7 @@ final class ChatController extends Controller
     }
 
     /**
-     * POST /api/chat/threads/{id}/messages (`body`)
+     * POST /api/chat/threads/{id}/messages (`body`, optional `reply_to_id`)
      *
      * @param array<string, string> $params
      */
@@ -317,9 +327,11 @@ final class ChatController extends Controller
 
         $body = $this->requestBody();
         $text = (string)($body['body'] ?? '');
+        $rawReplyId = $body['reply_to_id'] ?? null;
+        $replyToId = is_numeric($rawReplyId) && (int)$rawReplyId > 0 ? (int)$rawReplyId : null;
 
         try {
-            $message = $this->service->sendMessage($threadId, (int)$user['id'], $text);
+            $message = $this->service->sendMessage($threadId, (int)$user['id'], $text, $replyToId);
             if ($this->wantsJson()) {
                 $this->emitJsonOk(['message' => $message]);
                 return;
@@ -327,6 +339,34 @@ final class ChatController extends Controller
             $this->redirectTo($fallback);
         } catch (InvalidArgumentException|RuntimeException $e) {
             $this->handleMutationError($e, $fallback);
+        }
+    }
+
+    /**
+     * POST /api/chat/messages/{id}/edit (`body`)
+     *
+     * @param array<string, string> $params
+     */
+    public function editMessage(array $params = []): void
+    {
+        $messageId = (int)($params['id'] ?? 0);
+        $user = $this->requireChatUser();
+        if ($user === null || !$this->requireCsrf('/chat')) {
+            return;
+        }
+
+        $body = $this->requestBody();
+        $text = (string)($body['body'] ?? '');
+
+        try {
+            $message = $this->service->editMessage($messageId, (int)$user['id'], $text);
+            if ($this->wantsJson()) {
+                $this->emitJsonOk(['message' => $message]);
+                return;
+            }
+            $this->redirectTo('/chat?thread=' . (int)$message['thread_id']);
+        } catch (InvalidArgumentException|RuntimeException $e) {
+            $this->handleMutationError($e, '/chat');
         }
     }
 

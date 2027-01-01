@@ -288,6 +288,9 @@ final class BunyipService
             'summary' => $emptySummary,
             'blocking' => $emptyBlocking,
             'queries' => [],
+            'querySeries' => [],
+            'topBlocked' => [],
+            'topClients' => [],
             'adlists' => [],
             'domainRules' => [],
             'dnsHosts' => [],
@@ -336,8 +339,22 @@ final class BunyipService
             $result['blocking'] = $sb['blocking'];
             array_push($warnings, ...$sb['warnings']);
 
-            $qRes = $coordinator->fetchQueries($filters);
-            $result['queries'] = $qRes['queries'];
+            $displayLimit = max(10, min(500, (int)($filters['limit'] ?? 50)));
+            $hasFilter = trim((string)($filters['q'] ?? '')) !== ''
+                || trim((string)($filters['client'] ?? '')) !== ''
+                || (string)($filters['status'] ?? 'all') !== 'all';
+            $fetchFilters = $filters;
+            if (!$hasFilter && $displayLimit < 200) {
+                $fetchFilters['limit'] = 200;
+            }
+
+            $qRes = $coordinator->fetchQueries($fetchFilters);
+            $allOverviewQueries = $qRes['queries'];
+            $result['queries'] = array_slice($allOverviewQueries, 0, $displayLimit);
+            $overviewAnalytics = self::summarizeOverviewQueries($allOverviewQueries);
+            $result['querySeries'] = $overviewAnalytics['querySeries'];
+            $result['topBlocked'] = $overviewAnalytics['topBlocked'];
+            $result['topClients'] = $overviewAnalytics['topClients'];
             array_push($warnings, ...$qRes['warnings']);
         } elseif ($activeTab === 'blocklists') {
             $bl = $coordinator->fetchBlocklistsAndRules();
@@ -360,6 +377,176 @@ final class BunyipService
 
         $result['warnings'] = array_values(array_unique($warnings));
         return $result;
+    }
+
+    /**
+     * Derive timeseries query volume, top blocked domains, and top active clients
+     * from a loaded sample of normalized Bunyip DNS query rows.
+     *
+     * @param list<array<string, mixed>> $queries
+     * @return array{
+     *   querySeries: list<array{bucket: string, permitted: int, blocked: int}>,
+     *   topBlocked: list<array{domain: string, count: int, share: float}>,
+     *   topClients: list<array{client: string, ip: string, total: int, blocked: int, share: float}>
+     * }
+     */
+    public static function summarizeOverviewQueries(array $queries): array
+    {
+        if ($queries === []) {
+            return [
+                'querySeries' => [],
+                'topBlocked' => [],
+                'topClients' => [],
+            ];
+        }
+
+        // 1. Aggregate top blocked domains, top clients, and valid timestamps in one pass.
+        $blockedCounts = [];
+        $totalBlocked = 0;
+        $clientStats = [];
+        $totalClientsQueries = 0;
+        $timestamps = [];
+
+        foreach ($queries as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $isBlocked = !empty($row['is_blocked']);
+            $domain = trim((string)($row['domain'] ?? ''));
+            $clientIp = trim((string)($row['client_ip'] ?? ''));
+            $clientName = trim((string)($row['client_name'] ?? ''));
+            $ts = is_numeric($row['time'] ?? null) ? (int)floor((float)$row['time']) : 0;
+            if ($ts > 0) {
+                $timestamps[] = ['ts' => $ts, 'blocked' => $isBlocked];
+            }
+
+            if ($isBlocked) {
+                $totalBlocked++;
+                if ($domain !== '') {
+                    $blockedCounts[$domain] = ($blockedCounts[$domain] ?? 0) + 1;
+                }
+            }
+
+            $clientKey = $clientIp !== '' ? $clientIp : $clientName;
+            if ($clientKey !== '') {
+                $totalClientsQueries++;
+                if (!isset($clientStats[$clientKey])) {
+                    $clientStats[$clientKey] = [
+                        'client' => ($clientName !== '' && $clientName !== $clientIp) ? $clientName : $clientKey,
+                        'ip' => $clientIp !== '' ? $clientIp : $clientKey,
+                        'total' => 0,
+                        'blocked' => 0,
+                    ];
+                } elseif ($clientName !== '' && $clientName !== $clientIp && $clientStats[$clientKey]['client'] === $clientStats[$clientKey]['ip']) {
+                    $clientStats[$clientKey]['client'] = $clientName;
+                }
+                $clientStats[$clientKey]['total']++;
+                if ($isBlocked) {
+                    $clientStats[$clientKey]['blocked']++;
+                }
+            }
+        }
+
+        // 2. Sort top blocked domains (count DESC, domain ASC) and cap at 5.
+        uksort($blockedCounts, static function (string $a, string $b) use ($blockedCounts): int {
+            $cmp = $blockedCounts[$b] <=> $blockedCounts[$a];
+            return $cmp !== 0 ? $cmp : strcmp($a, $b);
+        });
+        $topBlocked = [];
+        foreach (array_slice($blockedCounts, 0, 5, true) as $dom => $cnt) {
+            $topBlocked[] = [
+                'domain' => $dom,
+                'count' => $cnt,
+                'share' => $totalBlocked > 0 ? round(($cnt * 100.0) / $totalBlocked, 1) : 0.0,
+            ];
+        }
+
+        // 3. Sort top clients (total DESC, client ASC) and cap at 5.
+        $clientList = array_values($clientStats);
+        usort($clientList, static function (array $a, array $b): int {
+            $cmp = $b['total'] <=> $a['total'];
+            return $cmp !== 0 ? $cmp : strcmp($a['client'], $b['client']);
+        });
+        $topClients = [];
+        foreach (array_slice($clientList, 0, 5) as $cl) {
+            $topClients[] = [
+                'client' => $cl['client'],
+                'ip' => $cl['ip'],
+                'total' => $cl['total'],
+                'blocked' => $cl['blocked'],
+                'share' => $totalClientsQueries > 0 ? round(($cl['total'] * 100.0) / $totalClientsQueries, 1) : 0.0,
+            ];
+        }
+
+        // 4. Bucket timestamps into chronological slices for Chart::render('area').
+        $querySeries = [];
+        if ($timestamps !== []) {
+            $minTs = PHP_INT_MAX;
+            $maxTs = 0;
+            foreach ($timestamps as $t) {
+                if ($t['ts'] < $minTs) {
+                    $minTs = $t['ts'];
+                }
+                if ($t['ts'] > $maxTs) {
+                    $maxTs = $t['ts'];
+                }
+            }
+            $span = max(0, $maxTs - $minTs);
+            if ($span <= 900) {
+                $step = 60;
+                $fmt = 'H:i';
+            } elseif ($span <= 7200) {
+                $step = 300;
+                $fmt = 'H:i';
+            } elseif ($span <= 43200) {
+                $step = 1800;
+                $fmt = 'H:i';
+            } elseif ($span <= 86400) {
+                $step = 3600;
+                $fmt = 'H:00';
+            } else {
+                $step = 7200;
+                $fmt = 'M j H:00';
+            }
+
+            $buckets = [];
+            $startSlot = (int)(floor($minTs / $step) * $step);
+            $endSlot = (int)(floor($maxTs / $step) * $step);
+            // Fill contiguous empty buckets only when total slots stay compact (<= 24 points).
+            $slotCount = $step > 0 ? (int)(($endSlot - $startSlot) / $step) + 1 : 1;
+            if ($slotCount >= 2 && $slotCount <= 24) {
+                for ($slot = $startSlot; $slot <= $endSlot; $slot += $step) {
+                    $buckets[$slot] = ['permitted' => 0, 'blocked' => 0];
+                }
+            }
+
+            foreach ($timestamps as $t) {
+                $slot = (int)(floor($t['ts'] / $step) * $step);
+                if (!isset($buckets[$slot])) {
+                    $buckets[$slot] = ['permitted' => 0, 'blocked' => 0];
+                }
+                if ($t['blocked']) {
+                    $buckets[$slot]['blocked']++;
+                } else {
+                    $buckets[$slot]['permitted']++;
+                }
+            }
+            ksort($buckets);
+
+            foreach ($buckets as $slot => $counts) {
+                $querySeries[] = [
+                    'bucket' => date($fmt, $slot),
+                    'permitted' => $counts['permitted'],
+                    'blocked' => $counts['blocked'],
+                ];
+            }
+        }
+
+        return [
+            'querySeries' => $querySeries,
+            'topBlocked' => $topBlocked,
+            'topClients' => $topClients,
+        ];
     }
 
     // -------------------------------------------------------------------------
