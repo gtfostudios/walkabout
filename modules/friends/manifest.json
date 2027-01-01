@@ -2,6 +2,7 @@
   "slug": "friends",
   "name": "Friends",
   "version": "0.2.0",
+  "status": "preview",
   "license": "MIT",
   "enabled": true,
   "requires": {

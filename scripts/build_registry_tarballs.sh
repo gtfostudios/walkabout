@@ -397,12 +397,21 @@ for slug, mod_dir, manifest in discovered:
     ).strip()
     license_id = str(manifest.get("license") or "MIT").strip()
     setup_cmd = str(manifest.get("setup_command") or "").strip()
+    status_raw = str(manifest.get("status") or "stable").strip().lower()
+    if status_raw not in ("stable", "preview"):
+        sys.exit(f"Error: invalid status {status_raw!r} in modules/{slug}/manifest.json (expected 'stable' or 'preview')")
+    prov = manifest.get("provision") if isinstance(manifest.get("provision"), dict) else {}
+    has_os_deps = bool(
+        prov.get("packages") or prov.get("gtfo_packages") or prov.get("capabilities")
+    )
 
     registry_modules.append(
         {
             "slug": slug,
             "name": str(manifest["name"]).strip(),
             "version": version,
+            "status": status_raw,
+            "has_os_deps": has_os_deps,
             "license": license_id,
             "path": f"modules/{slug}",
             "tarball_url": f"{effective_base_url}{filename}",
