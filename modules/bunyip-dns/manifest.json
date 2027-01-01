@@ -2,19 +2,40 @@
   "slug": "bunyip-dns",
   "name": "Bunyip DNS",
   "version": "0.2.0",
-  "status": "preview",
+  "status": "stable",
+  "has_os_deps": true,
   "license": "MIT",
   "enabled": true,
   "requires": {
-    "core": ">=0.3.0",
-    "php_extensions": ["pdo", "curl"],
+    "core": ">=0.5.0",
+    "php_extensions": ["pdo", "curl", "json"],
     "extensions": [],
-    "bins": [],
-    "services": ["bunyip-dns"]
+    "bins": {
+      "local": ["bunyip-dns"],
+      "remote": []
+    },
+    "services": {
+      "local": ["bunyip-dns"],
+      "remote": []
+    }
   },
   "provision": {
-    "local_platforms": ["linux"],
-    "remote_platforms": ["linux", "windows"],
+    "schema_version": 2,
+    "platforms": {
+      "linux": {
+        "local": "supported",
+        "remote": "supported",
+        "capabilities": ["dns", "dhcp", "blocklists"]
+      },
+      "windows": {
+        "local": "unsupported",
+        "remote": "supported"
+      },
+      "macos": {
+        "local": "unsupported",
+        "remote": "supported"
+      }
+    },
     "gtfo_packages": ["bunyip-dns"],
     "capabilities": [
       {
@@ -47,7 +68,7 @@
     ]
   },
   "uninstall": {
-    "tables": [],
+    "tables": ["bunyip_nodes", "bunyip_settings"],
     "config_files": ["bunyip_dns.php"],
     "setting_prefixes": ["bunyip_"],
     "storage_paths": [],
@@ -58,8 +79,14 @@
   "bootstrap": "bootstrap.php",
   "routes": "routes.php",
   "views_dir": "views",
+  "migrations_dir": "migrations",
   "cli": "cli.php",
   "setup_command": "walkabout bunyip-dns setup",
+  "nav_url": "/network",
+  "settings_route": "/network/settings",
+  "menu_section": "main",
+  "folder_slug": "infrastructure",
+  "sort_order": 40,
   "menu": {
     "section": "main",
     "folder": "infrastructure",
@@ -70,8 +97,33 @@
     "name": "Bunyip DNS",
     "description": "Live DNS query log, blocklists, local DNS records, and DHCP device management powered by Bunyip DNS.",
     "category": "infrastructure",
+    "nav_url": "/network",
     "route_prefixes": ["/network", "/api/bunyip"],
-    "privileges": ["access_network", "network_super_admin"],
-    "sort_order": 20
+    "settings_route": "/network/settings",
+    "privileges": [
+      {
+        "slug": "access_network",
+        "name": "View Network DNS & DHCP",
+        "description": "View Bunyip DNS dashboard metrics, query log, blocklists, local DNS records, and DHCP leases."
+      },
+      {
+        "slug": "network_super_admin",
+        "name": "Manage Bunyip DNS",
+        "description": "Toggle ad-blocking, manage blocklists, allow/deny rules, local DNS hosts, CNAMEs, DHCP reservations, and DNS nodes."
+      }
+    ],
+    "privilege_specs": [
+      {
+        "slug": "access_network",
+        "name": "View Network DNS & DHCP",
+        "description": "View Bunyip DNS dashboard metrics, query log, blocklists, local DNS records, and DHCP leases."
+      },
+      {
+        "slug": "network_super_admin",
+        "name": "Manage Bunyip DNS",
+        "description": "Toggle ad-blocking, manage blocklists, allow/deny rules, local DNS hosts, CNAMEs, DHCP reservations, and DNS nodes."
+      }
+    ],
+    "sort_order": 40
   }
 }

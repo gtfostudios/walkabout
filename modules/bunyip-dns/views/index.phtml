@@ -1,13 +1,1896 @@
 <?php
-/** @var string $mode */
-/** @var string $apiUrl */
+
+declare(strict_types=1);
+
+use App\Core\Auth;
+use App\Core\Components\Alert;
+use App\Core\Components\Button;
+use App\Core\Components\ButtonGroup;
+use App\Core\Components\Chip;
+use App\Core\Components\Dialog;
+use App\Core\Components\Drawer;
+use App\Core\Components\EmptyState;
+use App\Core\Components\Icon;
+use App\Core\Components\Input;
+use App\Core\Components\ModuleHeader;
+use App\Core\Components\NativeSelect;
+use App\Core\Components\SearchField;
+use App\Core\Components\Stat;
+use App\Core\Components\StatusDot;
+use App\Core\Components\SwitchControl;
+use App\Core\Components\Table;
+use App\Core\Components\Tabs;
+
+/**
+ * Bunyip DNS workspace (/network).
+ * Option 3 hairline layout with underline tabs: overview, blocklists, dns, dhcp.
+ *
+ * @var string $activeTab
+ * @var bool $isAdmin
+ * @var bool $canAdmin
+ * @var bool $canView
+ * @var string $csrfToken
+ * @var array{ok?: bool, mode?: string, missing?: list<string>} $prereqs
+ * @var string $mode
+ * @var bool $hasNodes
+ * @var int $totalNodesCount
+ * @var list<array<string, mixed>> $nodes
+ * @var array<string, mixed> $settings
+ * @var array<string, mixed> $summary
+ * @var array<string, mixed> $blocking
+ * @var array<string, mixed> $filters
+ * @var list<string> $warnings
+ * @var string|null $error
+ * @var list<array<string, mixed>> $queries
+ * @var list<array<string, mixed>> $adlists
+ * @var list<array<string, mixed>> $domainRules
+ * @var list<array<string, mixed>> $dnsHosts
+ * @var list<array<string, mixed>> $cnameRecords
+ * @var string $dnsDomain
+ * @var bool $vpnDnsSyncEnabled
+ * @var string $vpnDnsDomain
+ * @var list<array<string, mixed>> $dhcpLeases
+ * @var list<array<string, mixed>> $dhcpHosts
+ * @var list<array<string, mixed>> $networkDevices
+ */
+$validTabs = ['overview', 'blocklists', 'dns', 'dhcp'];
+$activeTab = isset($activeTab) && in_array($activeTab, $validTabs, true) ? $activeTab : 'overview';
+$isAdmin = isset($isAdmin) ? (bool)$isAdmin : Auth::isAdmin();
+$canAdmin = isset($canAdmin) ? (bool)$canAdmin : $isAdmin;
+$csrfToken = (string)($csrfToken ?? csrf_token());
+$prereqs = is_array($prereqs ?? null) ? $prereqs : ['ok' => true, 'mode' => 'local', 'missing' => []];
+$hasNodes = !empty($hasNodes);
+$totalNodesCount = isset($totalNodesCount) ? (int)$totalNodesCount : count(is_array($nodes ?? null) ? $nodes : []);
+$nodes = is_array($nodes ?? null) ? $nodes : [];
+$settings = is_array($settings ?? null) ? $settings : [];
+$summary = is_array($summary ?? null) ? $summary : [];
+$blocking = is_array($blocking ?? null) ? $blocking : ['enabled' => false, 'status' => 'disabled', 'timer' => null];
+$filters = is_array($filters ?? null) ? $filters : ['q' => '', 'status' => 'all', 'client' => '', 'limit' => 50];
+$warnings = is_array($warnings ?? null) ? array_values(array_filter(array_map('strval', $warnings))) : [];
+$error = isset($error) && is_string($error) ? trim($error) : '';
+
+$queries = is_array($queries ?? null) ? $queries : [];
+$adlists = is_array($adlists ?? null) ? $adlists : [];
+$domainRules = is_array($domainRules ?? null) ? $domainRules : [];
+$dnsHosts = is_array($dnsHosts ?? null) ? $dnsHosts : [];
+$cnameRecords = is_array($cnameRecords ?? null) ? $cnameRecords : [];
+$dnsDomain = trim((string)($dnsDomain ?? ''));
+$vpnDnsSyncEnabled = !empty($vpnDnsSyncEnabled);
+$vpnDnsDomain = trim((string)($vpnDnsDomain ?? ($settings['vpn_dns_domain'] ?? 'vpn.lan')));
+$dhcpLeases = is_array($dhcpLeases ?? null) ? $dhcpLeases : [];
+$dhcpHosts = is_array($dhcpHosts ?? null) ? $dhcpHosts : [];
+$networkDevices = is_array($networkDevices ?? null) ? $networkDevices : [];
+
+$enabledNodes = array_values(array_filter($nodes, static fn ($n): bool => is_array($n) && !empty($n['is_enabled'])));
+$multiNode = count($enabledNodes) > 1;
+
+// Summary metrics with safe defaults.
+$totalQueries = (int)($summary['total_queries'] ?? 0);
+$blockedQueries = (int)($summary['blocked_queries'] ?? 0);
+$percentBlocked = (float)($summary['percent_blocked'] ?? 0.0);
+$cachedQueries = (int)($summary['cached_queries'] ?? 0);
+$forwardedQueries = (int)($summary['forwarded_queries'] ?? 0);
+$activeClients = (int)($summary['active_clients'] ?? 0);
+$domainsBeingBlocked = (int)($summary['domains_being_blocked'] ?? 0);
+$dhcpLeasesCount = (int)($summary['dhcp_leases_count'] ?? count($dhcpLeases));
+$nodesOnline = (int)($summary['nodes_online'] ?? 0);
+$nodesTotal = (int)($summary['nodes_total'] ?? count($enabledNodes));
+
+$blockingEnabled = !empty($blocking['enabled']);
+$blockingTimer = isset($blocking['timer']) && is_numeric($blocking['timer']) ? (int)$blocking['timer'] : 0;
+
+$filterQ = trim((string)($filters['q'] ?? ''));
+$filterStatus = (string)($filters['status'] ?? 'all');
+if (!in_array($filterStatus, ['all', 'blocklist', 'permitted'], true)) {
+    $filterStatus = 'all';
+}
+$filterClient = trim((string)($filters['client'] ?? ''));
+$filterLimit = (int)($filters['limit'] ?? 50);
+if (!in_array($filterLimit, [25, 50, 100, 200], true)) {
+    $filterLimit = 50;
+}
+$hasActiveQueryFilters = ($filterQ !== '' || $filterStatus !== 'all' || $filterClient !== '' || $filterLimit !== 50);
+
+// Delegated network_super_admin (non-global admin) still gets the top-right Settings gear icon.
+$headerActions = '';
+if ($canAdmin && !Auth::isAdmin()) {
+    $headerActions = Button::render('', [
+        'href' => '/network/settings',
+        'variant' => 'secondary',
+        'size' => 'icon-sm',
+        'icon' => Icon::render('settings', ['size' => 'sm']),
+        'tooltip' => "Bunyip DNS Settings\nConfigure nodes and VPN DNS sync",
+    ]);
+}
+
+$formatTimestamp = static function (mixed $ts): string {
+    if ($ts === null || $ts === '' || $ts === 0 || $ts === '0') {
+        return 'Unknown';
+    }
+    if (is_numeric($ts)) {
+        $epoch = (int)$ts;
+        if ($epoch <= 0) {
+            return 'Unknown';
+        }
+        if (date('Y-m-d', $epoch) === date('Y-m-d')) {
+            return date('H:i:s', $epoch);
+        }
+        return date('M j H:i', $epoch);
+    }
+    return format_human_date((string)$ts);
+};
+
+$formatExpiry = static function (mixed $exp): string {
+    if ($exp === null || $exp === '' || $exp === 0 || $exp === '0') {
+        return 'Static / Infinite';
+    }
+    if (is_numeric($exp)) {
+        $epoch = (int)$exp;
+        if ($epoch <= 0) {
+            return 'Static / Infinite';
+        }
+        $remaining = $epoch - time();
+        if ($remaining <= 0) {
+            return 'Expired';
+        }
+        if ($remaining < 3600) {
+            return 'in ' . max(1, (int)floor($remaining / 60)) . 'm';
+        }
+        if ($remaining < 86400) {
+            return 'in ' . (int)floor($remaining / 3600) . 'h ' . (int)floor(($remaining % 3600) / 60) . 'm';
+        }
+        return 'in ' . (int)floor($remaining / 86400) . 'd';
+    }
+    return (string)$exp;
+};
+
+$formatPauseRemaining = static function (int $seconds): string {
+    if ($seconds <= 0) {
+        return '';
+    }
+    if ($seconds < 60) {
+        return $seconds . 's remaining';
+    }
+    $mins = (int)ceil($seconds / 60);
+    if ($mins < 60) {
+        return $mins . 'm remaining';
+    }
+    $hours = (int)floor($mins / 60);
+    $remMins = $mins % 60;
+    return $remMins > 0 ? $hours . 'h ' . $remMins . 'm remaining' : $hours . 'h remaining';
+};
+
+$roleLabel = static function (string $role): string {
+    return match (strtolower($role)) {
+        'primary' => 'Primary',
+        'secondary' => 'Secondary',
+        default => 'Standalone',
+    };
+};
+
+$roleVariant = static function (string $role): string {
+    return match (strtolower($role)) {
+        'primary' => 'tonal',
+        'secondary' => 'secondary',
+        default => 'outline',
+    };
+};
+
+$currentOverviewReturnUrl = '/network?tab=overview'
+    . ($filterQ !== '' ? '&q=' . rawurlencode($filterQ) : '')
+    . ($filterStatus !== 'all' ? '&status=' . rawurlencode($filterStatus) : '')
+    . ($filterClient !== '' ? '&client=' . rawurlencode($filterClient) : '')
+    . ($filterLimit !== 50 ? '&limit=' . $filterLimit : '');
+
+$clientState = [
+    'csrfToken' => $csrfToken,
+    'activeTab' => $activeTab,
+    'canAdmin' => $canAdmin,
+    'returnTo' => $currentOverviewReturnUrl,
+];
 ?>
-<h1>Bunyip DNS</h1>
-<div class="card">
-  <p>Live DNS query log, blocklists, local DNS records, and DHCP device management powered by <strong>Bunyip DNS</strong>.</p>
-  <?php if (!empty($apiUrl)): ?>
-    <p class="muted">Connected (<?= htmlspecialchars($mode, ENT_QUOTES, 'UTF-8') ?>): <code><?= htmlspecialchars($apiUrl, ENT_QUOTES, 'UTF-8') ?></code></p>
-  <?php else: ?>
-    <p class="muted">Run <code>walkabout bunyip-dns setup</code> to connect a local or remote <code>bunyip-dns</code> daemon.</p>
+
+<?= ModuleHeader::render([
+    'title' => 'Bunyip DNS',
+    'subtitle' => 'DNS filtering, local records, and DHCP management',
+    'icon' => 'globe',
+    'flush' => true,
+    'module' => 'bunyip-dns',
+    'settings_href' => '/network/settings',
+    'actions' => $headerActions,
+]) ?>
+
+<div id="bunyip-network-root"
+     class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-5"
+     data-bunyip-state="<?= e(json_encode($clientState, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}') ?>">
+
+  <?php if ($totalNodesCount > 0): ?>
+    <?= Tabs::render([
+        [
+            'value' => 'overview',
+            'label' => 'Overview',
+            'href' => '/network?tab=overview',
+            'icon' => Icon::render('globe', ['size' => 'sm']),
+        ],
+        [
+            'value' => 'blocklists',
+            'label' => 'Blocklists',
+            'href' => '/network?tab=blocklists',
+            'icon' => Icon::render('shield', ['size' => 'sm']),
+        ],
+        [
+            'value' => 'dns',
+            'label' => 'Local DNS',
+            'href' => '/network?tab=dns',
+            'icon' => Icon::render('file-text', ['size' => 'sm']),
+        ],
+        [
+            'value' => 'dhcp',
+            'label' => 'DHCP',
+            'href' => '/network?tab=dhcp',
+            'icon' => Icon::render('server', ['size' => 'sm']),
+        ],
+    ], $activeTab, ['variant' => 'line', 'compact' => true]) ?>
+  <?php endif; ?>
+
+  <?php if ($error !== ''): ?>
+    <?= Alert::render(['variant' => 'destructive', 'compact' => true, 'dismissible' => true, 'description' => $error]) ?>
+  <?php endif; ?>
+
+  <?php if ($warnings !== []): ?>
+    <?= Alert::render(['variant' => 'warning', 'compact' => true, 'dismissible' => true, 'description' => implode(' ', $warnings)]) ?>
+  <?php endif; ?>
+
+  <?php if (!($prereqs['ok'] ?? true)):
+      $missingList = array_values(array_filter(array_map('strval', (array)($prereqs['missing'] ?? []))));
+      $missingDetail = $missingList !== [] ? 'Missing: ' . implode(', ', $missingList) . '. ' : '';
+  ?>
+    <?= Alert::render([
+        'variant' => 'warning',
+        'compact' => true,
+        'title' => 'Local Prerequisites Missing',
+        'description' => $missingDetail . 'Run walkabout module provision bunyip-dns for a local daemon, or configure a remote Bunyip DNS node in Settings.',
+    ]) ?>
+  <?php endif; ?>
+
+  <?php if ($totalNodesCount === 0): ?>
+    <?= EmptyState::render([
+        'icon' => 'globe',
+        'title' => 'No Bunyip DNS Nodes Configured',
+        'description' => $canAdmin
+            ? 'Connect a local Bunyip DNS daemon or primary and secondary HA nodes in Settings to view query logs, manage blocklists, and edit local DNS or DHCP records.'
+            : 'Your administrator has not configured a Bunyip DNS node yet. Check back once a node is connected.',
+        'actions' => $canAdmin
+            ? [
+                Button::render('Configure Bunyip DNS', [
+                    'href' => '/network/settings',
+                    'variant' => 'primary',
+                    'size' => 'sm',
+                    'pill' => true,
+                    'icon' => Icon::render('settings', ['size' => 'sm']),
+                ]),
+            ]
+            : [],
+    ]) ?>
+  <?php elseif (!$hasNodes): ?>
+    <?= EmptyState::render([
+        'icon' => 'server',
+        'title' => 'All Bunyip DNS Nodes Are Disabled',
+        'description' => $canAdmin
+            ? 'Enable at least one configured Bunyip DNS node in Settings to inspect live DNS metrics, blocklists, and DHCP leases.'
+            : 'All configured Bunyip DNS nodes are currently disabled by an administrator.',
+        'actions' => $canAdmin
+            ? [
+                Button::render('Open Settings', [
+                    'href' => '/network/settings',
+                    'variant' => 'primary',
+                    'size' => 'sm',
+                    'pill' => true,
+                    'icon' => Icon::render('settings', ['size' => 'sm']),
+                ]),
+            ]
+            : [],
+    ]) ?>
+  <?php elseif ($activeTab === 'overview'): ?>
+    <!-- Slim Hairline Node Health Strip (below header/tabs, never inside ModuleHeader) -->
+    <section class="flex flex-col gap-2" aria-label="Bunyip DNS node health">
+      <div class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+        <?php foreach ($enabledNodes as $node):
+            $nodeName = trim((string)($node['name'] ?? 'Bunyip Node'));
+            $nodeRole = (string)($node['role'] ?? 'standalone');
+            $nodeOnline = !empty($node['online']);
+            $nodeVersion = trim((string)($node['version'] ?? ''));
+            $nodeLatency = isset($node['latency_ms']) && is_numeric($node['latency_ms']) ? (int)round((float)$node['latency_ms']) : null;
+            $nodeDhcp = !empty($node['dhcp_active']);
+            $nodeBlocking = !empty($node['blocking_active']);
+            $nodeErr = trim((string)($node['error'] ?? $node['last_error'] ?? ''));
+        ?>
+          <div class="py-2.5 px-1 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+              <?= StatusDot::render($nodeOnline ? 'online' : 'offline', [
+                  'size' => 'sm',
+                  'srLabel' => $nodeOnline ? 'Online' : 'Offline',
+              ]) ?>
+              <span class="text-sm font-semibold text-text-primary truncate"><?= e($nodeName) ?></span>
+              <?= Chip::render($roleLabel($nodeRole), [
+                  'variant' => $roleVariant($nodeRole),
+                  'size' => 'sm',
+              ]) ?>
+              <?php if ($nodeOnline): ?>
+                <?php if ($nodeVersion !== ''): ?>
+                  <span class="text-xs font-mono text-text-muted">v<?= e(ltrim($nodeVersion, 'v')) ?></span>
+                <?php endif; ?>
+                <?php if ($nodeLatency !== null): ?>
+                  <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+                  <span class="text-xs font-mono tabular-nums text-text-muted"><?= $nodeLatency ?> ms</span>
+                <?php endif; ?>
+              <?php else: ?>
+                <span class="text-xs text-status-danger truncate">
+                  <?= e($nodeErr !== '' ? $nodeErr : 'Unreachable') ?>
+                </span>
+              <?php endif; ?>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted ml-auto">
+              <span>DNS<?= $nodeDhcp ? ' + DHCP' : '' ?></span>
+              <?php if ($nodeOnline): ?>
+                <span aria-hidden="true">·</span>
+                <span class="<?= $nodeBlocking ? 'text-status-success' : 'text-status-warning' ?>">
+                  <?= $nodeBlocking ? 'Blocking on' : 'Blocking paused' ?>
+                </span>
+              <?php endif; ?>
+            </div>
+          </div>
+        <?php endforeach; ?>
+      </div>
+    </section>
+
+    <!-- Ad-Blocking Status & Controls Toolbar -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted min-w-0">
+        <?= StatusDot::render($blockingEnabled ? 'online' : 'away', [
+            'size' => 'sm',
+            'srLabel' => $blockingEnabled ? 'Blocking active' : 'Blocking paused',
+        ]) ?>
+        <span class="text-sm font-semibold text-text-primary">
+          <?= $blockingEnabled ? 'Ad-blocking active' : 'Ad-blocking paused' ?>
+        </span>
+        <?php if (!$blockingEnabled && $blockingTimer > 0): ?>
+          <span aria-hidden="true">·</span>
+          <span class="text-xs font-mono tabular-nums text-status-warning">
+            <?= e($formatPauseRemaining($blockingTimer)) ?>
+          </span>
+        <?php endif; ?>
+        <span aria-hidden="true" class="hidden sm:inline">·</span>
+        <span class="hidden sm:inline tabular-nums">
+          <?= $nodesOnline ?> of <?= $nodesTotal ?> <?= $nodesTotal === 1 ? 'node' : 'nodes' ?> online
+        </span>
+      </div>
+
+      <?php if ($canAdmin): ?>
+        <div class="flex flex-wrap items-center gap-2 ml-auto">
+          <?php if ($blockingEnabled): ?>
+            <?php
+            $pauseButtons = [
+                Button::render('Pause 5m', [
+                    'variant' => 'secondary',
+                    'size' => 'sm',
+                    'tooltip' => "Pause Blocking\nTemporarily disable DNS blocking for 5 minutes",
+                    'attributes' => 'data-bunyip-blocking-action="pause" data-enabled="0" data-timer="300"',
+                ]),
+                Button::render('15m', [
+                    'variant' => 'secondary',
+                    'size' => 'sm',
+                    'tooltip' => "Pause Blocking\nTemporarily disable DNS blocking for 15 minutes",
+                    'attributes' => 'data-bunyip-blocking-action="pause" data-enabled="0" data-timer="900"',
+                ]),
+                Button::render('1h', [
+                    'variant' => 'secondary',
+                    'size' => 'sm',
+                    'tooltip' => "Pause Blocking\nTemporarily disable DNS blocking for 1 hour",
+                    'attributes' => 'data-bunyip-blocking-action="pause" data-enabled="0" data-timer="3600"',
+                ]),
+                Button::render('Disable', [
+                    'variant' => 'secondary',
+                    'dangerHover' => true,
+                    'size' => 'sm',
+                    'tooltip' => "Disable Blocking\nKeep DNS blocking off until manually resumed",
+                    'attributes' => 'data-bunyip-blocking-action="disable" data-enabled="0" data-timer="0"',
+                ]),
+            ];
+            echo ButtonGroup::render($pauseButtons, ['variant' => 'joined', 'size' => 'sm']);
+            ?>
+          <?php else: ?>
+            <?= Button::render('Resume Blocking', [
+                'variant' => 'primary',
+                'size' => 'sm',
+                'pill' => true,
+                'icon' => Icon::render('shield-check', ['size' => 'xs']),
+                'attributes' => 'data-bunyip-blocking-action="enable" data-enabled="1" data-timer="0"',
+            ]) ?>
+          <?php endif; ?>
+        </div>
+      <?php endif; ?>
+    </div>
+
+    <!-- Hairline KPI Strip -->
+    <?= Stat::strip([
+        [
+            'label' => 'Queries',
+            'value' => number_format($totalQueries),
+            'description' => number_format($cachedQueries) . ' cached · ' . number_format($forwardedQueries) . ' fwd',
+            'icon' => Icon::render('globe', ['size' => 'xs']),
+            'tooltip' => 'Total DNS queries handled across enabled nodes',
+        ],
+        [
+            'label' => 'Blocked',
+            'value' => number_format($percentBlocked, 1) . '%',
+            'description' => number_format($blockedQueries) . ' queries blocked',
+            'icon' => Icon::render('shield', ['size' => 'xs']),
+            'tooltip' => 'Share of DNS queries blocked by adlists or denylist rules',
+        ],
+        [
+            'label' => 'Blocklist Domains',
+            'value' => number_format($domainsBeingBlocked),
+            'description' => number_format($activeClients) . ' active ' . ($activeClients === 1 ? 'client' : 'clients'),
+            'icon' => Icon::render('file-text', ['size' => 'xs']),
+            'href' => '/network?tab=blocklists',
+            'tooltip' => 'Unique domains loaded in the active blocklist index',
+        ],
+        [
+            'label' => 'Active Leases',
+            'value' => number_format($dhcpLeasesCount),
+            'description' => $nodesOnline . '/' . $nodesTotal . ' nodes online',
+            'icon' => Icon::render('server', ['size' => 'xs']),
+            'href' => '/network?tab=dhcp',
+            'tooltip' => 'Active DHCP leases reported by enabled nodes',
+        ],
+    ], ['align' => 'center']) ?>
+
+    <!-- Recent DNS Query Log -->
+    <section class="flex flex-col gap-3" aria-label="Recent DNS queries">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2 min-w-0">
+          <?= Icon::render('search', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+          <h2 class="text-sm font-bold text-text-primary tracking-tight">Recent DNS Queries</h2>
+          <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+          <span class="text-xs text-text-muted tabular-nums"><?= count($queries) ?> shown</span>
+        </div>
+      </div>
+
+      <form method="get" action="/network" class="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full">
+        <input type="hidden" name="tab" value="overview">
+        <div class="flex-1 min-w-0">
+          <?= SearchField::render('q', [
+              'id' => 'bunyip-query-search',
+              'value' => $filterQ,
+              'placeholder' => 'Filter domain...',
+              'size' => 'sm',
+          ]) ?>
+        </div>
+        <div class="w-full sm:w-56 shrink-0">
+          <?= Input::render('client', [
+              'id' => 'bunyip-query-client',
+              'value' => $filterClient,
+              'placeholder' => 'Client IP or host',
+              'size' => 'sm',
+              'class' => 'font-mono',
+              'no_wrapper' => true,
+          ]) ?>
+        </div>
+        <div class="w-32 shrink-0">
+          <?= NativeSelect::render('status', [
+              'id' => 'bunyip-query-status',
+              'value' => $filterStatus,
+              'size' => 'sm',
+              'no_wrapper' => true,
+              'options' => [
+                  'all' => 'All statuses',
+                  'permitted' => 'Permitted',
+                  'blocklist' => 'Blocked',
+              ],
+          ]) ?>
+        </div>
+        <div class="w-20 shrink-0">
+          <?= NativeSelect::render('limit', [
+              'id' => 'bunyip-query-limit',
+              'value' => (string)$filterLimit,
+              'size' => 'sm',
+              'class' => 'tabular-nums',
+              'no_wrapper' => true,
+              'options' => [
+                  '25' => '25',
+                  '50' => '50',
+                  '100' => '100',
+                  '200' => '200',
+              ],
+          ]) ?>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <?= Button::render('Apply', [
+              'type' => 'submit',
+              'variant' => 'secondary',
+              'size' => 'sm',
+          ]) ?>
+          <?php if ($hasActiveQueryFilters): ?>
+            <?= Button::render('Clear', [
+                'href' => '/network?tab=overview',
+                'variant' => 'ghost',
+                'size' => 'sm',
+            ]) ?>
+          <?php endif; ?>
+        </div>
+      </form>
+
+      <?php if ($canAdmin): ?>
+        <!-- Hoisted progressive-enhancement forms (kept outside Table cells for mobile card safety) -->
+        <form id="bunyip-blocking-post-form" method="post" action="/network/blocking" class="hidden">
+          <?= csrf_field() ?>
+          <input type="hidden" name="enabled" id="bunyip-blocking-enabled-input" value="1">
+          <input type="hidden" name="timer" id="bunyip-blocking-timer-input" value="0">
+        </form>
+        <form id="bunyip-quick-rule-form" method="post" action="/network/rules" class="hidden">
+          <?= csrf_field() ?>
+          <input type="hidden" name="domain" id="bunyip-quick-rule-domain" value="">
+          <input type="hidden" name="rule_type" id="bunyip-quick-rule-type" value="deny">
+          <input type="hidden" name="kind" value="exact">
+          <input type="hidden" name="comment" id="bunyip-quick-rule-comment" value="Added from query log">
+          <input type="hidden" name="return_to" value="<?= e($currentOverviewReturnUrl) ?>">
+        </form>
+      <?php endif; ?>
+
+      <?php if ($queries === []): ?>
+        <?= EmptyState::render([
+            'icon' => 'search',
+            'title' => $hasActiveQueryFilters ? 'No Matching DNS Queries' : 'No Recent DNS Queries',
+            'description' => $hasActiveQueryFilters
+                ? 'Try clearing or widening the domain, client, or status filter.'
+                : 'Recent DNS queries from your enabled Bunyip DNS nodes will appear here.',
+            'actions' => $hasActiveQueryFilters
+                ? [
+                    Button::render('Reset Filters', [
+                        'href' => '/network?tab=overview',
+                        'variant' => 'secondary',
+                        'size' => 'sm',
+                        'pill' => true,
+                    ]),
+                ]
+                : [],
+        ]) ?>
+      <?php else: ?>
+        <?php
+        $queryHeaders = [
+            ['text' => 'Time', 'options' => ['class' => 'w-px whitespace-nowrap']],
+            ['text' => 'Domain'],
+            ['text' => 'Client', 'options' => ['hideBelow' => 'md']],
+            ['text' => 'Status', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
+            ['text' => 'Reply', 'options' => ['align' => 'right', 'hideBelow' => 'lg', 'class' => 'w-px whitespace-nowrap']],
+        ];
+        if ($canAdmin) {
+            $queryHeaders[] = ['text' => 'Actions', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']];
+        }
+
+        $queryRows = [];
+        foreach ($queries as $qRow) {
+            if (!is_array($qRow)) {
+                continue;
+            }
+            $qTime = $formatTimestamp($qRow['time'] ?? null);
+            $qType = strtoupper(trim((string)($qRow['type'] ?? 'A')));
+            $qDomain = trim((string)($qRow['domain'] ?? ''));
+            $qCname = trim((string)($qRow['cname'] ?? ''));
+            $qClientIp = trim((string)($qRow['client_ip'] ?? ''));
+            $qClientName = trim((string)($qRow['client_name'] ?? ''));
+            $qIsBlocked = !empty($qRow['is_blocked']);
+            $qStatus = trim((string)($qRow['status'] ?? ($qIsBlocked ? 'Blocked' : 'Permitted')));
+            $qReplyType = trim((string)($qRow['reply_type'] ?? ''));
+            $qReplyMs = isset($qRow['reply_ms']) && is_numeric($qRow['reply_ms']) ? number_format((float)$qRow['reply_ms'], 1) . ' ms' : '';
+            $qNodeName = trim((string)($qRow['node_name'] ?? ''));
+
+            $domainHtml = '<div class="flex flex-col min-w-0 max-w-md">'
+                . '<div class="flex items-center gap-1.5 min-w-0">'
+                . '<span class="font-mono text-xs font-medium text-text-primary truncate">' . e($qDomain !== '' ? $qDomain : '(empty)') . '</span>'
+                . '<span class="text-xs font-mono text-text-muted shrink-0">' . e($qType) . '</span>'
+                . '</div>'
+                . ($qCname !== '' ? '<span class="text-xs font-mono text-text-muted truncate">CNAME ' . e($qCname) . '</span>' : '')
+                . '</div>';
+
+            $clientDisplay = $qClientName !== '' && $qClientName !== $qClientIp
+                ? '<div class="flex flex-col min-w-0"><span class="text-xs font-medium text-text-primary truncate">' . e($qClientName) . '</span><span class="text-xs font-mono text-text-muted truncate">' . e($qClientIp) . '</span></div>'
+                : '<span class="text-xs font-mono text-text-secondary">' . e($qClientIp !== '' ? $qClientIp : 'Unknown') . '</span>';
+
+            // Reserve Chip for blocked exception; keep normal permitted rows quiet text.
+            $statusHtml = $qIsBlocked
+                ? Chip::render($qStatus !== '' ? $qStatus : 'Blocked', ['variant' => 'destructive', 'size' => 'sm'])
+                : '<span class="text-xs text-text-secondary">' . e($qStatus !== '' ? $qStatus : 'Permitted') . '</span>';
+
+            $replyParts = array_filter([$qReplyType, $qReplyMs]);
+            $replyText = $replyParts !== [] ? implode(' · ', $replyParts) : 'OK';
+            $replyHtml = '<div class="flex flex-col items-end">'
+                . '<span class="text-xs font-mono tabular-nums text-text-secondary">' . e($replyText) . '</span>'
+                . ($multiNode && $qNodeName !== '' ? '<span class="text-xs text-text-muted">' . e($qNodeName) . '</span>' : '')
+                . '</div>';
+
+            $cells = [
+                ['text' => '<span class="text-xs font-mono tabular-nums text-text-muted">' . e($qTime) . '</span>', 'options' => ['class' => 'whitespace-nowrap']],
+                ['text' => $domainHtml],
+                ['text' => $clientDisplay],
+                ['text' => $statusHtml, 'options' => ['align' => 'center']],
+                ['text' => $replyHtml, 'options' => ['align' => 'right', 'class' => 'whitespace-nowrap']],
+            ];
+
+            if ($canAdmin) {
+                if ($qDomain !== '') {
+                    $actionBtns = [
+                        Button::render('', [
+                            'variant' => 'secondary',
+                            'size' => 'icon-sm',
+                            'icon' => Icon::render('check', ['size' => 'xs']),
+                            'tooltip' => "Allow Domain\nAdd " . $qDomain . ' to the allowlist',
+                            'attributes' => 'data-bunyip-quick-rule="allow" data-domain="' . e($qDomain) . '"',
+                        ]),
+                        Button::render('', [
+                            'variant' => 'secondary',
+                            'size' => 'icon-sm',
+                            'icon' => Icon::render('shield-alert', ['size' => 'xs']),
+                            'tooltip' => "Block Domain\nAdd " . $qDomain . ' to the denylist',
+                            'attributes' => 'data-bunyip-quick-rule="deny" data-domain="' . e($qDomain) . '"',
+                        ]),
+                    ];
+                    $cells[] = Table::actionsCell(
+                        ButtonGroup::render($actionBtns, ['variant' => 'joined', 'size' => 'sm']),
+                        ['class' => 'w-px whitespace-nowrap']
+                    );
+                } else {
+                    $cells[] = Table::actionsCell('<span class="text-xs text-text-muted">None</span>', ['class' => 'w-px whitespace-nowrap']);
+                }
+            }
+
+            $queryRows[] = [
+                'cells' => $cells,
+                'mobile' => [
+                    'primary' => $domainHtml,
+                    'trailing' => $statusHtml,
+                    'meta' => array_values(array_filter([
+                        $qTime,
+                        $qClientName !== '' ? $qClientName : $qClientIp,
+                        $replyText,
+                        $multiNode && $qNodeName !== '' ? $qNodeName : '',
+                    ])),
+                ],
+            ];
+        }
+
+        echo Table::render($queryHeaders, $queryRows, [
+            'ariaLabel' => 'Recent DNS queries',
+            'density' => 'compact',
+            'mobile' => 'md',
+            'rounded' => false,
+        ]);
+        ?>
+      <?php endif; ?>
+    </section>
+
+  <?php elseif ($activeTab === 'blocklists'): ?>
+    <!-- Subscribed Adlists Section -->
+    <section class="flex flex-col gap-3" aria-label="Subscribed blocklists">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <div class="flex items-center gap-2">
+            <?= Icon::render('shield', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+            <h2 class="text-sm font-bold text-text-primary tracking-tight">Subscribed Blocklists</h2>
+            <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+            <span class="text-xs text-text-muted tabular-nums"><?= count($adlists) ?> <?= count($adlists) === 1 ? 'list' : 'lists' ?></span>
+          </div>
+          <p class="text-xs text-text-secondary">Remote domain lists synced across all enabled Bunyip DNS nodes.</p>
+        </div>
+
+        <?php if ($canAdmin): ?>
+          <div class="flex flex-wrap items-center gap-2 ml-auto">
+            <form method="post" action="/network/blocklists/update" class="inline-flex">
+              <?= csrf_field() ?>
+              <?= Button::render('Update Blocklists', [
+                  'type' => 'submit',
+                  'variant' => 'secondary',
+                  'size' => 'sm',
+                  'pill' => true,
+                  'icon' => Icon::render('refresh-cw', ['size' => 'xs']),
+                  'tooltip' => "Update Blocklists\nFetch subscribed lists and rebuild the blocklist index on all enabled nodes",
+              ]) ?>
+            </form>
+            <?= Button::render('Add List', [
+                'variant' => 'primary',
+                'size' => 'sm',
+                'pill' => true,
+                'icon' => Icon::render('plus', ['size' => 'xs']),
+                'attributes' => 'data-bunyip-open-drawer="bunyip-adlist-drawer"',
+            ]) ?>
+          </div>
+        <?php endif; ?>
+      </div>
+
+      <?php if ($adlists === []): ?>
+        <?= EmptyState::render([
+            'icon' => 'shield',
+            'title' => 'No Subscribed Blocklists',
+            'description' => $canAdmin
+                ? 'Add a hosts or domain list URL to start filtering unwanted domains across your network.'
+                : 'No subscribed blocklists are currently configured.',
+            'actions' => $canAdmin
+                ? [
+                    Button::render('Add List', [
+                        'variant' => 'primary',
+                        'size' => 'sm',
+                        'pill' => true,
+                        'icon' => Icon::render('plus', ['size' => 'xs']),
+                        'attributes' => 'data-bunyip-open-drawer="bunyip-adlist-drawer"',
+                    ]),
+                ]
+                : [],
+        ]) ?>
+      <?php else: ?>
+        <div id="bunyip-adlists-stream" class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+          <?php foreach ($adlists as $idx => $list):
+              if (!is_array($list)) {
+                  continue;
+              }
+              $listAddr = trim((string)($list['address'] ?? ''));
+              $listType = strtolower(trim((string)($list['type'] ?? 'block'))) === 'allow' ? 'allow' : 'block';
+              $listComment = trim((string)($list['comment'] ?? ''));
+              $listEnabled = !empty($list['enabled']);
+              $listCount = isset($list['number']) && is_numeric($list['number']) ? (int)$list['number'] : null;
+              $listUpdated = $formatTimestamp($list['date_updated'] ?? null);
+          ?>
+            <div class="py-3.5 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors hover:bg-surface-raised/40"
+                 data-adlist-row="true"
+                 data-address="<?= e($listAddr) ?>"
+                 data-list-type="<?= e($listType) ?>">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-mono font-medium text-text-primary break-all"><?= e($listAddr) ?></span>
+                  <?php if ($listType === 'allow'): ?>
+                    <?= Chip::render('Allowlist', ['variant' => 'success', 'size' => 'sm']) ?>
+                  <?php endif; ?>
+                  <?php if (!$listEnabled): ?>
+                    <?= Chip::render('Disabled', ['variant' => 'outline', 'size' => 'sm']) ?>
+                  <?php endif; ?>
+                </div>
+                <?php if ($listComment !== ''): ?>
+                  <p class="mt-1 text-xs text-text-secondary"><?= e($listComment) ?></p>
+                <?php endif; ?>
+                <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted tabular-nums">
+                  <span><?= $listType === 'allow' ? 'Allow list' : 'Block list' ?></span>
+                  <?php if ($listCount !== null && $listCount > 0): ?>
+                    <span aria-hidden="true">·</span>
+                    <span><?= number_format($listCount) ?> domains</span>
+                  <?php endif; ?>
+                  <?php if ($listUpdated !== 'Unknown'): ?>
+                    <span aria-hidden="true">·</span>
+                    <span>Updated <?= e($listUpdated) ?></span>
+                  <?php endif; ?>
+                </div>
+              </div>
+
+              <?php if ($canAdmin): ?>
+                <div class="flex items-center gap-3 shrink-0 ml-auto">
+                  <div class="inline-flex items-center"
+                       data-tooltip="<?= e($listEnabled ? "Blocklist enabled\nToggle off to disable this list" : "Blocklist disabled\nToggle on to enable this list") ?>">
+                    <?= SwitchControl::render('adlist_enabled_' . $idx, [
+                        'id' => 'bunyip-adlist-toggle-' . $idx,
+                        'checked' => $listEnabled,
+                        'aria-label' => 'Toggle blocklist ' . $listAddr,
+                    ]) ?>
+                  </div>
+                  <?= Button::delete([
+                      'tooltip' => "Remove List\nDelete this subscribed list from all enabled nodes",
+                      'attributes' => 'data-bunyip-confirm-delete="adlist" data-address="' . e($listAddr) . '" data-list-type="' . e($listType) . '" data-label="' . e($listAddr) . '"',
+                  ]) ?>
+                </div>
+              <?php endif; ?>
+            </div>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+    </section>
+
+    <!-- Domain Allowlist / Denylist Rules Section -->
+    <section class="flex flex-col gap-3" aria-label="Domain allowlist and denylist rules">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <div class="flex items-center gap-2">
+            <?= Icon::render('sliders-horizontal', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+            <h2 class="text-sm font-bold text-text-primary tracking-tight">Allowlist &amp; Denylist Rules</h2>
+            <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+            <span class="text-xs text-text-muted tabular-nums"><?= count($domainRules) ?> <?= count($domainRules) === 1 ? 'rule' : 'rules' ?></span>
+          </div>
+          <p class="text-xs text-text-secondary">Exact domain and regex overrides applied ahead of subscribed blocklists.</p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 ml-auto">
+          <?php if ($domainRules !== []): ?>
+            <?= SearchField::render('rules_filter', [
+                'id' => 'bunyip-rules-search',
+                'placeholder' => 'Filter rules...',
+                'size' => 'sm',
+                'class' => 'w-full sm:w-56',
+            ]) ?>
+          <?php endif; ?>
+          <?php if ($canAdmin): ?>
+            <?= Button::render('Add Rule', [
+                'variant' => 'primary',
+                'size' => 'sm',
+                'pill' => true,
+                'icon' => Icon::render('plus', ['size' => 'xs']),
+                'attributes' => 'data-bunyip-open-drawer="bunyip-rule-drawer"',
+            ]) ?>
+          <?php endif; ?>
+        </div>
+      </div>
+
+      <?php if ($domainRules === []): ?>
+        <?= EmptyState::render([
+            'icon' => 'sliders-horizontal',
+            'title' => 'No Domain Rules',
+            'description' => $canAdmin
+                ? 'Add an exact domain or regular expression rule to explicitly allow or deny specific hosts.'
+                : 'No custom allowlist or denylist rules are configured.',
+            'actions' => $canAdmin
+                ? [
+                    Button::render('Add Rule', [
+                        'variant' => 'primary',
+                        'size' => 'sm',
+                        'pill' => true,
+                        'icon' => Icon::render('plus', ['size' => 'xs']),
+                        'attributes' => 'data-bunyip-open-drawer="bunyip-rule-drawer"',
+                    ]),
+                ]
+                : [],
+        ]) ?>
+      <?php else: ?>
+        <div id="bunyip-rules-stream" class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+          <?php foreach ($domainRules as $rule):
+              if (!is_array($rule)) {
+                  continue;
+              }
+              $rDomain = trim((string)($rule['domain'] ?? ''));
+              $rType = strtolower(trim((string)($rule['type'] ?? 'deny'))) === 'allow' ? 'allow' : 'deny';
+              $rKind = strtolower(trim((string)($rule['kind'] ?? 'exact'))) === 'regex' ? 'regex' : 'exact';
+              $rComment = trim((string)($rule['comment'] ?? ''));
+              $rAdded = $formatTimestamp($rule['date_added'] ?? null);
+              $searchText = strtolower($rDomain . ' ' . $rType . ' ' . $rKind . ' ' . $rComment);
+          ?>
+            <div class="py-3.5 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors hover:bg-surface-raised/40"
+                 data-filter-row="rules"
+                 data-search-text="<?= e($searchText) ?>">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-mono font-semibold text-text-primary break-all"><?= e($rDomain) ?></span>
+                  <?= Chip::render($rType === 'allow' ? 'Allow' : 'Deny', [
+                      'variant' => $rType === 'allow' ? 'success' : 'destructive',
+                      'size' => 'sm',
+                  ]) ?>
+                  <?= Chip::render($rKind === 'regex' ? 'Regex' : 'Exact', [
+                      'variant' => 'outline',
+                      'size' => 'sm',
+                  ]) ?>
+                </div>
+                <?php if ($rComment !== ''): ?>
+                  <p class="mt-1 text-xs text-text-secondary"><?= e($rComment) ?></p>
+                <?php endif; ?>
+                <?php if ($rAdded !== 'Unknown'): ?>
+                  <div class="mt-1 text-xs text-text-muted">Added <?= e($rAdded) ?></div>
+                <?php endif; ?>
+              </div>
+
+              <?php if ($canAdmin): ?>
+                <div class="shrink-0 ml-auto">
+                  <?= Button::delete([
+                      'tooltip' => "Delete Rule\nRemove this domain rule from all enabled nodes",
+                      'attributes' => 'data-bunyip-confirm-delete="rule" data-domain="' . e($rDomain) . '" data-rule-type="' . e($rType) . '" data-kind="' . e($rKind) . '" data-label="' . e($rDomain) . '"',
+                  ]) ?>
+                </div>
+              <?php endif; ?>
+            </div>
+          <?php endforeach; ?>
+        </div>
+        <div id="bunyip-rules-filter-empty" class="hidden">
+          <?= EmptyState::render([
+              'icon' => 'search',
+              'title' => 'No Matching Domain Rules',
+              'description' => 'Try a different domain pattern or comment keyword.',
+          ]) ?>
+        </div>
+      <?php endif; ?>
+    </section>
+
+  <?php elseif ($activeTab === 'dns'): ?>
+    <!-- Subtle VPN DNS Host Sync status line -->
+    <?php if ($vpnDnsSyncEnabled || $dnsDomain !== ''): ?>
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted border-b border-border-subtle pb-3">
+        <div class="flex flex-wrap items-center gap-2 min-w-0">
+          <?php if ($vpnDnsSyncEnabled): ?>
+            <?= StatusDot::render('online', ['size' => 'sm', 'srLabel' => 'VPN DNS Host Sync active']) ?>
+            <span class="text-text-secondary font-medium">VPN DNS Host Sync active</span>
+            <span aria-hidden="true">·</span>
+            <span class="font-mono text-text-muted">*.<?= e($vpnDnsDomain !== '' ? $vpnDnsDomain : 'vpn.lan') ?></span>
+          <?php endif; ?>
+          <?php if ($dnsDomain !== ''): ?>
+            <?php if ($vpnDnsSyncEnabled): ?>
+              <span aria-hidden="true">·</span>
+            <?php endif; ?>
+            <span>Local domain: <span class="font-mono text-text-secondary"><?= e($dnsDomain) ?></span></span>
+          <?php endif; ?>
+        </div>
+        <?php if ($canAdmin): ?>
+          <a href="/network/settings" class="text-xs font-medium text-text-secondary hover:text-text-primary transition-colors">
+            Configure sync
+          </a>
+        <?php endif; ?>
+      </div>
+    <?php endif; ?>
+
+    <!-- Local A / AAAA Host Records -->
+    <section class="flex flex-col gap-3" aria-label="Local DNS host records">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <div class="flex items-center gap-2">
+            <?= Icon::render('server', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+            <h2 class="text-sm font-bold text-text-primary tracking-tight">Local Host Records (A / AAAA)</h2>
+            <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+            <span class="text-xs text-text-muted tabular-nums"><?= count($dnsHosts) ?> <?= count($dnsHosts) === 1 ? 'record' : 'records' ?></span>
+          </div>
+          <p class="text-xs text-text-secondary">Static IPv4 and IPv6 hostnames resolved locally by Bunyip DNS.</p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 ml-auto">
+          <?php if ($dnsHosts !== []): ?>
+            <?= SearchField::render('hosts_filter', [
+                'id' => 'bunyip-hosts-search',
+                'placeholder' => 'Filter hosts...',
+                'size' => 'sm',
+                'class' => 'w-full sm:w-56',
+            ]) ?>
+          <?php endif; ?>
+          <?php if ($canAdmin): ?>
+            <?= Button::render('Add Host', [
+                'variant' => 'primary',
+                'size' => 'sm',
+                'pill' => true,
+                'icon' => Icon::render('plus', ['size' => 'xs']),
+                'attributes' => 'data-bunyip-open-drawer="bunyip-host-drawer"',
+            ]) ?>
+          <?php endif; ?>
+        </div>
+      </div>
+
+      <?php if ($dnsHosts === []): ?>
+        <?= EmptyState::render([
+            'icon' => 'server',
+            'title' => 'No Local Host Records',
+            'description' => $canAdmin
+                ? 'Add a local A or AAAA host record to map internal hostnames to LAN or VPN IP addresses.'
+                : 'No local DNS host records are configured.',
+            'actions' => $canAdmin
+                ? [
+                    Button::render('Add Host', [
+                        'variant' => 'primary',
+                        'size' => 'sm',
+                        'pill' => true,
+                        'icon' => Icon::render('plus', ['size' => 'xs']),
+                        'attributes' => 'data-bunyip-open-drawer="bunyip-host-drawer"',
+                    ]),
+                ]
+                : [],
+        ]) ?>
+      <?php else: ?>
+        <div id="bunyip-hosts-stream" class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+          <?php foreach ($dnsHosts as $host):
+              if (!is_array($host)) {
+                  continue;
+              }
+              $hEntry = trim((string)($host['entry'] ?? ''));
+              $hIp = trim((string)($host['ip'] ?? ''));
+              $hName = trim((string)($host['hostname'] ?? ''));
+              $hAliases = is_array($host['aliases'] ?? null) ? array_values(array_filter(array_map('strval', $host['aliases']))) : [];
+              $hIsVpn = !empty($host['is_vpn_managed']);
+              $searchText = strtolower($hName . ' ' . $hIp . ' ' . implode(' ', $hAliases));
+          ?>
+            <div class="py-3.5 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors hover:bg-surface-raised/40"
+                 data-filter-row="hosts"
+                 data-search-text="<?= e($searchText) ?>">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-mono font-semibold text-text-primary break-all"><?= e($hName) ?></span>
+                  <?php if ($hIsVpn): ?>
+                    <?= Chip::render('VPN Sync', ['variant' => 'tonal', 'size' => 'sm']) ?>
+                  <?php endif; ?>
+                </div>
+                <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted">
+                  <span class="font-mono text-text-secondary"><?= e($hIp) ?></span>
+                  <?php if ($hAliases !== []): ?>
+                    <span aria-hidden="true">·</span>
+                    <span class="font-mono">Aliases: <?= e(implode(', ', $hAliases)) ?></span>
+                  <?php endif; ?>
+                </div>
+              </div>
+
+              <?php if ($canAdmin): ?>
+                <div class="shrink-0 ml-auto">
+                  <?= Button::delete([
+                      'tooltip' => "Delete Host Record\nRemove " . $hName . ' from local DNS on all enabled nodes',
+                      'attributes' => 'data-bunyip-confirm-delete="host" data-entry="' . e($hEntry) . '" data-ip="' . e($hIp) . '" data-hostname="' . e($hName) . '" data-label="' . e($hName . ' (' . $hIp . ')') . '"',
+                  ]) ?>
+                </div>
+              <?php endif; ?>
+            </div>
+          <?php endforeach; ?>
+        </div>
+        <div id="bunyip-hosts-filter-empty" class="hidden">
+          <?= EmptyState::render([
+              'icon' => 'search',
+              'title' => 'No Matching Host Records',
+              'description' => 'Try a different hostname or IP address.',
+          ]) ?>
+        </div>
+      <?php endif; ?>
+    </section>
+
+    <!-- CNAME Records -->
+    <section class="flex flex-col gap-3" aria-label="CNAME records">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <div class="flex items-center gap-2">
+            <?= Icon::render('file-text', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+            <h2 class="text-sm font-bold text-text-primary tracking-tight">CNAME Records</h2>
+            <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+            <span class="text-xs text-text-muted tabular-nums"><?= count($cnameRecords) ?> <?= count($cnameRecords) === 1 ? 'record' : 'records' ?></span>
+          </div>
+          <p class="text-xs text-text-secondary">Canonical name aliases pointing local domains to target hostnames.</p>
+        </div>
+
+        <?php if ($canAdmin): ?>
+          <div class="ml-auto">
+            <?= Button::render('Add CNAME', [
+                'variant' => 'primary',
+                'size' => 'sm',
+                'pill' => true,
+                'icon' => Icon::render('plus', ['size' => 'xs']),
+                'attributes' => 'data-bunyip-open-drawer="bunyip-cname-drawer"',
+            ]) ?>
+          </div>
+        <?php endif; ?>
+      </div>
+
+      <?php if ($cnameRecords === []): ?>
+        <?= EmptyState::render([
+            'icon' => 'file-text',
+            'title' => 'No CNAME Records',
+            'description' => $canAdmin
+                ? 'Create a CNAME record to alias a local service hostname to another canonical host.'
+                : 'No local CNAME records are configured.',
+            'actions' => $canAdmin
+                ? [
+                    Button::render('Add CNAME', [
+                        'variant' => 'primary',
+                        'size' => 'sm',
+                        'pill' => true,
+                        'icon' => Icon::render('plus', ['size' => 'xs']),
+                        'attributes' => 'data-bunyip-open-drawer="bunyip-cname-drawer"',
+                    ]),
+                ]
+                : [],
+        ]) ?>
+      <?php else: ?>
+        <div class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+          <?php foreach ($cnameRecords as $cname):
+              if (!is_array($cname)) {
+                  continue;
+              }
+              $cEntry = trim((string)($cname['entry'] ?? ''));
+              $cAlias = trim((string)($cname['alias'] ?? ''));
+              $cTarget = trim((string)($cname['target'] ?? ''));
+              $cTtl = isset($cname['ttl']) && is_numeric($cname['ttl']) && (int)$cname['ttl'] > 0 ? (int)$cname['ttl'] : null;
+          ?>
+            <div class="py-3.5 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors hover:bg-surface-raised/40">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-mono font-semibold text-text-primary break-all"><?= e($cAlias) ?></span>
+                  <span class="text-xs text-text-muted">-></span>
+                  <span class="text-sm font-mono text-text-secondary break-all"><?= e($cTarget) ?></span>
+                </div>
+                <?php if ($cTtl !== null): ?>
+                  <div class="mt-1 text-xs font-mono tabular-nums text-text-muted">TTL <?= $cTtl ?>s</div>
+                <?php endif; ?>
+              </div>
+
+              <?php if ($canAdmin): ?>
+                <div class="shrink-0 ml-auto">
+                  <?= Button::delete([
+                      'tooltip' => "Delete CNAME Record\nRemove " . $cAlias . ' alias from all enabled nodes',
+                      'attributes' => 'data-bunyip-confirm-delete="cname" data-entry="' . e($cEntry) . '" data-alias="' . e($cAlias) . '" data-target="' . e($cTarget) . '" data-label="' . e($cAlias . ' -> ' . $cTarget) . '"',
+                  ]) ?>
+                </div>
+              <?php endif; ?>
+            </div>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+    </section>
+
+  <?php elseif ($activeTab === 'dhcp'): ?>
+    <!-- Active DHCP Leases Table -->
+    <section class="flex flex-col gap-3" aria-label="Active DHCP leases">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <div class="flex items-center gap-2">
+            <?= Icon::render('server', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+            <h2 class="text-sm font-bold text-text-primary tracking-tight">Active DHCP Leases</h2>
+            <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+            <span class="text-xs text-text-muted tabular-nums"><?= count($dhcpLeases) ?> active</span>
+          </div>
+          <p class="text-xs text-text-secondary">Dynamic and reserved IPv4 leases currently issued by Bunyip DHCP.</p>
+        </div>
+      </div>
+
+      <?php if ($dhcpLeases === []): ?>
+        <?= EmptyState::render([
+            'icon' => 'server',
+            'title' => 'No Active DHCP Leases',
+            'description' => 'Active leases will appear here when DHCP is enabled on one or more Bunyip DNS nodes.',
+        ]) ?>
+      <?php else: ?>
+        <?php
+        $leaseHeaders = [
+            ['text' => 'Host'],
+            ['text' => 'IP Address', 'options' => ['class' => 'whitespace-nowrap']],
+            ['text' => 'MAC Address', 'options' => ['hideBelow' => 'md', 'class' => 'whitespace-nowrap']],
+            ['text' => 'Expires', 'options' => ['align' => 'right', 'hideBelow' => 'lg', 'class' => 'whitespace-nowrap']],
+        ];
+        if ($multiNode) {
+            $leaseHeaders[] = ['text' => 'Node', 'options' => ['hideBelow' => 'xl', 'class' => 'whitespace-nowrap']];
+        }
+
+        $leaseRows = [];
+        foreach ($dhcpLeases as $lease) {
+            if (!is_array($lease)) {
+                continue;
+            }
+            $lName = trim((string)($lease['name'] ?? ''));
+            $lIp = trim((string)($lease['ip'] ?? ''));
+            $lMac = trim((string)($lease['hwaddr'] ?? ''));
+            $lExp = $formatExpiry($lease['expires'] ?? null);
+            $lNode = trim((string)($lease['node_name'] ?? ''));
+
+            $hostCell = '<span class="text-xs font-medium text-text-primary">' . e($lName !== '' ? $lName : 'Unnamed device') . '</span>';
+            $ipCell = '<span class="text-xs font-mono tabular-nums text-text-secondary">' . e($lIp) . '</span>';
+            $macCell = '<span class="text-xs font-mono text-text-muted">' . e($lMac !== '' ? $lMac : 'Unknown') . '</span>';
+            $expCell = '<span class="text-xs font-mono tabular-nums text-text-muted">' . e($lExp) . '</span>';
+
+            $cells = [
+                ['text' => $hostCell],
+                ['text' => $ipCell],
+                ['text' => $macCell],
+                ['text' => $expCell, 'options' => ['align' => 'right']],
+            ];
+            if ($multiNode) {
+                $cells[] = ['text' => '<span class="text-xs text-text-muted">' . e($lNode) . '</span>'];
+            }
+
+            $leaseRows[] = [
+                'cells' => $cells,
+                'mobile' => [
+                    'primary' => $hostCell,
+                    'trailing' => $ipCell,
+                    'meta' => array_values(array_filter([$lMac, 'Expires ' . $lExp, $multiNode ? $lNode : ''])),
+                ],
+            ];
+        }
+
+        echo Table::render($leaseHeaders, $leaseRows, [
+            'ariaLabel' => 'Active DHCP leases',
+            'density' => 'compact',
+            'mobile' => 'md',
+            'rounded' => false,
+        ]);
+        ?>
+      <?php endif; ?>
+    </section>
+
+    <!-- Static DHCP Reservations -->
+    <section class="flex flex-col gap-3" aria-label="Static DHCP reservations">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <div class="flex items-center gap-2">
+            <?= Icon::render('lock', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+            <h2 class="text-sm font-bold text-text-primary tracking-tight">Static Reservations</h2>
+            <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+            <span class="text-xs text-text-muted tabular-nums"><?= count($dhcpHosts) ?> <?= count($dhcpHosts) === 1 ? 'reservation' : 'reservations' ?></span>
+          </div>
+          <p class="text-xs text-text-secondary">Pin specific MAC addresses to fixed IPv4 addresses and optional hostnames.</p>
+        </div>
+
+        <?php if ($canAdmin): ?>
+          <div class="ml-auto">
+            <?= Button::render('Add Reservation', [
+                'variant' => 'primary',
+                'size' => 'sm',
+                'pill' => true,
+                'icon' => Icon::render('plus', ['size' => 'xs']),
+                'attributes' => 'data-bunyip-open-drawer="bunyip-dhcp-drawer"',
+            ]) ?>
+          </div>
+        <?php endif; ?>
+      </div>
+
+      <?php if ($dhcpHosts === []): ?>
+        <?= EmptyState::render([
+            'icon' => 'lock',
+            'title' => 'No Static DHCP Reservations',
+            'description' => $canAdmin
+                ? 'Add a static reservation to assign a predictable IP address to a server, printer, or access point.'
+                : 'No static DHCP reservations are configured.',
+            'actions' => $canAdmin
+                ? [
+                    Button::render('Add Reservation', [
+                        'variant' => 'primary',
+                        'size' => 'sm',
+                        'pill' => true,
+                        'icon' => Icon::render('plus', ['size' => 'xs']),
+                        'attributes' => 'data-bunyip-open-drawer="bunyip-dhcp-drawer"',
+                    ]),
+                ]
+                : [],
+        ]) ?>
+      <?php else: ?>
+        <div class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+          <?php foreach ($dhcpHosts as $res):
+              if (!is_array($res)) {
+                  continue;
+              }
+              $resEntry = trim((string)($res['entry'] ?? ''));
+              $resMac = trim((string)($res['mac'] ?? ''));
+              $resIp = trim((string)($res['ip'] ?? ''));
+              $resHost = trim((string)($res['hostname'] ?? ''));
+          ?>
+            <div class="py-3.5 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors hover:bg-surface-raised/40">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-semibold text-text-primary"><?= e($resHost !== '' ? $resHost : $resIp) ?></span>
+                  <span class="text-xs font-mono text-text-secondary"><?= e($resIp) ?></span>
+                </div>
+                <div class="mt-1 text-xs font-mono text-text-muted"><?= e($resMac) ?></div>
+              </div>
+
+              <?php if ($canAdmin): ?>
+                <div class="shrink-0 ml-auto">
+                  <?= Button::delete([
+                      'tooltip' => "Delete Reservation\nRemove static DHCP reservation for " . ($resHost !== '' ? $resHost : $resMac),
+                      'attributes' => 'data-bunyip-confirm-delete="dhcp" data-entry="' . e($resEntry) . '" data-mac="' . e($resMac) . '" data-ip="' . e($resIp) . '" data-label="' . e(($resHost !== '' ? $resHost . ' ' : '') . $resIp . ' (' . $resMac . ')') . '"',
+                  ]) ?>
+                </div>
+              <?php endif; ?>
+            </div>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+    </section>
+
+    <!-- Discovered Network Devices -->
+    <section class="flex flex-col gap-3" aria-label="Discovered network devices">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <div class="flex items-center gap-2">
+            <?= Icon::render('users', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+            <h2 class="text-sm font-bold text-text-primary tracking-tight">Discovered Network Devices</h2>
+            <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+            <span class="text-xs text-text-muted tabular-nums"><?= count($networkDevices) ?> seen</span>
+          </div>
+          <p class="text-xs text-text-secondary">Clients discovered via ARP/neighbor tables and recent DNS traffic.</p>
+        </div>
+
+        <?php if ($networkDevices !== []): ?>
+          <?= SearchField::render('devices_filter', [
+              'id' => 'bunyip-devices-search',
+              'placeholder' => 'Filter devices...',
+              'size' => 'sm',
+              'class' => 'w-full sm:w-56 ml-auto',
+          ]) ?>
+        <?php endif; ?>
+      </div>
+
+      <?php if ($networkDevices === []): ?>
+        <?= EmptyState::render([
+            'icon' => 'users',
+            'title' => 'No Network Devices Discovered',
+            'description' => 'Devices will appear here as clients query Bunyip DNS or join the local network.',
+        ]) ?>
+      <?php else: ?>
+        <div id="bunyip-devices-stream" class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+          <?php foreach ($networkDevices as $dev):
+              if (!is_array($dev)) {
+                  continue;
+              }
+              $dName = trim((string)($dev['name'] ?? ''));
+              $dIp = trim((string)($dev['ip'] ?? ''));
+              $dMac = trim((string)($dev['hwaddr'] ?? ''));
+              $dIface = trim((string)($dev['interface'] ?? ''));
+              $dQueries = (int)($dev['num_queries'] ?? 0);
+              $dLastQuery = $formatTimestamp($dev['last_query'] ?? null);
+              $dNode = trim((string)($dev['node_name'] ?? ''));
+              $searchText = strtolower($dName . ' ' . $dIp . ' ' . $dMac . ' ' . $dIface . ' ' . $dNode);
+          ?>
+            <div class="py-3.5 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors hover:bg-surface-raised/40"
+                 data-filter-row="devices"
+                 data-search-text="<?= e($searchText) ?>">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-semibold text-text-primary"><?= e($dName !== '' ? $dName : ($dIp !== '' ? $dIp : 'Unknown device')) ?></span>
+                  <?php if ($dIp !== '' && $dName !== ''): ?>
+                    <span class="text-xs font-mono text-text-secondary"><?= e($dIp) ?></span>
+                  <?php endif; ?>
+                  <?php if ($dIface !== ''): ?>
+                    <span class="text-xs font-mono text-text-muted"><?= e($dIface) ?></span>
+                  <?php endif; ?>
+                </div>
+                <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted tabular-nums">
+                  <?php if ($dMac !== ''): ?>
+                    <span class="font-mono"><?= e($dMac) ?></span>
+                    <span aria-hidden="true">·</span>
+                  <?php endif; ?>
+                  <span><?= number_format($dQueries) ?> <?= $dQueries === 1 ? 'query' : 'queries' ?></span>
+                  <?php if ($dLastQuery !== 'Unknown'): ?>
+                    <span aria-hidden="true">·</span>
+                    <span>Last query <?= e($dLastQuery) ?></span>
+                  <?php endif; ?>
+                  <?php if ($multiNode && $dNode !== ''): ?>
+                    <span aria-hidden="true">·</span>
+                    <span><?= e($dNode) ?></span>
+                  <?php endif; ?>
+                </div>
+              </div>
+            </div>
+          <?php endforeach; ?>
+        </div>
+        <div id="bunyip-devices-filter-empty" class="hidden">
+          <?= EmptyState::render([
+              'icon' => 'search',
+              'title' => 'No Matching Devices',
+              'description' => 'Try a different hostname, IP address, or MAC address.',
+          ]) ?>
+        </div>
+      <?php endif; ?>
+    </section>
+  <?php endif; ?>
+
+  <?php if ($canAdmin && $hasNodes): ?>
+    <?php
+    // Drawer: Add Subscribed Blocklist / Allowlist.
+    $adlistDrawerBody = '<form id="bunyip-adlist-form" method="post" action="/network/blocklists" class="flex flex-col gap-4">'
+        . csrf_field()
+        . Input::render('address', [
+            'id' => 'bunyip-adlist-address',
+            'type' => 'url',
+            'label' => 'List URL',
+            'placeholder' => 'https://example.com/blocklist.txt',
+            'required' => true,
+            'class' => 'font-mono',
+        ])
+        . NativeSelect::render('list_type', [
+            'id' => 'bunyip-adlist-type',
+            'label' => 'List Type',
+            'value' => 'block',
+            'options' => [
+                'block' => 'Blocklist (Deny)',
+                'allow' => 'Allowlist (Permit)',
+            ],
+        ])
+        . Input::render('comment', [
+            'id' => 'bunyip-adlist-comment',
+            'label' => 'Comment (Optional)',
+            'placeholder' => 'Ads and telemetry list',
+        ])
+        . '<div class="border-t border-b border-border-subtle py-3">'
+        . SwitchControl::render('enabled', [
+            'id' => 'bunyip-adlist-enabled',
+            'checked' => true,
+            'align' => 'between',
+            'label' => 'Enabled',
+            'description' => 'Include this list in the next blocklist refresh',
+        ])
+        . '</div>'
+        . '</form>';
+
+    echo Drawer::render([
+        'id' => 'bunyip-adlist-drawer',
+        'side' => 'right',
+        'title' => 'Add Subscribed List',
+        'description' => 'Subscribe all enabled Bunyip DNS nodes to a remote domain list.',
+        'divided' => true,
+        'class' => 'sm:w-[420px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+        'content' => $adlistDrawerBody,
+        'footer' => Button::render('Cancel', [
+            'variant' => 'secondary',
+            'size' => 'sm',
+            'pill' => true,
+            'attributes' => 'data-dialog-close="true"',
+        ]) . Button::render('Add List', [
+            'type' => 'submit',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'pill' => true,
+            'icon' => Icon::render('check', ['size' => 'xs']),
+            'attributes' => 'form="bunyip-adlist-form"',
+        ]),
+    ]);
+
+    // Drawer: Add Allowlist / Denylist Domain Rule.
+    $ruleDrawerBody = '<form id="bunyip-rule-form" method="post" action="/network/rules" class="flex flex-col gap-4">'
+        . csrf_field()
+        . Input::render('domain', [
+            'id' => 'bunyip-rule-domain',
+            'label' => 'Domain or Regex Pattern',
+            'placeholder' => 'ads.example.com',
+            'required' => true,
+            'class' => 'font-mono',
+        ])
+        . '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">'
+        . NativeSelect::render('rule_type', [
+            'id' => 'bunyip-rule-type',
+            'label' => 'Action',
+            'value' => 'deny',
+            'options' => [
+                'deny' => 'Deny (Block)',
+                'allow' => 'Allow (Permit)',
+            ],
+        ])
+        . NativeSelect::render('kind', [
+            'id' => 'bunyip-rule-kind',
+            'label' => 'Match Type',
+            'value' => 'exact',
+            'options' => [
+                'exact' => 'Exact Domain',
+                'regex' => 'Regular Expression',
+            ],
+        ])
+        . '</div>'
+        . Input::render('comment', [
+            'id' => 'bunyip-rule-comment',
+            'label' => 'Comment (Optional)',
+            'placeholder' => 'Reason for override',
+        ])
+        . '</form>';
+
+    echo Drawer::render([
+        'id' => 'bunyip-rule-drawer',
+        'side' => 'right',
+        'title' => 'Add Domain Rule',
+        'description' => 'Push an explicit allow or deny rule to all enabled Bunyip DNS nodes.',
+        'divided' => true,
+        'class' => 'sm:w-[420px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+        'content' => $ruleDrawerBody,
+        'footer' => Button::render('Cancel', [
+            'variant' => 'secondary',
+            'size' => 'sm',
+            'pill' => true,
+            'attributes' => 'data-dialog-close="true"',
+        ]) . Button::render('Save Rule', [
+            'type' => 'submit',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'pill' => true,
+            'icon' => Icon::render('check', ['size' => 'xs']),
+            'attributes' => 'form="bunyip-rule-form"',
+        ]),
+    ]);
+
+    // Drawer: Add Local DNS Host Record.
+    $hostDrawerBody = '<form id="bunyip-host-form" method="post" action="/network/dns/hosts" class="flex flex-col gap-4">'
+        . csrf_field()
+        . Input::render('hostname', [
+            'id' => 'bunyip-host-hostname',
+            'label' => 'Hostname',
+            'placeholder' => 'nas.lan',
+            'required' => true,
+            'class' => 'font-mono',
+        ])
+        . Input::render('ip', [
+            'id' => 'bunyip-host-ip',
+            'label' => 'IP Address (IPv4 or IPv6)',
+            'placeholder' => '10.0.0.10',
+            'required' => true,
+            'class' => 'font-mono',
+        ])
+        . '</form>';
+
+    echo Drawer::render([
+        'id' => 'bunyip-host-drawer',
+        'side' => 'right',
+        'title' => 'Add Local DNS Host',
+        'description' => 'Create an A or AAAA host record across all enabled Bunyip DNS nodes.',
+        'divided' => true,
+        'class' => 'sm:w-[420px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+        'content' => $hostDrawerBody,
+        'footer' => Button::render('Cancel', [
+            'variant' => 'secondary',
+            'size' => 'sm',
+            'pill' => true,
+            'attributes' => 'data-dialog-close="true"',
+        ]) . Button::render('Save Host', [
+            'type' => 'submit',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'pill' => true,
+            'icon' => Icon::render('check', ['size' => 'xs']),
+            'attributes' => 'form="bunyip-host-form"',
+        ]),
+    ]);
+
+    // Drawer: Add CNAME Record.
+    $cnameDrawerBody = '<form id="bunyip-cname-form" method="post" action="/network/dns/cnames" class="flex flex-col gap-4">'
+        . csrf_field()
+        . Input::render('alias', [
+            'id' => 'bunyip-cname-alias',
+            'label' => 'Alias Domain',
+            'placeholder' => 'files.lan',
+            'required' => true,
+            'class' => 'font-mono',
+        ])
+        . Input::render('target', [
+            'id' => 'bunyip-cname-target',
+            'label' => 'Target Hostname',
+            'placeholder' => 'nas.lan',
+            'required' => true,
+            'class' => 'font-mono',
+        ])
+        . Input::render('ttl', [
+            'id' => 'bunyip-cname-ttl',
+            'type' => 'number',
+            'label' => 'TTL Seconds (Optional)',
+            'placeholder' => '300',
+            'attributes' => 'min="0" max="86400"',
+            'class' => 'font-mono tabular-nums',
+        ])
+        . '</form>';
+
+    echo Drawer::render([
+        'id' => 'bunyip-cname-drawer',
+        'side' => 'right',
+        'title' => 'Add CNAME Record',
+        'description' => 'Alias one local domain name to another across all enabled nodes.',
+        'divided' => true,
+        'class' => 'sm:w-[420px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+        'content' => $cnameDrawerBody,
+        'footer' => Button::render('Cancel', [
+            'variant' => 'secondary',
+            'size' => 'sm',
+            'pill' => true,
+            'attributes' => 'data-dialog-close="true"',
+        ]) . Button::render('Save CNAME', [
+            'type' => 'submit',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'pill' => true,
+            'icon' => Icon::render('check', ['size' => 'xs']),
+            'attributes' => 'form="bunyip-cname-form"',
+        ]),
+    ]);
+
+    // Drawer: Add Static DHCP Reservation.
+    $dhcpDrawerBody = '<form id="bunyip-dhcp-form" method="post" action="/network/dhcp/hosts" class="flex flex-col gap-4">'
+        . csrf_field()
+        . Input::render('mac', [
+            'id' => 'bunyip-dhcp-mac',
+            'label' => 'MAC Address',
+            'placeholder' => 'aa:bb:cc:dd:ee:ff',
+            'required' => true,
+            'class' => 'font-mono',
+        ])
+        . Input::render('ip', [
+            'id' => 'bunyip-dhcp-ip',
+            'label' => 'IPv4 Address',
+            'placeholder' => '10.0.0.25',
+            'required' => true,
+            'class' => 'font-mono',
+        ])
+        . Input::render('hostname', [
+            'id' => 'bunyip-dhcp-hostname',
+            'label' => 'Hostname (Optional)',
+            'placeholder' => 'printer',
+            'class' => 'font-mono',
+        ])
+        . '</form>';
+
+    echo Drawer::render([
+        'id' => 'bunyip-dhcp-drawer',
+        'side' => 'right',
+        'title' => 'Add Static DHCP Reservation',
+        'description' => 'Assign a fixed IPv4 lease to a device MAC address.',
+        'divided' => true,
+        'class' => 'sm:w-[420px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+        'content' => $dhcpDrawerBody,
+        'footer' => Button::render('Cancel', [
+            'variant' => 'secondary',
+            'size' => 'sm',
+            'pill' => true,
+            'attributes' => 'data-dialog-close="true"',
+        ]) . Button::render('Save Reservation', [
+            'type' => 'submit',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'pill' => true,
+            'icon' => Icon::render('check', ['size' => 'xs']),
+            'attributes' => 'form="bunyip-dhcp-form"',
+        ]),
+    ]);
+
+    // Shared Confirmation Dialog + Hidden Delete Form for Blocklists, Rules, Hosts, CNAMEs, DHCP.
+    $deleteDialogContent = '<p id="bunyip-delete-message" class="text-sm text-text-secondary py-2">Are you sure you want to remove this entry?</p>'
+        . '<form id="bunyip-delete-form" method="post" action="" class="hidden">'
+        . csrf_field()
+        . '<div id="bunyip-delete-fields"></div>'
+        . '</form>';
+
+    echo Dialog::render([
+        'id' => 'bunyip-delete-dialog',
+        'size' => 'sm',
+        'title' => 'Confirm Removal',
+        'description' => 'This change will be applied across all enabled Bunyip DNS nodes.',
+        'divided' => true,
+        'content' => $deleteDialogContent,
+        'footer' => Button::render('Cancel', [
+            'variant' => 'secondary',
+            'size' => 'sm',
+            'pill' => true,
+            'attributes' => 'data-dialog-close="true"',
+        ]) . Button::render('Remove', [
+            'type' => 'submit',
+            'variant' => 'destructive',
+            'size' => 'sm',
+            'pill' => true,
+            'icon' => Icon::render('trash-2', ['size' => 'xs']),
+            'attributes' => 'form="bunyip-delete-form"',
+        ]),
+    ]);
+    ?>
   <?php endif; ?>
 </div>
+
+<script nonce="<?= e(csp_nonce()) ?>">
+(function () {
+  'use strict';
+
+  const root = document.getElementById('bunyip-network-root');
+  if (!root) return;
+
+  let state = {};
+  try {
+    state = JSON.parse(root.getAttribute('data-bunyip-state') || '{}');
+  } catch (_err) {
+    state = {};
+  }
+  const csrfToken = String(state.csrfToken || '');
+
+  function notify(message, type) {
+    if (typeof window.showToast === 'function' && message) {
+      window.showToast(message, type || 'success', { duration: type === 'error' ? 4 : 2.5 });
+    }
+  }
+
+  async function apiPost(url, payload) {
+    const body = Object.assign({ csrf_token: csrfToken }, payload || {});
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify(body),
+      credentials: 'same-origin',
+    });
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_err) {
+      data = {};
+    }
+    if (!resp.ok || data.ok === false) {
+      throw new Error(data.error || 'Request failed (' + resp.status + ')');
+    }
+    return data;
+  }
+
+  // 1. Client-side search filters for rules, hosts, and devices streams.
+  function bindStreamFilter(inputId, streamId, emptyId, rowKey) {
+    const input = document.getElementById(inputId);
+    const stream = document.getElementById(streamId);
+    const empty = document.getElementById(emptyId);
+    if (!input || !stream) return;
+
+    function apply() {
+      const q = input.value.trim().toLowerCase();
+      const rows = Array.from(stream.querySelectorAll('[data-filter-row="' + rowKey + '"]'));
+      let visible = 0;
+      rows.forEach(function (row) {
+        const hay = (row.getAttribute('data-search-text') || '').toLowerCase();
+        const match = q === '' || hay.includes(q);
+        row.classList.toggle('hidden', !match);
+        if (match) visible++;
+      });
+      if (empty) empty.classList.toggle('hidden', rows.length === 0 || visible > 0);
+      stream.classList.toggle('hidden', rows.length > 0 && visible === 0);
+    }
+
+    input.addEventListener('input', apply);
+    const searchRoot = input.closest('[data-search-field-root]');
+    const clearBtn = searchRoot ? searchRoot.querySelector('[data-search-clear]') : null;
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        setTimeout(apply, 0);
+      });
+    }
+  }
+
+  bindStreamFilter('bunyip-rules-search', 'bunyip-rules-stream', 'bunyip-rules-filter-empty', 'rules');
+  bindStreamFilter('bunyip-hosts-search', 'bunyip-hosts-stream', 'bunyip-hosts-filter-empty', 'hosts');
+  bindStreamFilter('bunyip-devices-search', 'bunyip-devices-stream', 'bunyip-devices-filter-empty', 'devices');
+
+  // 2. Click handlers for drawers, blocking actions, quick query-log rules, and delete confirmations.
+  const deleteDialog = document.getElementById('bunyip-delete-dialog');
+  const deleteMessage = document.getElementById('bunyip-delete-message');
+  const deleteForm = document.getElementById('bunyip-delete-form');
+  const deleteFields = document.getElementById('bunyip-delete-fields');
+
+  function setDeleteFields(actionUrl, fields, promptText) {
+    if (!deleteDialog || !deleteForm || !deleteFields) return;
+    deleteForm.setAttribute('action', actionUrl);
+    deleteFields.innerHTML = '';
+    Object.keys(fields).forEach(function (name) {
+      const inp = document.createElement('input');
+      inp.type = 'hidden';
+      inp.name = name;
+      inp.value = String(fields[name] || '');
+      deleteFields.appendChild(inp);
+    });
+    if (deleteMessage) {
+      deleteMessage.textContent = promptText;
+    }
+    deleteDialog.showModal();
+  }
+
+  root.addEventListener('click', function (event) {
+    const drawerBtn = event.target.closest('[data-bunyip-open-drawer]');
+    if (drawerBtn) {
+      const drawerId = drawerBtn.getAttribute('data-bunyip-open-drawer') || '';
+      const drawerEl = drawerId ? document.getElementById(drawerId) : null;
+      if (drawerEl && typeof drawerEl.showModal === 'function') {
+        drawerEl.showModal();
+        const firstInput = drawerEl.querySelector('input:not([type="hidden"]), select');
+        if (firstInput) firstInput.focus();
+      }
+      return;
+    }
+
+    const blockingBtn = event.target.closest('[data-bunyip-blocking-action]');
+    if (blockingBtn) {
+      const form = document.getElementById('bunyip-blocking-post-form');
+      const enInput = document.getElementById('bunyip-blocking-enabled-input');
+      const timerInput = document.getElementById('bunyip-blocking-timer-input');
+      if (form && enInput && timerInput) {
+        enInput.value = blockingBtn.getAttribute('data-enabled') || '1';
+        timerInput.value = blockingBtn.getAttribute('data-timer') || '0';
+        form.submit();
+      }
+      return;
+    }
+
+    const quickRuleBtn = event.target.closest('[data-bunyip-quick-rule]');
+    if (quickRuleBtn) {
+      const ruleType = quickRuleBtn.getAttribute('data-bunyip-quick-rule') || 'deny';
+      const domain = quickRuleBtn.getAttribute('data-domain') || '';
+      const form = document.getElementById('bunyip-quick-rule-form');
+      const domainInput = document.getElementById('bunyip-quick-rule-domain');
+      const typeInput = document.getElementById('bunyip-quick-rule-type');
+      if (domain && form && domainInput && typeInput) {
+        domainInput.value = domain;
+        typeInput.value = ruleType;
+        form.submit();
+      }
+      return;
+    }
+
+    const delBtn = event.target.closest('[data-bunyip-confirm-delete]');
+    if (delBtn) {
+      const kind = delBtn.getAttribute('data-bunyip-confirm-delete') || '';
+      const label = delBtn.getAttribute('data-label') || 'this entry';
+
+      if (kind === 'adlist') {
+        setDeleteFields('/network/blocklists/delete', {
+          address: delBtn.getAttribute('data-address') || '',
+          list_type: delBtn.getAttribute('data-list-type') || 'block',
+        }, 'Remove subscribed list "' + label + '"?');
+      } else if (kind === 'rule') {
+        setDeleteFields('/network/rules/delete', {
+          domain: delBtn.getAttribute('data-domain') || '',
+          rule_type: delBtn.getAttribute('data-rule-type') || 'deny',
+          kind: delBtn.getAttribute('data-kind') || 'exact',
+        }, 'Delete domain rule "' + label + '"?');
+      } else if (kind === 'host') {
+        setDeleteFields('/network/dns/hosts/delete', {
+          entry: delBtn.getAttribute('data-entry') || '',
+          ip: delBtn.getAttribute('data-ip') || '',
+          hostname: delBtn.getAttribute('data-hostname') || '',
+        }, 'Delete local DNS host "' + label + '"?');
+      } else if (kind === 'cname') {
+        setDeleteFields('/network/dns/cnames/delete', {
+          entry: delBtn.getAttribute('data-entry') || '',
+          alias: delBtn.getAttribute('data-alias') || '',
+          target: delBtn.getAttribute('data-target') || '',
+        }, 'Delete CNAME record "' + label + '"?');
+      } else if (kind === 'dhcp') {
+        setDeleteFields('/network/dhcp/hosts/delete', {
+          entry: delBtn.getAttribute('data-entry') || '',
+          mac: delBtn.getAttribute('data-mac') || '',
+          ip: delBtn.getAttribute('data-ip') || '',
+        }, 'Delete static DHCP reservation "' + label + '"?');
+      }
+    }
+  });
+
+  // 3. Instant AJAX switch toggles for subscribed blocklists.
+  const adlistsStream = document.getElementById('bunyip-adlists-stream');
+  if (adlistsStream) {
+    adlistsStream.addEventListener('change', async function (event) {
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement) || input.getAttribute('role') !== 'switch') {
+        return;
+      }
+      const row = input.closest('[data-adlist-row]');
+      if (!row) return;
+      const address = row.getAttribute('data-address') || '';
+      const listType = row.getAttribute('data-list-type') || 'block';
+      if (!address) return;
+
+      const nextEnabled = input.checked;
+      input.disabled = true;
+      input.setAttribute('aria-checked', nextEnabled ? 'true' : 'false');
+
+      try {
+        const res = await apiPost('/network/blocklists/toggle', {
+          address: address,
+          list_type: listType,
+          enabled: nextEnabled ? '1' : '0',
+        });
+        notify(res.message || (nextEnabled ? 'Blocklist enabled.' : 'Blocklist disabled.'), 'success');
+      } catch (err) {
+        input.checked = !nextEnabled;
+        input.setAttribute('aria-checked', !nextEnabled ? 'true' : 'false');
+        notify(err instanceof Error ? err.message : 'Unable to toggle blocklist.', 'error');
+      } finally {
+        input.disabled = false;
+      }
+    });
+  }
+})();
+</script>

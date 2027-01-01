@@ -1,0 +1,737 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Core\Auth;
+use App\Core\Components\Alert;
+use App\Core\Components\Button;
+use App\Core\Components\ButtonGroup;
+use App\Core\Components\Chip;
+use App\Core\Components\Dialog;
+use App\Core\Components\Drawer;
+use App\Core\Components\EmptyState;
+use App\Core\Components\Icon;
+use App\Core\Components\Input;
+use App\Core\Components\ModuleHeader;
+use App\Core\Components\NativeSelect;
+use App\Core\Components\SettingGroup;
+use App\Core\Components\StatusDot;
+use App\Core\Components\SwitchControl;
+
+/**
+ * Bunyip DNS settings workspace (/network/settings).
+ * Hairline nodes list + Add/Edit Node Drawer + VPN DNS Host Sync SettingGroup.
+ *
+ * @var bool $isAdmin
+ * @var bool $canAdmin
+ * @var string $csrfToken
+ * @var array{ok?: bool, mode?: string, missing?: list<string>} $prereqs
+ * @var string $mode
+ * @var list<array<string, mixed>> $nodes
+ * @var array<string, mixed> $settings
+ * @var bool $vpnModuleActive
+ * @var list<string> $warnings
+ * @var string|null $error
+ */
+$isAdmin = isset($isAdmin) ? (bool)$isAdmin : Auth::isAdmin();
+$canAdmin = isset($canAdmin) ? (bool)$canAdmin : $isAdmin;
+$csrfToken = (string)($csrfToken ?? csrf_token());
+$prereqs = is_array($prereqs ?? null) ? $prereqs : ['ok' => true, 'mode' => 'local', 'missing' => []];
+$nodes = is_array($nodes ?? null) ? $nodes : [];
+$settings = is_array($settings ?? null) ? $settings : [];
+$vpnModuleActive = !empty($vpnModuleActive);
+$warnings = is_array($warnings ?? null) ? array_values(array_filter(array_map('strval', $warnings))) : [];
+$error = isset($error) && is_string($error) ? trim($error) : '';
+
+$vpnDnsSyncEnabled = !empty($settings['vpn_dns_sync_enabled']) && (string)$settings['vpn_dns_sync_enabled'] !== '0';
+$vpnDnsDomain = trim((string)($settings['vpn_dns_domain'] ?? 'vpn.lan'));
+if ($vpnDnsDomain === '') {
+    $vpnDnsDomain = 'vpn.lan';
+}
+
+$enabledNodesCount = 0;
+$onlineNodesCount = 0;
+$clientNodes = [];
+foreach ($nodes as $node) {
+    if (!is_array($node)) {
+        continue;
+    }
+    $nodeEnabled = !empty($node['is_enabled']);
+    $nodeOnline = $nodeEnabled && !empty($node['online']);
+    if ($nodeEnabled) {
+        $enabledNodesCount++;
+        if ($nodeOnline) {
+            $onlineNodesCount++;
+        }
+    }
+    // Never serialize API secrets into HTML; expose only has_token boolean.
+    $clientNodes[] = [
+        'id' => (int)($node['id'] ?? 0),
+        'name' => (string)($node['name'] ?? ''),
+        'role' => (string)($node['role'] ?? 'primary'),
+        'base_url' => (string)($node['base_url'] ?? ''),
+        'has_token' => !empty($node['has_token']),
+        'verify_tls' => !empty($node['verify_tls']),
+        'is_enabled' => $nodeEnabled,
+        'sort_order' => (int)($node['sort_order'] ?? 0),
+    ];
+}
+
+// Delegated network_super_admin (non-global admin) gets the active Settings gear icon.
+$headerActions = '';
+if ($canAdmin && !Auth::isAdmin()) {
+    $headerActions = Button::render('', [
+        'href' => '/network/settings',
+        'variant' => 'tonal',
+        'size' => 'icon-sm',
+        'icon' => Icon::render('settings', ['size' => 'sm']),
+        'tooltip' => "Bunyip DNS Settings\nConfigure nodes and VPN DNS sync",
+    ]);
+}
+
+$roleLabel = static function (string $role): string {
+    return match (strtolower($role)) {
+        'primary' => 'Primary',
+        'secondary' => 'Secondary',
+        default => 'Standalone',
+    };
+};
+
+$roleVariant = static function (string $role): string {
+    return match (strtolower($role)) {
+        'primary' => 'tonal',
+        'secondary' => 'secondary',
+        default => 'outline',
+    };
+};
+
+$clientPayload = [
+    'csrfToken' => $csrfToken,
+    'nodes' => $clientNodes,
+];
+?>
+
+<?= ModuleHeader::render([
+    'title' => 'Bunyip DNS',
+    'subtitle' => 'Nodes and module configuration',
+    'icon' => 'globe',
+    'flush' => true,
+    'module' => 'bunyip-dns',
+    'settings_href' => '/network/settings',
+    'settings_active' => true,
+    'actions' => $headerActions,
+]) ?>
+
+<div id="bunyip-settings-root"
+     class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-6"
+     data-bunyip-settings-state="<?= e(json_encode($clientPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}') ?>">
+
+  <!-- Slim Back Navigation Row directly beneath ModuleHeader -->
+  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-2.5">
+    <nav class="flex flex-wrap items-center gap-4 text-sm" aria-label="Bunyip DNS navigation">
+      <a href="/network?tab=overview" class="inline-flex items-center gap-1.5 font-medium text-text-secondary hover:text-text-primary transition-colors">
+        <?= Icon::render('globe', ['size' => 'sm']) ?>
+        <span>Overview</span>
+      </a>
+      <a href="/network?tab=blocklists" class="inline-flex items-center gap-1.5 font-medium text-text-secondary hover:text-text-primary transition-colors">
+        <?= Icon::render('shield', ['size' => 'sm']) ?>
+        <span>Blocklists</span>
+      </a>
+      <a href="/network?tab=dns" class="inline-flex items-center gap-1.5 font-medium text-text-secondary hover:text-text-primary transition-colors">
+        <?= Icon::render('file-text', ['size' => 'sm']) ?>
+        <span>Local DNS</span>
+      </a>
+      <a href="/network?tab=dhcp" class="inline-flex items-center gap-1.5 font-medium text-text-secondary hover:text-text-primary transition-colors">
+        <?= Icon::render('server', ['size' => 'sm']) ?>
+        <span>DHCP</span>
+      </a>
+    </nav>
+    <a href="/network" class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary hover:text-text-primary transition-colors">
+      <?= Icon::render('arrow-left', ['size' => 'xs']) ?>
+      <span>Back to Bunyip DNS</span>
+    </a>
+  </div>
+
+  <?php if ($error !== ''): ?>
+    <?= Alert::render(['variant' => 'destructive', 'compact' => true, 'dismissible' => true, 'description' => $error]) ?>
+  <?php endif; ?>
+
+  <?php if ($warnings !== []): ?>
+    <?= Alert::render(['variant' => 'warning', 'compact' => true, 'dismissible' => true, 'description' => implode(' ', $warnings)]) ?>
+  <?php endif; ?>
+
+  <?php if (!($prereqs['ok'] ?? true)):
+      $missingList = array_values(array_filter(array_map('strval', (array)($prereqs['missing'] ?? []))));
+      $missingDetail = $missingList !== [] ? 'Missing: ' . implode(', ', $missingList) . '. ' : '';
+  ?>
+    <?= Alert::render([
+        'variant' => 'warning',
+        'compact' => true,
+        'title' => 'Local Prerequisites Missing',
+        'description' => $missingDetail . 'Run walkabout module provision bunyip-dns for a local daemon, or add a remote Bunyip DNS node below.',
+    ]) ?>
+  <?php endif; ?>
+
+  <!-- Configured Bunyip DNS Nodes Section -->
+  <section class="flex flex-col gap-3" aria-label="Configured Bunyip DNS nodes">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-col gap-0.5 min-w-0">
+        <div class="flex items-center gap-2">
+          <?= Icon::render('server', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+          <h2 class="text-sm font-bold text-text-primary tracking-tight">Bunyip DNS Nodes</h2>
+          <?php if ($enabledNodesCount > 0): ?>
+            <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+            <span class="text-xs text-text-muted tabular-nums"><?= $onlineNodesCount ?> of <?= $enabledNodesCount ?> enabled online</span>
+          <?php endif; ?>
+        </div>
+        <p class="text-xs text-text-secondary">Connect a standalone local node or primary and secondary HA Bunyip DNS nodes.</p>
+      </div>
+
+      <?php if ($nodes !== []): ?>
+        <?= Button::render('Add Node', [
+            'id' => 'bunyip-add-node-btn',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'pill' => true,
+            'icon' => Icon::render('plus', ['size' => 'sm']),
+            'attributes' => 'data-open-node-drawer="0"',
+        ]) ?>
+      <?php endif; ?>
+    </div>
+
+    <?php if ($nodes === []): ?>
+      <?= EmptyState::render([
+          'icon' => 'server',
+          'title' => 'No Bunyip DNS Nodes Configured',
+          'description' => 'Add a local loopback node (http://127.0.0.1:8080) or remote Bunyip DNS API endpoint to manage DNS filtering and DHCP.',
+          'actions' => [
+              Button::render('Add Node', [
+                  'variant' => 'primary',
+                  'size' => 'sm',
+                  'pill' => true,
+                  'icon' => Icon::render('plus', ['size' => 'sm']),
+                  'attributes' => 'data-open-node-drawer="0"',
+              ]),
+          ],
+      ]) ?>
+    <?php else: ?>
+      <div id="bunyip-settings-nodes-stream" class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+        <?php foreach ($nodes as $node):
+            if (!is_array($node)) {
+                continue;
+            }
+            $nId = (int)($node['id'] ?? 0);
+            $nName = trim((string)($node['name'] ?? 'Bunyip Node'));
+            $nRole = (string)($node['role'] ?? 'standalone');
+            $nUrl = trim((string)($node['base_url'] ?? ''));
+            $nEnabled = !empty($node['is_enabled']);
+            $nOnline = $nEnabled && !empty($node['online']);
+            $nDot = !$nEnabled ? 'away' : ($nOnline ? 'online' : 'offline');
+            $nHasToken = !empty($node['has_token']);
+            $nVerifyTls = !empty($node['verify_tls']);
+            $nIsHttps = str_starts_with(strtolower($nUrl), 'https://');
+            $nVersion = trim((string)($node['version'] ?? ''));
+            $nLatency = isset($node['latency_ms']) && is_numeric($node['latency_ms']) ? (int)round((float)$node['latency_ms']) : null;
+            $nDhcp = !empty($node['dhcp_active']);
+            $nErr = trim((string)($node['error'] ?? $node['last_error'] ?? ''));
+
+            $rowButtons = [
+                Button::render('', [
+                    'variant' => 'secondary',
+                    'size' => 'icon-sm',
+                    'icon' => Icon::render('shield-check', ['size' => 'sm']),
+                    'tooltip' => "Test Connection\nProbe node health, latency, and API auth",
+                    'attributes' => 'data-node-test="' . $nId . '"',
+                ]),
+                Button::render('', [
+                    'variant' => 'secondary',
+                    'size' => 'icon-sm',
+                    'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+                    'tooltip' => "Edit Node\nUpdate role, URL, TLS verification, and credentials",
+                    'attributes' => 'data-open-node-drawer="' . $nId . '"',
+                ]),
+                Button::delete([
+                    'tooltip' => "Delete Node\nRemove this node from Walkabout without altering the remote daemon",
+                    'attributes' => 'data-node-delete="' . $nId . '" data-node-name="' . e($nName) . '"',
+                ]),
+            ];
+        ?>
+          <div class="py-4 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors hover:bg-surface-raised/40"
+               data-settings-node-row="<?= $nId ?>">
+            <div class="flex items-start gap-3 min-w-0 flex-1">
+              <div class="mt-1.5 shrink-0">
+                <?= StatusDot::render($nDot, [
+                    'size' => 'sm',
+                    'srLabel' => $nOnline ? 'Online' : ($nEnabled ? 'Offline' : 'Disabled'),
+                ]) ?>
+              </div>
+
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-semibold text-text-primary truncate"><?= e($nName) ?></span>
+                  <?= Chip::render($roleLabel($nRole), [
+                      'variant' => $roleVariant($nRole),
+                      'size' => 'sm',
+                  ]) ?>
+                  <?php if ($nHasToken): ?>
+                    <?= Chip::render('Auth saved', [
+                        'variant' => 'success',
+                        'size' => 'sm',
+                        'icon' => Icon::render('lock', ['size' => 'xs']),
+                    ]) ?>
+                  <?php endif; ?>
+                  <?php if ($nIsHttps && !$nVerifyTls): ?>
+                    <?= Chip::render('TLS unverified', ['variant' => 'warning', 'size' => 'sm']) ?>
+                  <?php endif; ?>
+                  <?php if (!$nEnabled): ?>
+                    <?= Chip::render('Disabled', ['variant' => 'outline', 'size' => 'sm']) ?>
+                  <?php endif; ?>
+                </div>
+
+                <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted">
+                  <span class="font-mono text-text-secondary break-all"><?= e($nUrl) ?></span>
+                  <?php if ($nOnline && $nVersion !== ''): ?>
+                    <span aria-hidden="true">·</span>
+                    <span class="font-mono">v<?= e(ltrim($nVersion, 'v')) ?></span>
+                  <?php endif; ?>
+                  <?php if ($nOnline && $nLatency !== null): ?>
+                    <span aria-hidden="true">·</span>
+                    <span class="font-mono tabular-nums"><?= $nLatency ?> ms</span>
+                  <?php endif; ?>
+                  <?php if ($nOnline && $nDhcp): ?>
+                    <span aria-hidden="true">·</span>
+                    <span>DHCP active</span>
+                  <?php endif; ?>
+                  <?php if ($nEnabled && !$nOnline && $nErr !== ''): ?>
+                    <span aria-hidden="true">·</span>
+                    <span class="text-status-danger"><?= e($nErr) ?></span>
+                  <?php endif; ?>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0 ml-auto">
+              <?= ButtonGroup::render($rowButtons, ['variant' => 'joined', 'size' => 'sm']) ?>
+            </div>
+          </div>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+  </section>
+
+  <!-- VPN DNS Host Sync Section -->
+  <form id="bunyip-sync-vpn-form" method="post" action="/network/settings/sync-vpn" class="hidden">
+    <?= csrf_field() ?>
+  </form>
+
+  <form method="post" action="/network/settings" class="flex flex-col gap-5">
+    <?= csrf_field() ?>
+    <?= SettingGroup::render([
+        'title' => 'VPN DNS Host Sync',
+        'description' => $vpnModuleActive
+            ? 'Automatically sync WireGuard peer hostnames into Bunyip local DNS records whenever vpn.peers_changed fires.'
+            : 'Automatically sync WireGuard peer hostnames into Bunyip local DNS records when the Walkabout VPN module is installed and enabled.',
+        'items' => [
+            [
+                'icon' => Icon::render('shield', ['size' => 'sm']),
+                'label' => 'Sync WireGuard Peer Hostnames',
+                'description' => 'Push peer hostnames and tunnel IPs to all enabled Bunyip DNS nodes on vpn.peers_changed.',
+                'control' => SwitchControl::render('vpn_dns_sync_enabled', [
+                    'id' => 'bunyip-setting-vpn-sync',
+                    'checked' => $vpnDnsSyncEnabled,
+                    'aria-label' => 'Enable VPN DNS Host Sync',
+                ]),
+            ],
+            [
+                'icon' => Icon::render('globe', ['size' => 'sm']),
+                'label' => 'VPN DNS Domain Suffix',
+                'description' => 'Domain suffix appended to synced WireGuard peer names (for example: phone.vpn.lan).',
+                'control' => Input::render('vpn_dns_domain', [
+                    'id' => 'bunyip-setting-vpn-domain',
+                    'value' => $vpnDnsDomain,
+                    'placeholder' => 'vpn.lan',
+                    'class' => 'sm:w-64 font-mono',
+                    'no_wrapper' => true,
+                ]),
+            ],
+        ],
+        'footer' => '<span>' . ($vpnModuleActive ? 'VPN module detected and ready for peer host sync.' : 'Install and enable the VPN module to trigger automatic sync.') . '</span>'
+            . '<div class="flex flex-wrap items-center gap-2">'
+            . Button::render('Sync VPN Peers Now', [
+                'type' => 'submit',
+                'variant' => 'secondary',
+                'size' => 'sm',
+                'pill' => true,
+                'disabled' => !$vpnModuleActive || $enabledNodesCount === 0,
+                'icon' => Icon::render('refresh-cw', ['size' => 'xs']),
+                'tooltip' => !$vpnModuleActive
+                    ? "VPN Module Inactive\nEnable the Walkabout VPN module first"
+                    : ($enabledNodesCount === 0 ? "No Enabled Nodes\nEnable a Bunyip DNS node first" : "Sync VPN Peers\nPush current WireGuard peers to enabled Bunyip DNS nodes now"),
+                'attributes' => 'form="bunyip-sync-vpn-form"',
+            ])
+            . Button::render('Save Settings', [
+                'type' => 'submit',
+                'variant' => 'primary',
+                'size' => 'sm',
+                'pill' => true,
+                'icon' => Icon::render('check', ['size' => 'xs']),
+            ])
+            . '</div>',
+    ]) ?>
+  </form>
+
+  <?php
+  // Slide-over Right Drawer: Add / Edit Bunyip DNS Node.
+  $nodeDrawerContent = '<form id="bunyip-node-form" method="post" action="/network/settings/nodes" class="flex flex-col gap-4">'
+      . csrf_field()
+      . '<input type="hidden" id="bunyip-node-id" name="id" value="">'
+      . '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">'
+      . Input::render('name', [
+          'id' => 'bunyip-node-name',
+          'label' => 'Node Name',
+          'placeholder' => 'Primary DNS',
+          'required' => true,
+      ])
+      . NativeSelect::render('role', [
+          'id' => 'bunyip-node-role',
+          'label' => 'Role',
+          'value' => 'primary',
+          'options' => [
+              'primary' => 'Primary',
+              'secondary' => 'Secondary',
+              'standalone' => 'Standalone',
+          ],
+      ])
+      . '</div>'
+      . Input::render('base_url', [
+          'id' => 'bunyip-node-base-url',
+          'type' => 'url',
+          'label' => 'Base URL',
+          'placeholder' => 'http://127.0.0.1:8080',
+          'required' => true,
+          'class' => 'font-mono',
+      ])
+      . Input::render('api_token', [
+          'id' => 'bunyip-node-api-token',
+          'type' => 'password',
+          'password_toggle' => true,
+          'label' => 'API Password / Token (Optional)',
+          'placeholder' => 'Leave blank if daemon auth is disabled',
+          'class' => 'font-mono',
+      ])
+      . '<p id="bunyip-node-token-hint" class="hidden -mt-2 text-xs text-text-muted">Leave blank to keep the encrypted credential already stored in Walkabout.</p>'
+      . '<div id="bunyip-node-clear-token-wrap" class="hidden border-t border-border-subtle pt-3">'
+      . SwitchControl::render('clear_token', [
+          'id' => 'bunyip-node-clear-token',
+          'checked' => false,
+          'align' => 'between',
+          'label' => 'Clear Stored API Credential',
+          'description' => 'Remove the saved password or token for this node',
+      ])
+      . '</div>'
+      . Input::render('sort_order', [
+          'id' => 'bunyip-node-sort-order',
+          'type' => 'number',
+          'label' => 'Sort Order (Optional)',
+          'value' => '0',
+          'attributes' => 'min="0" max="999"',
+          'class' => 'font-mono tabular-nums',
+      ])
+      . '<div class="border-t border-b border-border-subtle divide-y divide-border-subtle">'
+      . '<div class="py-3">'
+      . SwitchControl::render('verify_tls', [
+          'id' => 'bunyip-node-verify-tls',
+          'checked' => true,
+          'align' => 'between',
+          'label' => 'Verify TLS Certificate',
+          'description' => 'Validate HTTPS server certificates for remote endpoints',
+      ])
+      . '</div>'
+      . '<div class="py-3">'
+      . SwitchControl::render('is_enabled', [
+          'id' => 'bunyip-node-enabled',
+          'checked' => true,
+          'align' => 'between',
+          'label' => 'Node Enabled',
+          'description' => 'Include this node in live queries, metrics, and mutation fan-out',
+      ])
+      . '</div>'
+      . '</div>'
+      . '<p id="bunyip-node-form-error" class="hidden text-xs font-medium text-status-danger" role="alert"></p>'
+      . '</form>';
+
+  $nodeDrawerFooter = Button::render('Cancel', [
+      'variant' => 'secondary',
+      'size' => 'sm',
+      'pill' => true,
+      'attributes' => 'data-dialog-close="true"',
+  ]) . Button::render('Save Node', [
+      'id' => 'bunyip-node-submit-btn',
+      'variant' => 'primary',
+      'size' => 'sm',
+      'pill' => true,
+      'icon' => Icon::render('check', ['size' => 'xs']),
+  ]);
+
+  echo Drawer::render([
+      'id' => 'bunyip-node-drawer',
+      'side' => 'right',
+      'title' => 'Add Bunyip DNS Node',
+      'description' => 'Configure a local or remote Bunyip DNS management API endpoint.',
+      'divided' => true,
+      'class' => 'sm:w-[440px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+      'content' => $nodeDrawerContent,
+      'footer' => $nodeDrawerFooter,
+  ]);
+
+  // Delete Node Confirmation Dialog.
+  echo Dialog::render([
+      'id' => 'bunyip-node-delete-dialog',
+      'size' => 'sm',
+      'title' => 'Delete Bunyip DNS Node',
+      'description' => 'Removes this node entry from Walkabout without modifying the remote daemon.',
+      'divided' => true,
+      'content' => '<p id="bunyip-node-delete-msg" class="text-sm text-text-secondary py-2">Are you sure you want to delete this node?</p>',
+      'footer' => Button::render('Cancel', [
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'pill' => true,
+          'attributes' => 'data-dialog-close="true"',
+      ]) . Button::render('Delete Node', [
+          'id' => 'bunyip-node-delete-confirm',
+          'variant' => 'destructive',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('trash-2', ['size' => 'xs']),
+      ]),
+  ]);
+  ?>
+</div>
+
+<script nonce="<?= e(csp_nonce()) ?>">
+(function () {
+  'use strict';
+
+  const root = document.getElementById('bunyip-settings-root');
+  if (!root) return;
+
+  let state = {};
+  try {
+    state = JSON.parse(root.getAttribute('data-bunyip-settings-state') || '{}');
+  } catch (_err) {
+    return;
+  }
+
+  const csrfToken = String(state.csrfToken || '');
+  const nodesById = new Map();
+  (Array.isArray(state.nodes) ? state.nodes : []).forEach(function (node) {
+    nodesById.set(Number(node.id), node);
+  });
+
+  const nodeDrawer = document.getElementById('bunyip-node-drawer');
+  const nodeDrawerTitle = document.getElementById('bunyip-node-drawer-title');
+  const nodeIdInput = document.getElementById('bunyip-node-id');
+  const nodeNameInput = document.getElementById('bunyip-node-name');
+  const nodeRoleSelect = document.getElementById('bunyip-node-role');
+  const nodeUrlInput = document.getElementById('bunyip-node-base-url');
+  const nodeTokenInput = document.getElementById('bunyip-node-api-token');
+  const nodeTokenHint = document.getElementById('bunyip-node-token-hint');
+  const nodeClearTokenWrap = document.getElementById('bunyip-node-clear-token-wrap');
+  const nodeClearTokenSwitch = document.getElementById('bunyip-node-clear-token');
+  const nodeSortInput = document.getElementById('bunyip-node-sort-order');
+  const nodeVerifyTlsSwitch = document.getElementById('bunyip-node-verify-tls');
+  const nodeEnabledSwitch = document.getElementById('bunyip-node-enabled');
+  const nodeErrorEl = document.getElementById('bunyip-node-form-error');
+  const nodeSubmitBtn = document.getElementById('bunyip-node-submit-btn');
+
+  const deleteDialog = document.getElementById('bunyip-node-delete-dialog');
+  const deleteMsgEl = document.getElementById('bunyip-node-delete-msg');
+  const deleteConfirmBtn = document.getElementById('bunyip-node-delete-confirm');
+
+  let pendingDeleteNodeId = 0;
+
+  function notify(message, type) {
+    if (typeof window.showToast === 'function' && message) {
+      window.showToast(message, type || 'success', { duration: type === 'error' ? 4 : 2.5 });
+    }
+  }
+
+  function showNodeError(msg) {
+    if (!nodeErrorEl) return;
+    nodeErrorEl.textContent = msg || '';
+    nodeErrorEl.classList.toggle('hidden', !msg);
+  }
+
+  function setSwitch(el, checked) {
+    if (!el) return;
+    el.checked = Boolean(checked);
+    el.setAttribute('aria-checked', checked ? 'true' : 'false');
+  }
+
+  function openNodeDrawer(nodeId) {
+    if (!nodeDrawer) return;
+    showNodeError('');
+    const existing = nodeId ? nodesById.get(Number(nodeId)) : null;
+
+    if (existing) {
+      if (nodeDrawerTitle) nodeDrawerTitle.textContent = 'Edit Bunyip DNS Node';
+      if (nodeIdInput) nodeIdInput.value = String(existing.id);
+      if (nodeNameInput) nodeNameInput.value = existing.name || '';
+      if (nodeRoleSelect) nodeRoleSelect.value = existing.role || 'primary';
+      if (nodeUrlInput) nodeUrlInput.value = existing.base_url || '';
+      if (nodeTokenInput) {
+        nodeTokenInput.value = '';
+        nodeTokenInput.placeholder = existing.has_token
+          ? 'Leave blank to keep stored credential'
+          : 'Leave blank if daemon auth is disabled';
+      }
+      if (nodeTokenHint) nodeTokenHint.classList.toggle('hidden', !existing.has_token);
+      if (nodeClearTokenWrap) nodeClearTokenWrap.classList.toggle('hidden', !existing.has_token);
+      setSwitch(nodeClearTokenSwitch, false);
+      if (nodeSortInput) nodeSortInput.value = String(existing.sort_order || 0);
+      setSwitch(nodeVerifyTlsSwitch, existing.verify_tls);
+      setSwitch(nodeEnabledSwitch, existing.is_enabled);
+    } else {
+      const hasPrimary = Array.from(nodesById.values()).some(function (n) { return n.role === 'primary'; });
+      if (nodeDrawerTitle) nodeDrawerTitle.textContent = 'Add Bunyip DNS Node';
+      if (nodeIdInput) nodeIdInput.value = '';
+      if (nodeNameInput) nodeNameInput.value = hasPrimary ? 'Secondary DNS' : 'Primary DNS';
+      if (nodeRoleSelect) nodeRoleSelect.value = hasPrimary ? 'secondary' : 'primary';
+      if (nodeUrlInput) nodeUrlInput.value = hasPrimary ? '' : 'http://127.0.0.1:8080';
+      if (nodeTokenInput) {
+        nodeTokenInput.value = '';
+        nodeTokenInput.placeholder = 'Leave blank if daemon auth is disabled';
+      }
+      if (nodeTokenHint) nodeTokenHint.classList.add('hidden');
+      if (nodeClearTokenWrap) nodeClearTokenWrap.classList.add('hidden');
+      setSwitch(nodeClearTokenSwitch, false);
+      if (nodeSortInput) nodeSortInput.value = String(nodesById.size * 10);
+      setSwitch(nodeVerifyTlsSwitch, true);
+      setSwitch(nodeEnabledSwitch, true);
+    }
+
+    nodeDrawer.showModal();
+    if (nodeNameInput) nodeNameInput.focus();
+  }
+
+  async function apiPost(url, payload) {
+    const body = Object.assign({ csrf_token: csrfToken }, payload || {});
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify(body),
+      credentials: 'same-origin',
+    });
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_err) {
+      data = {};
+    }
+    if (!resp.ok || data.ok === false) {
+      throw new Error(data.error || 'Request failed (' + resp.status + ')');
+    }
+    return data;
+  }
+
+  root.addEventListener('click', async function (event) {
+    const openBtn = event.target.closest('[data-open-node-drawer]');
+    if (openBtn) {
+      const nodeId = Number(openBtn.getAttribute('data-open-node-drawer') || 0);
+      openNodeDrawer(nodeId);
+      return;
+    }
+
+    const testBtn = event.target.closest('[data-node-test]');
+    if (testBtn) {
+      const nodeId = Number(testBtn.getAttribute('data-node-test') || 0);
+      if (nodeId <= 0) return;
+      testBtn.disabled = true;
+      try {
+        const res = await apiPost('/network/settings/nodes/' + nodeId + '/test', {});
+        const ms = typeof res.latency_ms === 'number' ? ' (' + Math.round(res.latency_ms) + ' ms)' : '';
+        const ver = res.version ? ' v' + String(res.version).replace(/^v/, '') : '';
+        notify(res.message || ('Node reachable' + ver + ms + '.'), 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Node health check failed.', 'error');
+      } finally {
+        testBtn.disabled = false;
+      }
+      return;
+    }
+
+    const deleteBtn = event.target.closest('[data-node-delete]');
+    if (deleteBtn) {
+      pendingDeleteNodeId = Number(deleteBtn.getAttribute('data-node-delete') || 0);
+      const name = deleteBtn.getAttribute('data-node-name') || 'this node';
+      if (deleteMsgEl) {
+        deleteMsgEl.textContent = 'Delete "' + name + '" from Walkabout? The remote Bunyip DNS service will not be modified.';
+      }
+      if (deleteDialog && pendingDeleteNodeId > 0) deleteDialog.showModal();
+    }
+  });
+
+  if (nodeSubmitBtn) {
+    const nodeForm = document.getElementById('bunyip-node-form');
+    if (nodeForm) {
+      nodeForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        nodeSubmitBtn.click();
+      });
+    }
+    nodeSubmitBtn.addEventListener('click', async function () {
+      const payload = {
+        id: nodeIdInput && nodeIdInput.value ? Number(nodeIdInput.value) : 0,
+        name: nodeNameInput ? nodeNameInput.value.trim() : '',
+        role: nodeRoleSelect ? nodeRoleSelect.value : 'primary',
+        base_url: nodeUrlInput ? nodeUrlInput.value.trim() : '',
+        api_token: nodeTokenInput ? nodeTokenInput.value.trim() : '',
+        clear_token: nodeClearTokenSwitch && nodeClearTokenSwitch.checked ? '1' : '0',
+        verify_tls: nodeVerifyTlsSwitch && nodeVerifyTlsSwitch.checked ? '1' : '0',
+        is_enabled: nodeEnabledSwitch && nodeEnabledSwitch.checked ? '1' : '0',
+        sort_order: nodeSortInput ? Number(nodeSortInput.value || 0) : 0,
+      };
+
+      if (!payload.name || !payload.base_url) {
+        showNodeError('Node name and base URL are required.');
+        return;
+      }
+
+      showNodeError('');
+      nodeSubmitBtn.disabled = true;
+      try {
+        const res = await apiPost('/network/settings/nodes', payload);
+        if (nodeDrawer) nodeDrawer.close();
+        notify(res.message || 'Node saved.', 'success');
+        window.location.reload();
+      } catch (err) {
+        showNodeError(err instanceof Error ? err.message : 'Unable to save node.');
+      } finally {
+        nodeSubmitBtn.disabled = false;
+      }
+    });
+  }
+
+  if (deleteConfirmBtn) {
+    deleteConfirmBtn.addEventListener('click', async function () {
+      if (pendingDeleteNodeId <= 0) return;
+      deleteConfirmBtn.disabled = true;
+      try {
+        const res = await apiPost('/network/settings/nodes/' + pendingDeleteNodeId + '/delete', {});
+        if (deleteDialog) deleteDialog.close();
+        notify(res.message || 'Node deleted.', 'success');
+        window.location.reload();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Unable to delete node.', 'error');
+      } finally {
+        deleteConfirmBtn.disabled = false;
+      }
+    });
+  }
+})();
+</script>
