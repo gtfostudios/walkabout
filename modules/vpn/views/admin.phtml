@@ -181,12 +181,6 @@ $clientPayload = [
           'icon' => Icon::render('server', ['size' => 'sm']),
           'badge' => $totalPeers > 0 ? $totalPeers : null,
       ],
-      [
-          'value' => 'settings',
-          'label' => 'Settings',
-          'href' => '/admin/vpn/settings',
-          'icon' => Icon::render('settings', ['size' => 'sm']),
-      ],
   ], 'admin', ['variant' => 'line', 'compact' => true]) ?>
 
   <?php if ($flash !== ''): ?>
@@ -217,13 +211,15 @@ $clientPayload = [
         <span aria-hidden="true">·</span>
         <span class="tabular-nums"><?= $onlineGatewayCount ?> of <?= $enabledGatewayCount ?> enabled online</span>
       </div>
-      <?= Button::render('Manage Gateways', [
-          'href' => '/admin/vpn/settings',
-          'variant' => 'secondary',
-          'size' => 'sm',
-          'pill' => true,
-          'icon' => Icon::render('settings', ['size' => 'xs']),
-      ]) ?>
+      <?php if ($gateways !== []): ?>
+        <?= Button::render('Manage Gateways', [
+            'href' => '/admin/vpn/settings',
+            'variant' => 'secondary',
+            'size' => 'sm',
+            'pill' => true,
+            'icon' => Icon::render('settings', ['size' => 'xs']),
+        ]) ?>
+      <?php endif; ?>
     </div>
 
     <?php if ($gateways === []): ?>

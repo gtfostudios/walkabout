@@ -891,7 +891,7 @@ $cmdItems = EventBus::apply('nav.command_palette', []);
 assertTrue(is_array($cmdItems) && count($cmdItems) === 1 && $cmdItems[0]['url'] === '/vpn', 'bootstrap registers nav.command_palette');
 
 $settingsTabs = EventBus::apply('admin.settings.tabs', []);
-assertTrue(is_array($settingsTabs) && count($settingsTabs) === 1 && $settingsTabs[0]['id'] === 'vpn', 'bootstrap registers admin.settings.tabs');
+assertSame([], $settingsTabs, 'bootstrap does not add redundant stub tab to Core admin.settings.tabs');
 
 $tasksDisabled = EventBus::apply('scheduler.tasks', []);
 assertSame([], $tasksDisabled, 'scheduler.tasks omits DDNS task when ddns_enabled=0');

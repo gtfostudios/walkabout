@@ -100,26 +100,22 @@ $clientPayload = [
      class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-6"
      data-vpn-settings-state="<?= e(json_encode($clientPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}') ?>">
 
-  <?= Tabs::render([
-      [
-          'value' => 'my-devices',
-          'label' => 'My Devices',
-          'href' => '/vpn',
-          'icon' => Icon::render('shield', ['size' => 'sm']),
-      ],
-      [
-          'value' => 'admin',
-          'label' => 'All Peers & Gateways',
-          'href' => '/admin/vpn',
-          'icon' => Icon::render('server', ['size' => 'sm']),
-      ],
-      [
-          'value' => 'settings',
-          'label' => 'Settings',
-          'href' => '/admin/vpn/settings',
-          'icon' => Icon::render('settings', ['size' => 'sm']),
-      ],
-  ], 'settings', ['variant' => 'line', 'compact' => true]) ?>
+  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-2.5">
+    <nav class="flex items-center gap-4 text-sm" aria-label="VPN navigation">
+      <a href="/vpn" class="inline-flex items-center gap-1.5 font-medium text-text-secondary hover:text-text-primary transition-colors">
+        <?= Icon::render('shield', ['size' => 'sm']) ?>
+        <span>My Devices</span>
+      </a>
+      <a href="/admin/vpn" class="inline-flex items-center gap-1.5 font-medium text-text-secondary hover:text-text-primary transition-colors">
+        <?= Icon::render('server', ['size' => 'sm']) ?>
+        <span>All Peers &amp; Gateways</span>
+      </a>
+    </nav>
+    <a href="/vpn" class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary hover:text-text-primary transition-colors">
+      <?= Icon::render('arrow-left', ['size' => 'xs']) ?>
+      <span>Back to VPN</span>
+    </a>
+  </div>
 
   <?php if ($flash !== ''): ?>
     <?= Alert::render(['variant' => 'success', 'compact' => true, 'dismissible' => true, 'description' => $flash]) ?>
@@ -155,14 +151,16 @@ $clientPayload = [
         <p class="text-xs text-text-secondary">Connect a primary local or remote walkabout-vpn daemon, plus an optional secondary HA gateway.</p>
       </div>
 
-      <?= Button::render('Add Gateway', [
-          'id' => 'vpn-add-gateway-btn',
-          'variant' => 'primary',
-          'size' => 'sm',
-          'pill' => true,
-          'icon' => Icon::render('plus', ['size' => 'sm']),
-          'attributes' => 'data-open-gateway-drawer="0"',
-      ]) ?>
+      <?php if ($gateways !== []): ?>
+        <?= Button::render('Add Gateway', [
+            'id' => 'vpn-add-gateway-btn',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'pill' => true,
+            'icon' => Icon::render('plus', ['size' => 'sm']),
+            'attributes' => 'data-open-gateway-drawer="0"',
+        ]) ?>
+      <?php endif; ?>
     </div>
 
     <?php if ($gateways === []): ?>
@@ -634,9 +632,18 @@ $clientPayload = [
     const isRemote = gwModeSelect.value === 'remote';
     if (gwRemoteFields) gwRemoteFields.classList.toggle('hidden', !isRemote);
     if (gwTargetInput) {
-      gwTargetInput.placeholder = isRemote
-        ? 'https://vpn.example.com:8443'
-        : 'unix:///run/walkabout-vpn/control.sock';
+      const curVal = gwTargetInput.value.trim();
+      if (isRemote) {
+        gwTargetInput.placeholder = 'https://vpn.example.com:8443';
+        if (curVal === '' || curVal.indexOf('unix://') === 0 || curVal.indexOf('\\\\.\\pipe\\') === 0) {
+          gwTargetInput.value = '';
+        }
+      } else {
+        gwTargetInput.placeholder = 'unix:///run/walkabout-vpn/control.sock';
+        if (curVal === '' || curVal.indexOf('https://') === 0 || curVal.indexOf('http://') === 0) {
+          gwTargetInput.value = 'unix:///run/walkabout-vpn/control.sock';
+        }
+      }
     }
   }
 

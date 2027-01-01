@@ -12,11 +12,6 @@ EventBus::listen('nav.command_palette', static function (array $items): array {
     return $items;
 });
 
-EventBus::listen('admin.settings.tabs', static function (array $tabs): array {
-    $tabs[] = ['id' => 'vpn', 'label' => 'VPN', 'url' => '/admin/vpn/settings'];
-    return $tabs;
-});
-
 EventBus::listen('user.deleted', static function (array $payload): void {
     $uid = (int)($payload['user_id'] ?? 0);
     if ($uid <= 0 || !Database::isConnected()) {

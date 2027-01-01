@@ -907,10 +907,7 @@ final class VpnController extends Controller
 
     private function consumeFlashMessage(): ?string
     {
-        if (!isset($_SESSION['flash_alerts']) || !is_array($_SESSION['flash_alerts']) || $_SESSION['flash_alerts'] === []) {
-            return null;
-        }
-        $first = $_SESSION['flash_alerts'][0] ?? null;
-        return is_array($first) && isset($first['message']) ? (string)$first['message'] : null;
+        // Flash notifications are rendered once by layouts/app.phtml via Alert::renderFlash().
+        return null;
     }
 }
