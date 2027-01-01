@@ -118,13 +118,18 @@ namespace App\Core {
 
     /**
      * Multi-engine (DinkyDB + SQLite + MariaDB) module registry backed by `ExtensionLoader` and `modules` table.
-     * Supports dynamic folder unwrapping (`solo_behavior = 'unwrap'`) for sidebar navigation.
+     * Supports sectioned sidebar trees (Main vs Administration), bundled Lucide icon resolution,
+     * dynamic folder unwrapping (`solo_behavior = 'unwrap'`), and exact longest-prefix active matching.
      */
     final class ModuleRegistry
     {
         public static function all(): array {}
         public static function isActive(string $slug): bool {}
+        public static function resolveModuleIcon(array $mod): string {}
+        public static function resolveFolderIcon(string $folderSlug): string {}
         public static function buildSidebarTree(array $coreItems = array ()): array {}
+        public static function buildSectionedSidebarTree(array $coreItems = array (), string $currentPath = '/', string $activeNavSlug = '', bool $includeHome = true): array {}
+        public static function buildCommandPaletteGroups(array $sidebarTree): array {}
         public static function reset(): void {}
     }
 

@@ -411,6 +411,25 @@ Collapsible	rule	placement	Full width inside its container. For multi-item FAQ o
 Collapsible	rule	a11y	Custom triggers must keep `aria-controls` matching the content panel id and remain keyboard-focusable buttons.	-
 Collapsible	pairs	pairsWith	Accordion, Card, ListGroup, Icon	-
 Collapsible	example	php	<?= Collapsible::render(['class' => '']) ?>	-
+CollapsibleSidebar	meta	kind	ui	shell
+CollapsibleSidebar	meta	fqcn	App\Core\Components\CollapsibleSidebar	class
+CollapsibleSidebar	meta	defaults	id=collapsible-sidebar, state=expanded, mobile_drawer=true	-
+CollapsibleSidebar	method	render	CollapsibleSidebar::render($options = []): string	Render the CollapsibleSidebar shell (zero inline `<style>`, zero inline `<script>`, zero inline handlers).
+CollapsibleSidebar	option	id	Sidebar HTML ID (default: 'collapsible-sidebar')	-
+CollapsibleSidebar	option	class	Extra CSS classes for `<aside>`	-
+CollapsibleSidebar	option	state	Default desktop state ('expanded' | 'collapsed')	-
+CollapsibleSidebar	option	mobile_drawer	Enable `<640px` slide-over drawer + backdrop (bool, default: true)	-
+CollapsibleSidebar	option	brand_name	Site name from Site Settings / Config	-
+CollapsibleSidebar	option	brand_href	Brand link target (default: '/')	-
+CollapsibleSidebar	option	brand_badge	Optional short monogram string (e.g. 'W') instead of default compass icon	-
+CollapsibleSidebar	option	brand_icon_html	Optional custom brand mark HTML (e.g. via `layout.brand` EventBus filter)	-
+CollapsibleSidebar	option	brand_title_html	Optional custom wordmark HTML	-
+CollapsibleSidebar	option	commandk_id	CommandK dialog ID wired to the pinned search trigger (default: 'walkabout-global-commandk'; '' hides search bar)	-
+CollapsibleSidebar	option	sections	`['main' => list<node>, 'admin' => list<node>]`	-
+CollapsibleSidebar	option	user	Current authenticated user array (`display_name`, `username`, `role`, `is_admin`, optional `avatar_url`)	-
+CollapsibleSidebar	rule	placement	First child of the workspace flex shell beside `<main>`, aligning its `h-16 border-b` header with `ModuleHeader`.	-
+CollapsibleSidebar	pairs	pairsWith	ModuleHeader, CommandK, Icon, Kbd	-
+CollapsibleSidebar	example	php	<?= CollapsibleSidebar::render(['class' => '']) ?>	-
 ColorPicker	meta	kind	ui	forms
 ColorPicker	meta	fqcn	App\Core\Components\ColorPicker	class
 ColorPicker	meta	variants	default, inline	-
@@ -922,6 +941,7 @@ Icon	meta	kind	ui	display
 Icon	meta	fqcn	App\Core\Components\Icon	class
 Icon	meta	replaces	inline raw <svg> icons	Use instead of raw HTML primitive
 Icon	method	render	Icon::render($name, $options = []): string	Render an inline SVG icon from the local icon library.
+Icon	method	exists	Icon::exists($name, $set = 'lucide'): bool	Check whether an icon slug exists in the bundled local icon set.
 Icon	option	set	string: 'lucide' (default) | 'heroicons' | 'heroicons-outline' | 'heroicons-solid' | 'heroicons-mini' | 'heroicons-micro' | 'custom' (phosphor/bootstrap supp...	-
 Icon	option	size	string: 'xs' (w-3.5 h-3.5) | 'sm' (w-4 h-4) | 'md' (w-5 h-5, default) | 'lg' (w-6 h-6) | 'xl' (w-8 h-8)	-
 Icon	option	class	string: Additional CSS classes appended to the <svg> element	-
@@ -2612,6 +2632,12 @@ Json	method	tryDecode	Json::tryDecode($json, $default = null, $associative = tru
 Json	method	decodeArray	Json::decodeArray($json, $default = [], $depth = 512): array	Safely decodes a JSON object/array string, always returning an array.
 Json	rule	avoid	Never call json_encode/json_decode without JSON_THROW_ON_ERROR; use Json::encodeForHtml() inside <script> blocks.	-
 Json	example	php	echo \App\Core\Json::encode(['ok' => true, 'items' => $rows]);	-
+LayoutContext	meta	kind	php	core
+LayoutContext	meta	fqcn	App\Core\LayoutContext	class
+LayoutContext	method	setWorkspaceLayout	LayoutContext::setWorkspaceLayout($enabled): void	-
+LayoutContext	method	isWorkspaceLayout	LayoutContext::isWorkspaceLayout(): bool	-
+LayoutContext	method	reset	LayoutContext::reset(): void	-
+LayoutContext	example	php	\App\Core\LayoutContext::...;	-
 Logger	meta	kind	php	logging
 Logger	meta	fqcn	App\Core\Logger	class
 Logger	meta	replaces	error_log	Use Core API instead of raw PHP primitive
@@ -2635,7 +2661,11 @@ ModuleRegistry	meta	fqcn	App\Core\ModuleRegistry	class
 ModuleRegistry	meta	replaces	hardcoded sidebar navigation arrays	Use Core API instead of raw PHP primitive
 ModuleRegistry	method	all	ModuleRegistry::all(): array	-
 ModuleRegistry	method	isActive	ModuleRegistry::isActive($slug): bool	-
-ModuleRegistry	method	buildSidebarTree	ModuleRegistry::buildSidebarTree($coreItems = []): array	Build sidebar menu tree applying `solo_behavior = 'unwrap'` when a folder has only 1 active item.
+ModuleRegistry	method	resolveModuleIcon	ModuleRegistry::resolveModuleIcon($mod): string	Resolve a guaranteed-bundled Lucide icon slug for a module entry.
+ModuleRegistry	method	resolveFolderIcon	ModuleRegistry::resolveFolderIcon($folderSlug): string	Resolve a guaranteed-bundled Lucide icon slug for a sidebar folder.
+ModuleRegistry	method	buildSidebarTree	ModuleRegistry::buildSidebarTree($coreItems = []): array	Build flat sidebar menu tree applying `solo_behavior = 'unwrap'` when a folder has only 1 active item.
+ModuleRegistry	method	buildSectionedSidebarTree	ModuleRegistry::buildSectionedSidebarTree($coreItems = [], $currentPath = '/', $activeNavSlug = '', $includeHome = true): array	Build the full sectioned CollapsibleSidebar navigation tree (`main` vs `admin`) with: - Per-section folder grouping a...
+ModuleRegistry	method	buildCommandPaletteGroups	ModuleRegistry::buildCommandPaletteGroups($sidebarTree): array	Build grouped Command-K palette entries from the sectioned sidebar tree + `nav.command_palette` EventBus hook.
 ModuleRegistry	method	reset	ModuleRegistry::reset(): void	-
 ModuleRegistry	example	php	$modules = \App\Core\ModuleRegistry::all();	-
 Onboarding	meta	kind	php	auth
@@ -2853,6 +2883,10 @@ db.query:slow	meta	fqcn	App\Core\EventBus	hook
 db.query:slow	meta	replaces	custom PDO query timing wrappers	-
 db.query:slow	rule	contract	Event listener returns void; keep fast and side-effect isolated.	-
 db.query:slow	example	php	EventBus::listen('db.query:slow', fn(array $p) => Logger::warning('db.slow', ['ms' => $p['duration_ms'] ?? 0]));	-
+layout.brand	meta	kind	event	filter
+layout.brand	meta	fqcn	App\Core\EventBus	hook
+layout.brand	rule	contract	Filter callback MUST return the modified value.	-
+layout.brand	example	php	EventBus::listen('layout.brand', fn($payload) => $payload);	-
 layout.head_tags	meta	kind	event	filter
 layout.head_tags	meta	fqcn	App\Core\EventBus	hook
 layout.head_tags	meta	replaces	editing Core app.phtml/standalone.phtml layouts	-
@@ -2871,6 +2905,14 @@ nav.command_palette	meta	fqcn	App\Core\EventBus	hook
 nav.command_palette	meta	replaces	editing Core navigation/search templates	-
 nav.command_palette	rule	contract	Filter callback MUST return the modified value.	-
 nav.command_palette	example	php	EventBus::listen('nav.command_palette', fn(array $items) => [...$items, ['label' => 'My Module', 'url' => '/my-mod', 'icon' => 'boxes']]);	-
+nav.profile_menu	meta	kind	event	filter
+nav.profile_menu	meta	fqcn	App\Core\EventBus	hook
+nav.profile_menu	rule	contract	Filter callback MUST return the modified value.	-
+nav.profile_menu	example	php	EventBus::listen('nav.profile_menu', fn($payload) => $payload);	-
+nav.sidebar_tree	meta	kind	event	filter
+nav.sidebar_tree	meta	fqcn	App\Core\EventBus	hook
+nav.sidebar_tree	rule	contract	Filter callback MUST return the modified value.	-
+nav.sidebar_tree	example	php	EventBus::listen('nav.sidebar_tree', fn($payload) => $payload);	-
 scheduler.tasks	meta	kind	event	filter
 scheduler.tasks	meta	fqcn	App\Core\EventBus	hook
 scheduler.tasks	meta	replaces	separate OS cron entries per extension	-

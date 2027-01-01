@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.9 (2027-01-01)
+- Restored the `CollapsibleSidebar` navigation shell in `app.phtml` with sectioned Main and Administration navigation, accordion folders, collapsed-rail flyout popovers, mobile drawer trigger via `LayoutContext`, pinned `Command-K` modal integration, and a CSRF-protected profile footer popover.
+- Added `ModuleRegistry::buildSectionedSidebarTree()` with longest-prefix active link matching, solo-folder unwrap/keep behavior, permission-filtered visibility, and bundled Lucide SVG icon resolution.
+- Updated `walkabout-core.phar`, SDK stubs (`stubs/walkabout-sdk.php`), `docs/ai/*`, `AGENTS.md`, and bundled fallback `registry.json` (`modules-v0.2.2`, all 6 first-party modules marked `stable`).
+
 ## modules-v0.2.2 (2027-01-01)
 - Promoted the remaining four first-party modules (`web-analytics`, `friends`, `reader`, and `chat`, all `0.2.0`) from `preview` to `stable` in `registry.json` alongside `vpn` and `bunyip-dns`.
 - Rebuilt **`web-analytics` (`0.2.0`)** with `App\Core\Crypto` encrypted Cloudflare API token storage, Cloudflare GraphQL Analytics client, CLI (`status`, `setup`, `test`), and Option 3 Walkabout SDK views (`/admin/analytics`).

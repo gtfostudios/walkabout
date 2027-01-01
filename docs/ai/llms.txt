@@ -5,7 +5,7 @@ Walkabout ships an embedded offline SDK index and static checker inside the `wal
 ## Quick Commands
 
 - `walkabout sdk blueprint [archetype] --ai`: Print the canonical UI component, Core PHP, and guard stack for `settings-page`, `crud-table`, `dashboard`, `modal-form`, `background-module`, or `cli-extension`.
-- `walkabout sdk search <query> [--kind ui|php|event|token|blueprint] --ai`: Search across 140 UI components, 50 Core PHP APIs/helpers, 14 EventBus hooks, 5 design token groups, and 6 blueprints.
+- `walkabout sdk search <query> [--kind ui|php|event|token|blueprint] --ai`: Search across 141 UI components, 51 Core PHP APIs/helpers, 17 EventBus hooks, 5 design token groups, and 6 blueprints.
 - `walkabout sdk get <Name1> [Name2...] --ai`: Fetch compact Mentor Cards (methods, defaults, options, rules, and 1 copy-paste PHP example) in one call.
 - `walkabout sdk new <slug> --preset crud|settings|dashboard|service|cli`: Scaffold a compliant extension under `extensions/<slug>/`.
 - `walkabout sdk check [target|--diff] --ai`: Validate `.phtml`, `.php`, `manifest.json`, and SQL migrations against `UI-*`, `PHP-*`, and `EXT-*` rules plus `php -l`.
