@@ -1301,7 +1301,17 @@ final class VpnService
 
         $out = [];
         foreach ($rows as $row) {
+            $secrets = $this->repo->decryptUpstreamSecrets((string)($row['credentials_encrypted'] ?? ''));
+            $configuredGateways = [];
+            if (isset($secrets['gateway_configs']) && is_array($secrets['gateway_configs'])) {
+                foreach ($secrets['gateway_configs'] as $gwKey => $gwCfg) {
+                    if (is_string($gwKey) && is_array($gwCfg) && !empty($gwCfg['private_key'])) {
+                        $configuredGateways[] = strtolower(trim($gwKey));
+                    }
+                }
+            }
             $sanitized = VpnRepository::sanitizeUpstream($row);
+            $sanitized['configured_gateways'] = array_values(array_unique($configuredGateways));
             $slug = (string)$sanitized['slug'];
             $liveStatus = is_array($liveBySlug[$slug] ?? null) ? $liveBySlug[$slug] : null;
 
@@ -1417,7 +1427,8 @@ final class VpnService
         if (!WireGuardKeygen::isValidInterfaceName($interfaceName)) {
             throw new InvalidArgumentException("Invalid upstream WireGuard interface name '{$interfaceName}'.", 422);
         }
-        foreach ($this->repo->listGateways(false) as $gw) {
+        $allGateways = $this->repo->listGateways(false);
+        foreach ($allGateways as $gw) {
             if (strcasecmp((string)($gw['interface_name'] ?? ''), $interfaceName) === 0) {
                 throw new InvalidArgumentException(
                     "Upstream interface '{$interfaceName}' conflicts with primary gateway interface.",
@@ -1425,6 +1436,60 @@ final class VpnService
                 );
             }
         }
+
+        // Resolve gateway placement mode to prevent dual-gateway WireGuard key contention.
+        $rawGwConfigsInput = isset($input['gateway_wg_configs']) && is_array($input['gateway_wg_configs'])
+            ? $input['gateway_wg_configs']
+            : [];
+        $hasSecondaryConfInput = false;
+        foreach ($rawGwConfigsInput as $gwConfVal) {
+            if (is_string($gwConfVal) && trim($gwConfVal) !== '' && trim($gwConfVal) !== '__clear__') {
+                $hasSecondaryConfInput = true;
+                break;
+            }
+        }
+
+        $rawGatewayMode = array_key_exists('gateway_mode', $input)
+            ? strtolower(trim((string)($input['gateway_mode'] ?? '')))
+            : '';
+        if ($rawGatewayMode !== '') {
+            if (!in_array($rawGatewayMode, ['primary_only', 'per_gateway', 'gateway'], true)) {
+                throw new InvalidArgumentException(
+                    "Invalid gateway_mode '{$rawGatewayMode}'; expected primary_only, per_gateway, or gateway.",
+                    422
+                );
+            }
+            $gatewayMode = $rawGatewayMode;
+        } elseif ($existing !== null) {
+            $gatewayMode = (string)($existing['gateway_mode'] ?? 'primary_only');
+        } elseif ($provider === 'pia' || $hasSecondaryConfInput) {
+            $gatewayMode = 'per_gateway';
+        } else {
+            $gatewayMode = 'primary_only';
+        }
+
+        $gatewaySlug = array_key_exists('gateway_slug', $input)
+            ? strtolower(trim((string)($input['gateway_slug'] ?? '')))
+            : (string)($existing['gateway_slug'] ?? '');
+        if ($gatewayMode === 'gateway') {
+            if ($gatewaySlug === '') {
+                throw new InvalidArgumentException('A target gateway_slug is required when gateway_mode is gateway.', 422);
+            }
+            $matchedGw = false;
+            foreach ($allGateways as $gw) {
+                if (strtolower(trim((string)($gw['slug'] ?? ''))) === $gatewaySlug) {
+                    $matchedGw = true;
+                    break;
+                }
+            }
+            if (!$matchedGw) {
+                throw new InvalidArgumentException("Target gateway '{$gatewaySlug}' does not exist.", 422);
+            }
+        } else {
+            $gatewaySlug = '';
+        }
+
+        $enabledGateways = $this->repo->listGateways(true);
 
         $existingSecrets = $existing !== null
             ? $this->repo->decryptUpstreamSecrets((string)($existing['credentials_encrypted'] ?? ''))
@@ -1458,12 +1523,26 @@ final class VpnService
                 $piaPass = (string)($existingSecrets['pia_password'] ?? '');
             }
 
+            $existingGwConfigs = isset($existingSecrets['gateway_configs']) && is_array($existingSecrets['gateway_configs'])
+                ? $existingSecrets['gateway_configs']
+                : [];
+            $missingHaGwKey = $gatewayMode === 'per_gateway' && count($enabledGateways) > 1 && (static function () use ($enabledGateways, $existingGwConfigs): bool {
+                foreach ($enabledGateways as $gw) {
+                    $gwSlugKey = strtolower(trim((string)($gw['slug'] ?? '')));
+                    if ($gwSlugKey !== '' && empty($existingGwConfigs[$gwSlugKey]['private_key'])) {
+                        return true;
+                    }
+                }
+                return false;
+            })();
+
             $needsProvision = $existing === null
                 || ($existing['provider'] ?? '') !== 'pia'
                 || trim((string)($input['pia_username'] ?? '')) !== ''
                 || (string)($input['pia_password'] ?? '') !== ''
                 || ($regionId !== '' && strcasecmp($regionId, (string)($existing['region_id'] ?? '')) !== 0)
-                || empty($existingSecrets['private_key']);
+                || empty($existingSecrets['private_key'])
+                || $missingHaGwKey;
 
             if ($needsProvision) {
                 if ($piaUser === '' || $piaPass === '' || $regionId === '') {
@@ -1478,24 +1557,64 @@ final class VpnService
                 } catch (\Throwable) {
                     $cachedRegions = null;
                 }
-                $prov = $this->piaClient()->provision($piaUser, $piaPass, $regionId, $cachedRegions);
-                $endpoint = $prov['endpoint'];
-                $addressCidr = $prov['address_cidr'];
-                $peerPublicKey = $prov['peer_public_key'];
-                $dnsList = $prov['dns_servers'];
-                $regionId = $prov['region_id'];
-                $regionName = $regionName !== '' ? $regionName : $prov['region_name'];
+
+                // In per_gateway HA mode, mint a distinct PIA WireGuard keypair per enabled gateway so
+                // multiple gateways (e.g. primary + secondary) never contend on the same WireGuard session.
+                $targetGwSlugs = [];
+                if ($gatewayMode === 'per_gateway' && $enabledGateways !== []) {
+                    foreach ($enabledGateways as $gw) {
+                        $s = strtolower(trim((string)($gw['slug'] ?? '')));
+                        if ($s !== '') {
+                            $targetGwSlugs[] = $s;
+                        }
+                    }
+                }
+
+                $gwConfigs = [];
+                $primaryProv = null;
+                if ($targetGwSlugs !== []) {
+                    foreach ($targetGwSlugs as $idx => $gwSlugKey) {
+                        $prov = $this->piaClient()->provision($piaUser, $piaPass, $regionId, $cachedRegions);
+                        if ($idx === 0) {
+                            $primaryProv = $prov;
+                        }
+                        $gwConfigs[$gwSlugKey] = [
+                            'private_key' => $prov['private_key'],
+                            'preshared_key' => null,
+                            'address_cidr' => $prov['address_cidr'],
+                            'peer_public_key' => $prov['peer_public_key'],
+                            'endpoint' => $prov['endpoint'],
+                            'dns_servers' => $prov['dns_servers'],
+                            'mtu' => $mtu,
+                            'persistent_keepalive' => $keepalive,
+                            'pia_token' => $prov['token'],
+                            'pia_token_expires_at' => $prov['token_expires_at'],
+                            'pia_server_cn' => $prov['server_cn'],
+                            'pia_wg_ip' => $prov['wg_ip'],
+                        ];
+                    }
+                } else {
+                    $primaryProv = $this->piaClient()->provision($piaUser, $piaPass, $regionId, $cachedRegions);
+                }
+
+                $endpoint = $primaryProv['endpoint'];
+                $addressCidr = $primaryProv['address_cidr'];
+                $peerPublicKey = $primaryProv['peer_public_key'];
+                $dnsList = $primaryProv['dns_servers'];
+                $regionId = $primaryProv['region_id'];
+                $regionName = $regionName !== '' ? $regionName : $primaryProv['region_name'];
 
                 $secrets = [
-                    'private_key' => $prov['private_key'],
+                    'private_key' => $primaryProv['private_key'],
                     'preshared_key' => null,
                     'persistent_keepalive' => $keepalive,
                     'pia_username' => $piaUser,
                     'pia_password' => $piaPass,
-                    'pia_token' => $prov['token'],
-                    'pia_token_expires_at' => $prov['token_expires_at'],
-                    'pia_server_cn' => $prov['server_cn'],
-                    'pia_wg_ip' => $prov['wg_ip'],
+                    'pia_token' => $primaryProv['token'],
+                    'pia_token_expires_at' => $primaryProv['token_expires_at'],
+                    'pia_server_cn' => $primaryProv['server_cn'],
+                    'pia_wg_ip' => $primaryProv['wg_ip'],
+                    'gateway_configs' => $gwConfigs,
                 ];
             }
         } elseif (isset($input['wg_config']) && is_string($input['wg_config']) && trim($input['wg_config']) !== '') {
@@ -1511,6 +1630,9 @@ final class VpnService
                 'private_key' => $parsed['private_key'],
                 'preshared_key' => $parsed['preshared_key'],
                 'persistent_keepalive' => $keepalive,
+                'gateway_configs' => isset($existingSecrets['gateway_configs']) && is_array($existingSecrets['gateway_configs'])
+                    ? $existingSecrets['gateway_configs']
+                    : [],
             ];
         } else {
             $privateKey = trim((string)($input['private_key'] ?? ''));
@@ -1547,7 +1669,42 @@ final class VpnService
                 'private_key' => $privateKey,
                 'preshared_key' => $presharedKey,
                 'persistent_keepalive' => $keepalive,
+                'gateway_configs' => isset($existingSecrets['gateway_configs']) && is_array($existingSecrets['gateway_configs'])
+                    ? $existingSecrets['gateway_configs']
+                    : [],
             ];
+        }
+
+        // Parse optional per-gateway WireGuard .conf overrides for static providers (e.g. Proton/Mullvad Key #2 on secondary).
+        if ($provider !== 'pia' && $rawGwConfigsInput !== []) {
+            $gwConfigs = isset($secrets['gateway_configs']) && is_array($secrets['gateway_configs'])
+                ? $secrets['gateway_configs']
+                : [];
+            foreach ($rawGwConfigsInput as $gwSlugRaw => $rawConf) {
+                $gwKey = strtolower(trim((string)$gwSlugRaw));
+                if ($gwKey === '') {
+                    continue;
+                }
+                if ($rawConf === null || (is_string($rawConf) && trim($rawConf) === '__clear__')) {
+                    unset($gwConfigs[$gwKey]);
+                    continue;
+                }
+                if (!is_string($rawConf) || trim($rawConf) === '') {
+                    continue;
+                }
+                $parsedGw = UpstreamProviderCatalog::parseWireGuardConfig($rawConf);
+                $gwConfigs[$gwKey] = [
+                    'private_key' => $parsedGw['private_key'],
+                    'preshared_key' => $parsedGw['preshared_key'],
+                    'address_cidr' => $parsedGw['address_cidr'],
+                    'peer_public_key' => $parsedGw['peer_public_key'],
+                    'endpoint' => $parsedGw['endpoint'],
+                    'dns_servers' => $parsedGw['dns_servers'],
+                    'mtu' => $parsedGw['mtu'],
+                    'persistent_keepalive' => $parsedGw['persistent_keepalive'] ?? 25,
+                ];
+            }
+            $secrets['gateway_configs'] = $gwConfigs;
         }
 
         if ($mtu < 576 || $mtu > 9000) {
@@ -1578,6 +1735,8 @@ final class VpnService
             'dns_servers' => implode(', ', $dnsList),
             'mtu' => $mtu,
             'secrets' => $secrets,
+            'gateway_mode' => $gatewayMode,
+            'gateway_slug' => $gatewaySlug,
             'kill_switch' => $killSwitch ? 1 : 0,
             'is_enabled' => $isEnabled ? 1 : 0,
         ]);
@@ -1668,21 +1827,63 @@ final class VpnService
             } catch (\Throwable) {
                 $cachedRegions = null;
             }
-            $prov = $this->piaClient()->provision($piaUser, $piaPass, $regionId, $cachedRegions);
-            $secrets['private_key'] = $prov['private_key'];
-            $secrets['pia_token'] = $prov['token'];
-            $secrets['pia_token_expires_at'] = $prov['token_expires_at'];
-            $secrets['pia_server_cn'] = $prov['server_cn'];
-            $secrets['pia_wg_ip'] = $prov['wg_ip'];
+            $enabledGateways = $this->repo->listGateways(true);
+            $gatewayMode = (string)($upstream['gateway_mode'] ?? 'per_gateway');
+            $keepalive = isset($secrets['persistent_keepalive']) ? (int)$secrets['persistent_keepalive'] : 25;
+            $mtu = (int)($upstream['mtu'] ?? 1420);
+
+            $targetGwSlugs = [];
+            if ($gatewayMode === 'per_gateway' && $enabledGateways !== []) {
+                foreach ($enabledGateways as $gw) {
+                    $s = strtolower(trim((string)($gw['slug'] ?? '')));
+                    if ($s !== '') {
+                        $targetGwSlugs[] = $s;
+                    }
+                }
+            }
+
+            $gwConfigs = [];
+            $primaryProv = null;
+            if ($targetGwSlugs !== []) {
+                foreach ($targetGwSlugs as $idx => $gwSlugKey) {
+                    $prov = $this->piaClient()->provision($piaUser, $piaPass, $regionId, $cachedRegions);
+                    if ($idx === 0) {
+                        $primaryProv = $prov;
+                    }
+                    $gwConfigs[$gwSlugKey] = [
+                        'private_key' => $prov['private_key'],
+                        'preshared_key' => null,
+                        'address_cidr' => $prov['address_cidr'],
+                        'peer_public_key' => $prov['peer_public_key'],
+                        'endpoint' => $prov['endpoint'],
+                        'dns_servers' => $prov['dns_servers'],
+                        'mtu' => $mtu,
+                        'persistent_keepalive' => $keepalive,
+                        'pia_token' => $prov['token'],
+                        'pia_token_expires_at' => $prov['token_expires_at'],
+                        'pia_server_cn' => $prov['server_cn'],
+                        'pia_wg_ip' => $prov['wg_ip'],
+                    ];
+                }
+            } else {
+                $primaryProv = $this->piaClient()->provision($piaUser, $piaPass, $regionId, $cachedRegions);
+            }
+
+            $secrets['private_key'] = $primaryProv['private_key'];
+            $secrets['pia_token'] = $primaryProv['token'];
+            $secrets['pia_token_expires_at'] = $primaryProv['token_expires_at'];
+            $secrets['pia_server_cn'] = $primaryProv['server_cn'];
+            $secrets['pia_wg_ip'] = $primaryProv['wg_ip'];
+            $secrets['gateway_configs'] = $gwConfigs;
 
             $upstream = $this->repo->upsertUpstream([
                 'id' => $upstreamId,
-                'endpoint' => $prov['endpoint'],
-                'address_cidr' => $prov['address_cidr'],
-                'peer_public_key' => $prov['peer_public_key'],
-                'dns_servers' => implode(', ', $prov['dns_servers']),
-                'region_id' => $prov['region_id'],
-                'region_name' => $upstream['region_name'] !== '' ? $upstream['region_name'] : $prov['region_name'],
+                'endpoint' => $primaryProv['endpoint'],
+                'address_cidr' => $primaryProv['address_cidr'],
+                'peer_public_key' => $primaryProv['peer_public_key'],
+                'dns_servers' => implode(', ', $primaryProv['dns_servers']),
+                'region_id' => $primaryProv['region_id'],
+                'region_name' => $upstream['region_name'] !== '' ? $upstream['region_name'] : $primaryProv['region_name'],
                 'secrets' => $secrets,
             ]);
         }
@@ -1925,6 +2126,29 @@ final class VpnService
             throw new InvalidArgumentException('Provide at least one domain, CIDR, or service preset.', 422);
         }
 
+        // Validate optional per-device peer_ids filter (anti-IDOR: every selected peer must belong to $targetUserId)
+        $peerIds = [];
+        if ($scope === 'user') {
+            $rawPeerIds = array_key_exists('peer_ids', $input)
+                ? $input['peer_ids']
+                : ($existing !== null && ($existing['user_id'] ?? null) === $targetUserId ? ($existing['peer_ids'] ?? []) : []);
+            $peerIds = VpnRepository::normalizePeerIds($rawPeerIds);
+            if ($peerIds !== []) {
+                $ownedPeerIds = [];
+                foreach ($this->repo->listPeersByUser((int)$targetUserId) as $ownedPeer) {
+                    $ownedPeerIds[(int)$ownedPeer['id']] = true;
+                }
+                foreach ($peerIds as $pid) {
+                    if (!isset($ownedPeerIds[$pid])) {
+                        throw new RuntimeException(
+                            'Selected device does not belong to the target user.',
+                            403
+                        );
+                    }
+                }
+            }
+        }
+
         $isEnabled = array_key_exists('is_enabled', $input)
             ? VpnRepository::toBool($input['is_enabled'])
             : ($existing !== null ? !empty($existing['is_enabled']) : true);
@@ -1938,6 +2162,7 @@ final class VpnService
             'preset_slug' => $presetSlug,
             'domains' => $domains,
             'cidrs' => $cidrs,
+            'peer_ids' => $peerIds,
             'is_enabled' => $isEnabled ? 1 : 0,
         ]);
 
@@ -2015,8 +2240,10 @@ final class VpnService
             ];
         }
 
-        // 1. Collect active (non-paused) peer IPs per user formatted as host CIDRs (/32 or /128)
+        // 1. Collect active (non-paused) peer IPs per user and per peer ID formatted as host CIDRs (/32 or /128)
         $activeIpsByUser = [];
+        $activeIpByPeerId = [];
+        $activeOwnerByPeerId = [];
         foreach ($this->repo->listAllPeers() as $peer) {
             $uid = $peer['user_id'] ?? null;
             if ($uid === null || (int)$uid <= 0 || !empty($peer['is_paused'])) {
@@ -2028,6 +2255,11 @@ final class VpnService
             }
             $hostCidr = $ip . (str_contains($ip, ':') ? '/128' : '/32');
             $uidInt = (int)$uid;
+            $pidInt = (int)($peer['id'] ?? 0);
+            if ($pidInt > 0) {
+                $activeIpByPeerId[$pidInt] = $hostCidr;
+                $activeOwnerByPeerId[$pidInt] = $uidInt;
+            }
             if (!isset($activeIpsByUser[$uidInt])) {
                 $activeIpsByUser[$uidInt] = [];
             }
@@ -2036,13 +2268,33 @@ final class VpnService
             }
         }
 
-        // 2. Build daemon-ready rule payloads (skip personal rules with 0 active peers so they never widen to global)
+        // 2. Map each enabled upstream to the gateway slug(s) where its tunnel is actually placed
+        $upstreamActiveGateways = [];
+        foreach ($this->repo->listUpstreams(true) as $upRow) {
+            $upSecrets = $this->repo->decryptUpstreamSecrets((string)($upRow['credentials_encrypted'] ?? ''));
+            [$payloadsByGw] = $this->resolveUpstreamGatewayPayloads($upRow, $upSecrets, $gateways);
+            $upstreamActiveGateways[(string)$upRow['slug']] = array_keys($payloadsByGw);
+        }
+
+        // 3. Build gateway-filtered rule payloads (skip personal rules with 0 active matching peers so they never widen to global)
         $enabledRules = $this->repo->listRoutingRules(null, true, true);
-        $payloadRules = [];
+        $rulesByGateway = [];
+        foreach ($gateways as $gw) {
+            $gwSlugKey = strtolower(trim((string)($gw['slug'] ?? '')));
+            if ($gwSlugKey === '') {
+                $gwSlugKey = 'gw-' . (string)($gw['id'] ?? '0');
+            }
+            $rulesByGateway[$gwSlugKey] = [];
+        }
+        $appliedCount = 0;
 
         foreach ($enabledRules as $rule) {
             $upstreamSlug = trim((string)($rule['upstream_slug'] ?? ''));
             if ($upstreamSlug === '' || empty($rule['upstream_enabled'])) {
+                continue;
+            }
+            $targetGwSlugs = $upstreamActiveGateways[$upstreamSlug] ?? [];
+            if ($targetGwSlugs === []) {
                 continue;
             }
 
@@ -2052,14 +2304,27 @@ final class VpnService
 
             if ($userId !== null && (int)$userId > 0) {
                 $scope = 'user';
-                $sourceIps = $activeIpsByUser[(int)$userId] ?? [];
+                $uidInt = (int)$userId;
+                $selectedPeerIds = VpnRepository::normalizePeerIds($rule['peer_ids'] ?? []);
+                if ($selectedPeerIds !== []) {
+                    foreach ($selectedPeerIds as $pid) {
+                        if (($activeOwnerByPeerId[$pid] ?? 0) === $uidInt && isset($activeIpByPeerId[$pid])) {
+                            $cidr = $activeIpByPeerId[$pid];
+                            if (!in_array($cidr, $sourceIps, true)) {
+                                $sourceIps[] = $cidr;
+                            }
+                        }
+                    }
+                } else {
+                    $sourceIps = $activeIpsByUser[$uidInt] ?? [];
+                }
                 if ($sourceIps === []) {
                     // Fail closed: never emit a user-scoped rule with empty source_ips.
                     continue;
                 }
             }
 
-            $payloadRules[] = [
+            $rulePayload = [
                 'id' => (string)$rule['id'],
                 'upstream_slug' => $upstreamSlug,
                 'scope' => $scope,
@@ -2068,15 +2333,23 @@ final class VpnService
                 'cidrs' => array_values($rule['cidrs']),
                 'enabled' => true,
             ];
+            $appliedCount++;
+
+            foreach ($targetGwSlugs as $gwSlugKey) {
+                if (isset($rulesByGateway[$gwSlugKey])) {
+                    $rulesByGateway[$gwSlugKey][] = $rulePayload;
+                }
+            }
         }
 
-        $res = $this->buildCoordinator($gateways)->syncRoutingRules($payloadRules);
-        $res['applied_rules'] = count($payloadRules);
+        $res = $this->buildCoordinator($gateways)->syncRoutingRulesPerGateway($rulesByGateway);
+        $res['applied_rules'] = $appliedCount;
         return $res;
     }
 
     /**
-     * Push a single upstream tunnel configuration to all enabled gateways.
+     * Push a single upstream tunnel configuration to its target gateway(s) without duplicating
+     * a static WireGuard private key across multiple active gateways.
      *
      * @param array<string, mixed> $upstream
      * @param array<string, mixed> $secrets
@@ -2094,8 +2367,49 @@ final class VpnService
             ];
         }
 
-        $dnsList = UpstreamProviderCatalog::parseDnsServersList((string)($upstream['dns_servers'] ?? ''));
-        $payload = [
+        [$payloadsBySlug, $removeOnSlugs, $placementWarnings] = $this->resolveUpstreamGatewayPayloads(
+            $upstream,
+            $secrets,
+            $gateways
+        );
+
+        $res = $this->buildCoordinator($gateways)->upsertUpstreamPerGateway(
+            $payloadsBySlug,
+            (string)$upstream['slug'],
+            $removeOnSlugs
+        );
+        if ($placementWarnings !== []) {
+            $res['warnings'] = array_values(array_merge($placementWarnings, $res['warnings']));
+        }
+        return $res;
+    }
+
+    /**
+     * Resolve per-gateway daemon upsert payloads and non-target cleanup slugs for an upstream.
+     *
+     * @param array<string, mixed> $upstream
+     * @param array<string, mixed> $secrets
+     * @param list<array<string, mixed>> $gateways Enabled gateways sorted primary-first.
+     * @return array{0: array<string, array<string, mixed>>, 1: list<string>, 2: list<string>}
+     */
+    private function resolveUpstreamGatewayPayloads(array $upstream, array $secrets, array $gateways): array
+    {
+        $payloadsBySlug = [];
+        $removeOnSlugs = [];
+        $warnings = [];
+
+        if ($gateways === []) {
+            return [$payloadsBySlug, $removeOnSlugs, $warnings];
+        }
+
+        $mode = (string)($upstream['gateway_mode'] ?? 'primary_only');
+        $pinnedSlug = strtolower(trim((string)($upstream['gateway_slug'] ?? '')));
+        $gwConfigs = isset($secrets['gateway_configs']) && is_array($secrets['gateway_configs'])
+            ? $secrets['gateway_configs']
+            : [];
+
+        $baseDns = UpstreamProviderCatalog::parseDnsServersList((string)($upstream['dns_servers'] ?? ''));
+        $basePayload = [
             'slug' => (string)$upstream['slug'],
             'interface' => (string)$upstream['interface_name'],
             'table_id' => (int)$upstream['table_id'],
@@ -2103,17 +2417,78 @@ final class VpnService
             'address_cidr' => (string)$upstream['address_cidr'],
             'peer_public_key' => (string)$upstream['peer_public_key'],
             'endpoint' => (string)$upstream['endpoint'],
-            'dns_servers' => $dnsList,
+            'dns_servers' => $baseDns,
             'mtu' => (int)($upstream['mtu'] ?? 1420),
             'persistent_keepalive' => isset($secrets['persistent_keepalive']) ? (int)$secrets['persistent_keepalive'] : 25,
             'kill_switch' => !empty($upstream['kill_switch']),
             'enabled' => !empty($upstream['is_enabled']),
         ];
         if (isset($secrets['preshared_key']) && is_string($secrets['preshared_key']) && $secrets['preshared_key'] !== '') {
-            $payload['preshared_key'] = $secrets['preshared_key'];
+            $basePayload['preshared_key'] = $secrets['preshared_key'];
         }
 
-        return $this->buildCoordinator($gateways)->upsertUpstream($payload);
+        foreach ($gateways as $idx => $gw) {
+            $gwSlug = strtolower(trim((string)($gw['slug'] ?? '')));
+            if ($gwSlug === '') {
+                $gwSlug = 'gw-' . (string)($gw['id'] ?? '0');
+            }
+
+            if ($mode === 'primary_only') {
+                if ($idx === 0) {
+                    $payloadsBySlug[$gwSlug] = $basePayload;
+                } else {
+                    $removeOnSlugs[] = $gwSlug;
+                }
+                continue;
+            }
+
+            if ($mode === 'gateway') {
+                if ($gwSlug === $pinnedSlug) {
+                    $payloadsBySlug[$gwSlug] = $basePayload;
+                } else {
+                    $removeOnSlugs[] = $gwSlug;
+                }
+                continue;
+            }
+
+            // per_gateway HA mode: each gateway gets its own distinct WireGuard config/key.
+            $gwOverride = isset($gwConfigs[$gwSlug]) && is_array($gwConfigs[$gwSlug]) ? $gwConfigs[$gwSlug] : null;
+            if ($gwOverride !== null && !empty($gwOverride['private_key'])) {
+                $overrideDns = is_array($gwOverride['dns_servers'] ?? null)
+                    ? array_values(array_map('strval', $gwOverride['dns_servers']))
+                    : UpstreamProviderCatalog::parseDnsServersList((string)($gwOverride['dns_servers'] ?? ''));
+                $p = [
+                    'slug' => (string)$upstream['slug'],
+                    'interface' => (string)$upstream['interface_name'],
+                    'table_id' => (int)$upstream['table_id'],
+                    'private_key' => (string)$gwOverride['private_key'],
+                    'address_cidr' => (string)($gwOverride['address_cidr'] ?? $upstream['address_cidr']),
+                    'peer_public_key' => (string)($gwOverride['peer_public_key'] ?? $upstream['peer_public_key']),
+                    'endpoint' => (string)($gwOverride['endpoint'] ?? $upstream['endpoint']),
+                    'dns_servers' => $overrideDns,
+                    'mtu' => (int)($gwOverride['mtu'] ?? $upstream['mtu'] ?? 1420),
+                    'persistent_keepalive' => isset($gwOverride['persistent_keepalive'])
+                        ? (int)$gwOverride['persistent_keepalive']
+                        : (isset($secrets['persistent_keepalive']) ? (int)$secrets['persistent_keepalive'] : 25),
+                    'kill_switch' => !empty($upstream['kill_switch']),
+                    'enabled' => !empty($upstream['is_enabled']),
+                ];
+                if (!empty($gwOverride['preshared_key']) && is_string($gwOverride['preshared_key'])) {
+                    $p['preshared_key'] = $gwOverride['preshared_key'];
+                }
+                $payloadsBySlug[$gwSlug] = $p;
+            } elseif ($idx === 0) {
+                $payloadsBySlug[$gwSlug] = $basePayload;
+            } else {
+                // Never duplicate a static WireGuard private key onto a secondary gateway (prevents handshake bouncing).
+                $removeOnSlugs[] = $gwSlug;
+                if (!empty($upstream['is_enabled'])) {
+                    $warnings[] = "Gateway '{$gwSlug}' skipped: add a separate WireGuard .conf for '{$gwSlug}' to enable collision-free HA.";
+                }
+            }
+        }
+
+        return [$payloadsBySlug, $removeOnSlugs, $warnings];
     }
 
     /**

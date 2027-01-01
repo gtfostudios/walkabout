@@ -153,9 +153,27 @@ foreach ($upstreams as $up) {
         'kill_switch' => !empty($up['kill_switch']),
         'is_enabled' => $upEnabled,
         'has_credentials' => !empty($up['has_credentials']),
+        'gateway_mode' => (string)($up['gateway_mode'] ?? 'primary_only'),
+        'gateway_slug' => (string)($up['gateway_slug'] ?? ''),
+        'configured_gateways' => is_array($up['configured_gateways'] ?? null) ? array_values($up['configured_gateways']) : [],
         'online' => $upOnline,
         'running' => !empty($up['running']),
     ];
+}
+
+$gatewaySlugOptions = [];
+$secondaryGateways = [];
+foreach ($clientGateways as $gwItem) {
+    $gSlug = (string)($gwItem['slug'] ?? '');
+    if ($gSlug === '') {
+        continue;
+    }
+    $gName = (string)($gwItem['name'] ?? $gSlug);
+    $gRole = (string)($gwItem['role'] ?? 'secondary');
+    $gatewaySlugOptions[$gSlug] = $gName . ' (' . $gRole . ')';
+    if ($gRole !== 'primary') {
+        $secondaryGateways[] = $gwItem;
+    }
 }
 
 $clientPayload = [
@@ -420,6 +438,16 @@ $clientPayload = [
             $upEnabled = !empty($up['is_enabled']);
             $upOnline = $upEnabled && !empty($up['online']);
             $upHasCreds = !empty($up['has_credentials']);
+            $upGwMode = (string)($up['gateway_mode'] ?? 'primary_only');
+            $upGwSlug = (string)($up['gateway_slug'] ?? '');
+            $upConfiguredGws = is_array($up['configured_gateways'] ?? null) ? $up['configured_gateways'] : [];
+            $upPlacementLabel = match ($upGwMode) {
+                'per_gateway' => count($upConfiguredGws) > 1
+                    ? ('HA (' . count($upConfiguredGws) . ' gateways)')
+                    : 'HA (Per-gateway keys)',
+                'gateway' => 'Gateway: ' . ($upGwSlug !== '' ? $upGwSlug : 'custom'),
+                default => 'Primary gateway only',
+            };
             $upRx = max(0, (int)($up['rx_bytes'] ?? 0));
             $upTx = max(0, (int)($up['tx_bytes'] ?? 0));
             $upError = trim((string)($up['last_error'] ?? ''));
@@ -461,6 +489,10 @@ $clientPayload = [
                   <span class="text-sm font-semibold text-text-primary truncate"><?= e($upName) ?></span>
                   <?= Chip::render($upProviderLabel, [
                       'variant' => 'tonal',
+                      'size' => 'sm',
+                  ]) ?>
+                  <?= Chip::render($upPlacementLabel, [
+                      'variant' => 'outline',
                       'size' => 'sm',
                   ]) ?>
                   <?php if ($upKillSwitch): ?>
@@ -959,7 +991,60 @@ $clientPayload = [
           'trigger' => 'Manual WireGuard Fields (Advanced)',
           'content' => $manualWgFieldsHtml,
       ])
+      . '</div>';
+
+  $secondaryConfInputsHtml = '';
+  foreach ($secondaryGateways as $secGw) {
+      $secSlug = (string)($secGw['slug'] ?? '');
+      $secName = (string)($secGw['name'] ?? $secSlug);
+      if ($secSlug === '') {
+          continue;
+      }
+      $secondaryConfInputsHtml .= '<div class="flex flex-col gap-1.5" data-secondary-gw-box="' . e($secSlug) . '">'
+          . '<div class="flex items-center justify-between gap-2">'
+          . '<span class="text-xs font-medium text-text-secondary">' . e($secName) . ' (' . e($secSlug) . ') — Separate WireGuard .conf</span>'
+          . '<span class="text-xs text-status-success hidden" data-secondary-gw-saved="' . e($secSlug) . '">Key saved</span>'
+          . '</div>'
+          . Textarea::render('gateway_wg_config_' . $secSlug, [
+              'id' => 'vpn-up-sec-wg-' . $secSlug,
+              'rows' => 4,
+              'placeholder' => 'Paste a distinct WireGuard .conf (Key #2) for ' . $secName . ' to avoid handshake contention',
+              'class' => 'font-mono text-xs',
+              'attributes' => 'data-secondary-wg-input="' . e($secSlug) . '"',
+          ])
+          . '</div>';
+  }
+
+  $gatewayPlacementHtml = '<div class="border-t border-border-subtle pt-3 flex flex-col gap-3">'
+      . NativeSelect::render('gateway_mode', [
+          'id' => 'vpn-up-gateway-mode',
+          'label' => 'Gateway Placement (HA Contention Guard)',
+          'value' => 'per_gateway',
+          'options' => [
+              'primary_only' => 'Primary gateway only (Safe default for single .conf)',
+              'per_gateway' => 'All gateways HA (Unique key per gateway — zero contention)',
+              'gateway' => 'Specific gateway only',
+          ],
+      ])
+      . '<p id="vpn-up-gateway-mode-hint" class="-mt-1 text-xs text-text-muted"></p>'
+      . '<div id="vpn-up-gateway-slug-wrap" class="hidden">'
+      . NativeSelect::render('gateway_slug', [
+          'id' => 'vpn-up-gateway-slug',
+          'label' => 'Target Gateway',
+          'value' => array_key_first($gatewaySlugOptions) ?? '',
+          'options' => $gatewaySlugOptions !== [] ? $gatewaySlugOptions : ['primary' => 'Primary gateway'],
+      ])
       . '</div>'
+      . ($secondaryConfInputsHtml !== ''
+          ? '<div id="vpn-up-secondary-wg-wrap" class="hidden flex flex-col gap-3 p-3 rounded-2xl border border-border-subtle bg-surface-sunken">'
+              . '<p class="text-xs text-text-muted">Paste a separate WireGuard key/config from your provider for each secondary gateway. Gateways without a separate key are skipped safely so handshakes never bounce.</p>'
+              . $secondaryConfInputsHtml
+              . '</div>'
+          : '')
+      . '</div>';
+
+  $upstreamDrawerContent = $upstreamDrawerContent
+      . $gatewayPlacementHtml
       . '<div class="border-t border-b border-border-subtle py-3 flex flex-col gap-3">'
       . SwitchControl::render('kill_switch', [
           'id' => 'vpn-up-kill-switch',
@@ -1110,6 +1195,11 @@ $clientPayload = [
   const upEndpointInput = document.getElementById('vpn-up-endpoint');
   const upDnsInput = document.getElementById('vpn-up-dns');
   const upMtuInput = document.getElementById('vpn-up-mtu');
+  const upGatewayModeSelect = document.getElementById('vpn-up-gateway-mode');
+  const upGatewayModeHint = document.getElementById('vpn-up-gateway-mode-hint');
+  const upGatewaySlugWrap = document.getElementById('vpn-up-gateway-slug-wrap');
+  const upGatewaySlugSelect = document.getElementById('vpn-up-gateway-slug');
+  const upSecondaryWgWrap = document.getElementById('vpn-up-secondary-wg-wrap');
   const upKillSwitch = document.getElementById('vpn-up-kill-switch');
   const upEnabledSwitch = document.getElementById('vpn-up-enabled');
   const upErrorEl = document.getElementById('vpn-up-form-error');
@@ -1372,7 +1462,29 @@ $clientPayload = [
   // Upstream VPN Providers UI
   // ---------------------------------------------------------------------------
 
-  function syncProviderFields() {
+  function syncGatewayPlacementFields() {
+    if (!upGatewayModeSelect) return;
+    const providerSlug = upProviderSelect ? (upProviderSelect.value || 'custom') : 'custom';
+    const meta = providersBySlug[providerSlug] || {};
+    const isPia = meta.auth_mode === 'pia_api' || providerSlug === 'pia';
+    const mode = upGatewayModeSelect.value || 'primary_only';
+
+    if (upGatewaySlugWrap) upGatewaySlugWrap.classList.toggle('hidden', mode !== 'gateway');
+    if (upSecondaryWgWrap) upSecondaryWgWrap.classList.toggle('hidden', isPia || mode !== 'per_gateway');
+    if (upGatewayModeHint) {
+      if (mode === 'per_gateway' && isPia) {
+        upGatewayModeHint.textContent = 'PIA automatically mints a separate WireGuard key per enabled gateway for collision-free active-active HA.';
+      } else if (mode === 'per_gateway') {
+        upGatewayModeHint.textContent = 'Uses your primary .conf on the primary gateway and separate .conf overrides on secondary gateways (never duplicates one key).';
+      } else if (mode === 'gateway') {
+        upGatewayModeHint.textContent = 'Runs this upstream tunnel and its routing rules only on the selected gateway.';
+      } else {
+        upGatewayModeHint.textContent = 'Safest default for a single WireGuard .conf: runs only on your primary gateway so handshakes never bounce between gateways.';
+      }
+    }
+  }
+
+  function syncProviderFields(autoAdjustPlacement) {
     if (!upProviderSelect) return;
     const slug = upProviderSelect.value || 'custom';
     const meta = providersBySlug[slug] || {};
@@ -1383,6 +1495,10 @@ $clientPayload = [
     if (upProviderHint) {
       upProviderHint.textContent = meta.docs_hint || meta.description || '';
     }
+    if (autoAdjustPlacement && upGatewayModeSelect && !(upIdInput && upIdInput.value)) {
+      upGatewayModeSelect.value = isPia ? 'per_gateway' : 'primary_only';
+    }
+    syncGatewayPlacementFields();
   }
 
   function populatePiaRegionsSelect(regions, selectedId) {
@@ -1488,6 +1604,15 @@ $clientPayload = [
       if (upDnsInput) upDnsInput.value = existing.dns_servers || '';
       if (upMtuInput) upMtuInput.value = String(existing.mtu || 1420);
       if (upPiaRegionNameInput) upPiaRegionNameInput.value = existing.region_name || '';
+      if (upGatewayModeSelect) upGatewayModeSelect.value = existing.gateway_mode || 'primary_only';
+      if (upGatewaySlugSelect && existing.gateway_slug) upGatewaySlugSelect.value = existing.gateway_slug;
+      const savedGws = new Set(Array.isArray(existing.configured_gateways) ? existing.configured_gateways : []);
+      Array.from(document.querySelectorAll('[data-secondary-wg-input]')).forEach(function (ta) {
+        ta.value = '';
+        const gSlug = ta.getAttribute('data-secondary-wg-input') || '';
+        const badge = document.querySelector('[data-secondary-gw-saved="' + gSlug + '"]');
+        if (badge) badge.classList.toggle('hidden', !savedGws.has(gSlug));
+      });
 
       if (piaRegionsCache.length > 0) {
         populatePiaRegionsSelect(piaRegionsCache, existing.region_id || '');
@@ -1535,6 +1660,13 @@ $clientPayload = [
       if (upDnsInput) upDnsInput.value = '';
       if (upMtuInput) upMtuInput.value = '1420';
       if (upPiaRegionNameInput) upPiaRegionNameInput.value = '';
+      if (upGatewayModeSelect) upGatewayModeSelect.value = 'per_gateway';
+      Array.from(document.querySelectorAll('[data-secondary-wg-input]')).forEach(function (ta) {
+        ta.value = '';
+        const gSlug = ta.getAttribute('data-secondary-wg-input') || '';
+        const badge = document.querySelector('[data-secondary-gw-saved="' + gSlug + '"]');
+        if (badge) badge.classList.add('hidden');
+      });
 
       if (piaRegionsCache.length > 0) {
         populatePiaRegionsSelect(piaRegionsCache, '');
@@ -1552,13 +1684,18 @@ $clientPayload = [
       }
     }
 
-    syncProviderFields();
+    syncProviderFields(false);
     upDrawer.showModal();
     if (upNameInput) upNameInput.focus();
   }
 
   if (upProviderSelect) {
-    upProviderSelect.addEventListener('change', syncProviderFields);
+    upProviderSelect.addEventListener('change', function () {
+      syncProviderFields(true);
+    });
+  }
+  if (upGatewayModeSelect) {
+    upGatewayModeSelect.addEventListener('change', syncGatewayPlacementFields);
   }
 
   if (upPiaRegionSelect) {
@@ -1678,9 +1815,13 @@ $clientPayload = [
       const payload = {
         name: upNameInput ? upNameInput.value.trim() : '',
         provider: provider,
+        gateway_mode: upGatewayModeSelect ? upGatewayModeSelect.value : (isPia ? 'per_gateway' : 'primary_only'),
         kill_switch: upKillSwitch ? Boolean(upKillSwitch.checked) : true,
         is_enabled: upEnabledSwitch ? Boolean(upEnabledSwitch.checked) : true,
       };
+      if (payload.gateway_mode === 'gateway' && upGatewaySlugSelect && upGatewaySlugSelect.value) {
+        payload.gateway_slug = upGatewaySlugSelect.value;
+      }
       if (id > 0) payload.id = id;
       const slugVal = upSlugInput ? upSlugInput.value.trim() : '';
       if (slugVal !== '') payload.slug = slugVal;
@@ -1720,6 +1861,19 @@ $clientPayload = [
         if (dns !== '') payload.dns_servers = dns;
         const mtu = upMtuInput ? Number(upMtuInput.value || 1420) : 1420;
         if (mtu > 0) payload.mtu = mtu;
+        if (payload.gateway_mode === 'per_gateway') {
+          const secConfs = {};
+          Array.from(document.querySelectorAll('[data-secondary-wg-input]')).forEach(function (ta) {
+            const gSlug = ta.getAttribute('data-secondary-wg-input') || '';
+            const val = ta.value ? ta.value.trim() : '';
+            if (gSlug && val !== '') {
+              secConfs[gSlug] = val;
+            }
+          });
+          if (Object.keys(secConfs).length > 0) {
+            payload.gateway_wg_configs = secConfs;
+          }
+        }
       }
 
       if (upErrorEl) upErrorEl.classList.add('hidden');

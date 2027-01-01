@@ -1,7 +1,7 @@
 {
   "slug": "vpn",
   "name": "VPN",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "status": "stable",
   "license": "MIT",
   "enabled": true,

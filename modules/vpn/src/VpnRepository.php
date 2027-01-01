@@ -189,7 +189,9 @@ final class VpnRepository
             $upstream['private_key'],
             $upstream['preshared_key'],
             $upstream['pia_password'],
-            $upstream['pia_token']
+            $upstream['pia_token'],
+            $upstream['gateway_configs'],
+            $upstream['gateway_wg_configs']
         );
         $upstream['has_credentials'] = $hasCredentials;
         return $upstream;
@@ -951,8 +953,8 @@ final class VpnRepository
     {
         $sql = 'SELECT id, slug, name, provider, protocol, region_id, region_name,
                        interface_name, table_id, endpoint, address_cidr, peer_public_key,
-                       dns_servers, mtu, credentials_encrypted, kill_switch, is_enabled,
-                       last_connected_at, last_error, created_at, updated_at
+                       dns_servers, mtu, credentials_encrypted, gateway_mode, gateway_slug,
+                       kill_switch, is_enabled, last_connected_at, last_error, created_at, updated_at
                 FROM vpn_upstreams';
         if ($onlyEnabled) {
             $sql .= ' WHERE is_enabled = 1';
@@ -976,8 +978,8 @@ final class VpnRepository
         $stmt = $this->db()->prepare(
             'SELECT id, slug, name, provider, protocol, region_id, region_name,
                     interface_name, table_id, endpoint, address_cidr, peer_public_key,
-                    dns_servers, mtu, credentials_encrypted, kill_switch, is_enabled,
-                    last_connected_at, last_error, created_at, updated_at
+                    dns_servers, mtu, credentials_encrypted, gateway_mode, gateway_slug,
+                    kill_switch, is_enabled, last_connected_at, last_error, created_at, updated_at
              FROM vpn_upstreams WHERE id = :id LIMIT 1'
         );
         $stmt->execute([':id' => $id]);
@@ -997,8 +999,8 @@ final class VpnRepository
         $stmt = $this->db()->prepare(
             'SELECT id, slug, name, provider, protocol, region_id, region_name,
                     interface_name, table_id, endpoint, address_cidr, peer_public_key,
-                    dns_servers, mtu, credentials_encrypted, kill_switch, is_enabled,
-                    last_connected_at, last_error, created_at, updated_at
+                    dns_servers, mtu, credentials_encrypted, gateway_mode, gateway_slug,
+                    kill_switch, is_enabled, last_connected_at, last_error, created_at, updated_at
              FROM vpn_upstreams WHERE slug = :slug LIMIT 1'
         );
         $stmt->execute([':slug' => $clean]);
@@ -1115,6 +1117,15 @@ final class VpnRepository
             $credentialsEncrypted = trim($data['credentials_encrypted']);
         }
 
+        $gatewayMode = strtolower(trim((string)($data['gateway_mode'] ?? ($existing['gateway_mode'] ?? 'primary_only'))));
+        if (!in_array($gatewayMode, ['primary_only', 'per_gateway', 'gateway'], true)) {
+            $gatewayMode = 'primary_only';
+        }
+        $gatewaySlug = strtolower(trim((string)($data['gateway_slug'] ?? ($existing['gateway_slug'] ?? ''))));
+        if ($gatewayMode !== 'gateway') {
+            $gatewaySlug = '';
+        }
+
         $killSwitch = array_key_exists('kill_switch', $data)
             ? (self::toBool($data['kill_switch']) ? 1 : 0)
             : (int)($existing['kill_switch'] ?? 1);
@@ -1137,7 +1148,8 @@ final class VpnRepository
                      region_id = :rid, region_name = :rname, interface_name = :iface,
                      table_id = :tid, endpoint = :ep, address_cidr = :cidr,
                      peer_public_key = :pk, dns_servers = :dns, mtu = :mtu,
-                     credentials_encrypted = :creds, kill_switch = :ks, is_enabled = :enabled,
+                     credentials_encrypted = :creds, gateway_mode = :gmode, gateway_slug = :gslug,
+                     kill_switch = :ks, is_enabled = :enabled,
                      last_connected_at = :lca, last_error = :lerr, updated_at = :updated
                  WHERE id = :id'
             );
@@ -1156,6 +1168,8 @@ final class VpnRepository
                 ':dns' => $dnsServers,
                 ':mtu' => $mtu,
                 ':creds' => $credentialsEncrypted,
+                ':gmode' => $gatewayMode,
+                ':gslug' => $gatewaySlug,
                 ':ks' => $killSwitch,
                 ':enabled' => $isEnabled,
                 ':lca' => $lastConnectedAt,
@@ -1170,13 +1184,13 @@ final class VpnRepository
             'INSERT INTO vpn_upstreams
              (slug, name, provider, protocol, region_id, region_name, interface_name,
               table_id, endpoint, address_cidr, peer_public_key, dns_servers, mtu,
-              credentials_encrypted, kill_switch, is_enabled, last_connected_at,
-              last_error, created_at, updated_at)
+              credentials_encrypted, gateway_mode, gateway_slug, kill_switch, is_enabled,
+              last_connected_at, last_error, created_at, updated_at)
              VALUES
              (:slug, :name, :provider, :protocol, :rid, :rname, :iface,
               :tid, :ep, :cidr, :pk, :dns, :mtu,
-              :creds, :ks, :enabled, :lca,
-              :lerr, :created, :updated)'
+              :creds, :gmode, :gslug, :ks, :enabled,
+              :lca, :lerr, :created, :updated)'
         );
         $stmt->execute([
             ':slug' => $slug,
@@ -1193,6 +1207,8 @@ final class VpnRepository
             ':dns' => $dnsServers,
             ':mtu' => $mtu,
             ':creds' => $credentialsEncrypted,
+            ':gmode' => $gatewayMode,
+            ':gslug' => $gatewaySlug,
             ':ks' => $killSwitch,
             ':enabled' => $isEnabled,
             ':lca' => $lastConnectedAt,
@@ -1258,7 +1274,7 @@ final class VpnRepository
         bool $onlyEnabled = false
     ): array {
         $sql = 'SELECT r.id, r.upstream_id, r.user_id, r.name, r.preset_slug,
-                       r.domains, r.cidrs, r.is_enabled, r.created_at, r.updated_at,
+                       r.domains, r.cidrs, r.peer_ids, r.is_enabled, r.created_at, r.updated_at,
                        u.name AS upstream_name, u.slug AS upstream_slug,
                        u.provider AS upstream_provider, u.is_enabled AS upstream_enabled,
                        usr.username AS owner_username, usr.display_name AS owner_display_name
@@ -1305,7 +1321,7 @@ final class VpnRepository
         }
         $stmt = $this->db()->prepare(
             'SELECT r.id, r.upstream_id, r.user_id, r.name, r.preset_slug,
-                    r.domains, r.cidrs, r.is_enabled, r.created_at, r.updated_at,
+                    r.domains, r.cidrs, r.peer_ids, r.is_enabled, r.created_at, r.updated_at,
                     u.name AS upstream_name, u.slug AS upstream_slug,
                     u.provider AS upstream_provider, u.is_enabled AS upstream_enabled,
                     usr.username AS owner_username, usr.display_name AS owner_display_name
@@ -1365,6 +1381,14 @@ final class VpnRepository
         $domainsJson = \json_encode(array_values($domainsList), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $cidrsJson = \json_encode(array_values($cidrsList), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
+        $peerIdsList = array_key_exists('peer_ids', $data)
+            ? self::normalizePeerIds($data['peer_ids'])
+            : (is_array($existing['peer_ids'] ?? null) ? self::normalizePeerIds($existing['peer_ids']) : []);
+        if ($userId === null) {
+            $peerIdsList = [];
+        }
+        $peerIdsJson = \json_encode($peerIdsList, JSON_THROW_ON_ERROR);
+
         $isEnabled = array_key_exists('is_enabled', $data)
             ? (self::toBool($data['is_enabled']) ? 1 : 0)
             : (int)($existing['is_enabled'] ?? 1);
@@ -1374,7 +1398,7 @@ final class VpnRepository
                 'UPDATE vpn_routing_rules
                  SET upstream_id = :uid_up, user_id = :user_id, name = :name,
                      preset_slug = :preset, domains = :domains, cidrs = :cidrs,
-                     is_enabled = :enabled, updated_at = :updated
+                     peer_ids = :peer_ids, is_enabled = :enabled, updated_at = :updated
                  WHERE id = :id'
             );
             $stmt->execute([
@@ -1384,6 +1408,7 @@ final class VpnRepository
                 ':preset' => $presetSlug,
                 ':domains' => $domainsJson,
                 ':cidrs' => $cidrsJson,
+                ':peer_ids' => $peerIdsJson,
                 ':enabled' => $isEnabled,
                 ':updated' => $now,
                 ':id' => (int)$existing['id'],
@@ -1393,9 +1418,9 @@ final class VpnRepository
 
         $stmt = $this->db()->prepare(
             'INSERT INTO vpn_routing_rules
-             (upstream_id, user_id, name, preset_slug, domains, cidrs, is_enabled, created_at, updated_at)
+             (upstream_id, user_id, name, preset_slug, domains, cidrs, peer_ids, is_enabled, created_at, updated_at)
              VALUES
-             (:uid_up, :user_id, :name, :preset, :domains, :cidrs, :enabled, :created, :updated)'
+             (:uid_up, :user_id, :name, :preset, :domains, :cidrs, :peer_ids, :enabled, :created, :updated)'
         );
         $stmt->execute([
             ':uid_up' => $upstreamId,
@@ -1404,6 +1429,7 @@ final class VpnRepository
             ':preset' => $presetSlug,
             ':domains' => $domainsJson,
             ':cidrs' => $cidrsJson,
+            ':peer_ids' => $peerIdsJson,
             ':enabled' => $isEnabled,
             ':created' => $now,
             ':updated' => $now,
@@ -1700,6 +1726,10 @@ final class VpnRepository
             'dns_servers' => (string)($row['dns_servers'] ?? ''),
             'mtu' => (int)($row['mtu'] ?? 1420),
             'credentials_encrypted' => (string)($row['credentials_encrypted'] ?? ''),
+            'gateway_mode' => in_array((string)($row['gateway_mode'] ?? ''), ['primary_only', 'per_gateway', 'gateway'], true)
+                ? (string)$row['gateway_mode']
+                : 'primary_only',
+            'gateway_slug' => strtolower(trim((string)($row['gateway_slug'] ?? ''))),
             'kill_switch' => !empty($row['kill_switch']) ? 1 : 0,
             'is_enabled' => !empty($row['is_enabled']) ? 1 : 0,
             'last_connected_at' => isset($row['last_connected_at']) && $row['last_connected_at'] !== null
@@ -1733,6 +1763,7 @@ final class VpnRepository
             'preset_slug' => (string)($row['preset_slug'] ?? ''),
             'domains' => self::decodeRuleList((string)($row['domains'] ?? '')),
             'cidrs' => self::decodeRuleList((string)($row['cidrs'] ?? '')),
+            'peer_ids' => $userId === null ? [] : self::normalizePeerIds($row['peer_ids'] ?? '[]'),
             'is_enabled' => !empty($row['is_enabled']) ? 1 : 0,
             'created_at' => (string)($row['created_at'] ?? ''),
             'updated_at' => (string)($row['updated_at'] ?? ''),
@@ -1765,6 +1796,48 @@ final class VpnRepository
         }
         $parts = preg_split('/[\s,;]+/', $trimmed) ?: [];
         return array_values(array_filter(array_map('trim', $parts)));
+    }
+
+    /**
+     * Normalize a list (array or JSON/CSV string) of positive peer IDs into a sorted unique `list<int>`.
+     *
+     * @return list<int>
+     */
+    public static function normalizePeerIds(mixed $raw): array
+    {
+        $items = [];
+        if (is_array($raw)) {
+            $items = $raw;
+        } elseif (is_string($raw)) {
+            $trimmed = trim($raw);
+            if ($trimmed === '') {
+                return [];
+            }
+            if (str_starts_with($trimmed, '[')) {
+                try {
+                    $decoded = \json_decode($trimmed, true, 16, JSON_THROW_ON_ERROR);
+                    if (is_array($decoded)) {
+                        $items = $decoded;
+                    }
+                } catch (\JsonException) {
+                    $items = preg_split('/[\s,;]+/', $trimmed) ?: [];
+                }
+            } else {
+                $items = preg_split('/[\s,;]+/', $trimmed) ?: [];
+            }
+        }
+
+        $ids = [];
+        foreach ($items as $item) {
+            if (is_int($item) || (is_string($item) && ctype_digit(trim($item)))) {
+                $val = (int)$item;
+                if ($val > 0) {
+                    $ids[$val] = $val;
+                }
+            }
+        }
+        ksort($ids);
+        return array_values($ids);
     }
 
     public static function stripCidrMask(string $ipOrCidr): string

@@ -1171,7 +1171,7 @@ assertSame($reqAfterFirst, count($piaMockRequests), 'Second fetchPiaRegions hits
 $service->fetchPiaRegions(true);
 assertSame($reqAfterFirst + 1, count($piaMockRequests), 'fetchPiaRegions(true) bypasses cache and refreshes');
 
-// 7c. saveUpstream() for WireGuard .conf -> fans out upsertUpstream to both gateways
+// 7c. saveUpstream() for WireGuard .conf -> defaults safely to primary_only (no duplicate static key on secondary!)
 $savedMullvad = $service->saveUpstream([
     'name' => 'Mullvad London',
     'provider' => 'mullvad',
@@ -1184,8 +1184,28 @@ $mullvadUpId = (int)($mullvadUp['id'] ?? 0);
 assertTrue($mullvadUpId > 0, 'saveUpstream(mullvad .conf) persists upstream');
 assertNoSecretLeakage($savedMullvad, [$mullvadClientKp['private_key']], 'saveUpstream(mullvad) response');
 assertSame(true, $mullvadUp['has_credentials'] ?? null, 'saveUpstream(mullvad) sets has_credentials=true');
+assertSame('primary_only', $mullvadUp['gateway_mode'] ?? null, 'Single static .conf defaults safely to primary_only');
 assertSame(1, count($mockPrimary->upsertedUpstreams), 'saveUpstream(mullvad) pushes upsertUpstream to primary gateway');
-assertSame(1, count($mockSecondary->upsertedUpstreams), 'saveUpstream(mullvad) fans out upsertUpstream to secondary gateway');
+assertSame(0, count($mockSecondary->upsertedUpstreams), 'saveUpstream(mullvad primary_only) does NOT duplicate static key onto secondary gateway');
+
+// 7c-2. Upgrading Mullvad to per_gateway HA with a distinct secondary .conf pushes unique keys to primary & secondary
+$mullvadSecClientKp = WireGuardKeygen::generateKeyPair();
+$mullvadSecConf = "[Interface]\nPrivateKey = {$mullvadSecClientKp['private_key']}\nAddress = 10.64.0.99/32\nDNS = 10.64.0.1\nMTU = 1420\n\n[Peer]\nPublicKey = {$mullvadPeerKp['public_key']}\nEndpoint = 193.138.218.74:51820\nAllowedIPs = 0.0.0.0/0\n";
+$savedMullvadHa = $service->saveUpstream([
+    'id' => $mullvadUpId,
+    'name' => 'Mullvad London',
+    'provider' => 'mullvad',
+    'gateway_mode' => 'per_gateway',
+    'gateway_wg_configs' => ['secondary' => $mullvadSecConf],
+    'kill_switch' => true,
+    'is_enabled' => true,
+]);
+assertNoSecretLeakage($savedMullvadHa, [$mullvadClientKp['private_key'], $mullvadSecClientKp['private_key']], 'saveUpstream(mullvad HA) response');
+assertSame('per_gateway', $savedMullvadHa['upstream']['gateway_mode'] ?? null, 'Mullvad upgraded to per_gateway HA');
+assertSame(2, count($mockPrimary->upsertedUpstreams), 'Mullvad HA pushes primary key to primary gateway');
+assertSame(1, count($mockSecondary->upsertedUpstreams), 'Mullvad HA pushes dedicated secondary key to secondary gateway');
+assertSame($mullvadClientKp['private_key'], $mockPrimary->upsertedUpstreams[1]['private_key'] ?? null, 'Primary keeps primary WG key');
+assertSame($mullvadSecClientKp['private_key'], $mockSecondary->upsertedUpstreams[0]['private_key'] ?? null, 'Secondary receives distinct WG key (zero handshake contention)');
 
 $mullvadWire = $mockPrimary->upsertedUpstreams[0];
 foreach (['slug', 'interface', 'table_id', 'private_key', 'address_cidr', 'peer_public_key', 'endpoint', 'dns_servers', 'mtu', 'kill_switch', 'enabled'] as $reqKey) {
@@ -1197,7 +1217,7 @@ assertSame('193.138.218.74:51820', $mullvadWire['endpoint'] ?? null, 'Daemon rec
 assertSame(true, $mullvadWire['kill_switch'] ?? null, 'Daemon receives kill_switch=true');
 assertSame(true, $mullvadWire['enabled'] ?? null, 'Daemon receives enabled=true');
 
-// 7d. saveUpstream() for PIA -> provisions via PiaClient and fans out to gateways
+// 7d. saveUpstream() for PIA -> defaults to per_gateway HA and auto-mints distinct WireGuard keypairs per gateway
 $piaPasswordSecret = 'pia-ultra-secret-pass-42';
 $savedPia = $service->saveUpstream([
     'name' => 'PIA UK London',
@@ -1212,15 +1232,22 @@ $piaUp = $savedPia['upstream'] ?? [];
 $piaUpId = (int)($piaUp['id'] ?? 0);
 assertTrue($piaUpId > 0, 'saveUpstream(pia) persists upstream');
 assertSame('pia', $piaUp['provider'] ?? null, 'PIA upstream provider stored as pia');
+assertSame('per_gateway', $piaUp['gateway_mode'] ?? null, 'PIA upstream defaults to per_gateway HA');
 assertSame('uk_london', $piaUp['region_id'] ?? null, 'PIA upstream stores region_id');
 assertSame('198.51.100.42:1337', $piaUp['endpoint'] ?? null, 'PIA upstream stores provisioned endpoint');
 assertNoSecretLeakage($savedPia, [$piaPasswordSecret, $piaMockToken], 'saveUpstream(pia) response');
-assertSame(2, count($mockPrimary->upsertedUpstreams), 'saveUpstream(pia) pushes upsertUpstream to primary gateway');
-assertSame(2, count($mockSecondary->upsertedUpstreams), 'saveUpstream(pia) fans out upsertUpstream to secondary gateway');
+assertSame(3, count($mockPrimary->upsertedUpstreams), 'saveUpstream(pia) pushes upsertUpstream to primary gateway');
+assertSame(2, count($mockSecondary->upsertedUpstreams), 'saveUpstream(pia) auto-provisions distinct key on secondary gateway');
 
-$piaWire = $mockPrimary->upsertedUpstreams[1];
-assertTrue(WireGuardKeygen::isValidKey((string)($piaWire['private_key'] ?? '')), 'PIA upsertUpstream sends generated WG private_key to daemon');
-assertSame('198.51.100.42:1337', $piaWire['endpoint'] ?? null, 'PIA upsertUpstream sends endpoint to daemon');
+$piaWirePrimary = $mockPrimary->upsertedUpstreams[2];
+$piaWireSecondary = $mockSecondary->upsertedUpstreams[1];
+assertTrue(WireGuardKeygen::isValidKey((string)($piaWirePrimary['private_key'] ?? '')), 'PIA upsertUpstream sends generated WG private_key to primary daemon');
+assertTrue(WireGuardKeygen::isValidKey((string)($piaWireSecondary['private_key'] ?? '')), 'PIA upsertUpstream sends generated WG private_key to secondary daemon');
+assertTrue(
+    ($piaWirePrimary['private_key'] ?? '') !== ($piaWireSecondary['private_key'] ?? ''),
+    'PIA per_gateway HA assigns distinct private keys to primary and secondary gateways'
+);
+assertSame('198.51.100.42:1337', $piaWirePrimary['endpoint'] ?? null, 'PIA upsertUpstream sends endpoint to daemon');
 
 // 7e. listUpstreamsWithStatus() merges live gateway stats and strips secrets
 $liveUpstreams = $service->listUpstreamsWithStatus();
@@ -1365,6 +1392,45 @@ $syncedAliceSecondary = $findSyncedRuleById($mockSecondary->lastSyncedRules(), $
 assertTrue($syncedAliceSecondary !== null, 'Alice personal rule synced to secondary HA gateway');
 $secondarySyncedIps = array_map('stripHostMask', (array)($syncedAliceSecondary['source_ips'] ?? []));
 assertSame(['10.66.67.2'], $secondarySyncedIps, 'Secondary HA gateway maps personal rule source_ips onto 10.66.67.0/24');
+
+// 7g-2. Single-device canary targeting (`peer_ids`): resume Alice peer 2, target ONLY peer 2, verify peer 1 is untouched
+$service->resumePeer((int)$alicePeer2['peer']['id'], $alice, false);
+$canaryRuleRes = $service->saveRoutingRule([
+    'upstream_id' => $piaUpId,
+    'scope' => 'user',
+    'peer_ids' => [(int)$alicePeer2['peer']['id']],
+    'name' => 'Canary Single Device',
+    'domains' => 'ipleak.net',
+    'is_enabled' => true,
+], $alice, false);
+$canaryRuleId = (int)($canaryRuleRes['rule']['id'] ?? 0);
+assertTrue($canaryRuleId > 0, 'Alice creates single-device canary routing rule');
+$syncedCanary = $findSyncedRuleById($mockPrimary->lastSyncedRules(), $canaryRuleId);
+assertTrue($syncedCanary !== null, 'Canary rule included in gateway routing sync');
+$canaryIps = array_map('stripHostMask', (array)($syncedCanary['source_ips'] ?? []));
+assertSame([$aliceIp2], $canaryIps, 'Canary peer_ids restricts source_ips strictly to selected device only');
+
+// Anti-IDOR on peer_ids: Alice cannot target Bob's peer ID (403)
+assertThrows(
+    static fn () => $service->saveRoutingRule([
+        'upstream_id' => $piaUpId,
+        'scope' => 'user',
+        'peer_ids' => [(int)$bobPeer1['peer']['id']],
+        'name' => 'Cross-User Peer Target',
+        'domains' => 'example.com',
+    ], $alice, false),
+    RuntimeException::class,
+    403,
+    'Anti-IDOR blocks targeting another user peer_id in routing rule'
+);
+$service->deleteRoutingRule($canaryRuleId, $alice, false);
+$service->pausePeer((int)$alicePeer2['peer']['id'], $alice, false);
+
+// 7g-3. Verify 0004_vpn_upstream_ha migration is idempotent on existing database
+require_once __DIR__ . '/../migrations/0004_vpn_upstream_ha.php';
+(new \WalkaboutExt\Vpn\Migrations\VpnUpstreamHa($repo->db()))->up();
+(new \WalkaboutExt\Vpn\Migrations\VpnUpstreamHa($repo->db()))->up();
+assertTrue(true, 'VpnUpstreamHa migration runs idempotently twice without error');
 
 // Anti-IDOR: Bob cannot toggle or delete Alice's routing rule (403).
 assertThrows(

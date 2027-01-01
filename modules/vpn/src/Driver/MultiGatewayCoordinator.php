@@ -556,6 +556,94 @@ final class MultiGatewayCoordinator
     }
 
     /**
+     * Applies per-gateway upstream payloads cleanly (avoiding duplicate WireGuard key contention
+     * across active-active HA gateways) and optionally removes the upstream slug from non-target gateways.
+     *
+     * @param array<string, array<string, mixed>> $payloadsByGatewaySlug Map of gateway slug => upsert payload.
+     * @param string $upstreamSlug Upstream slug to tear down on gateways listed in `$removeOnSlugs`.
+     * @param list<string> $removeOnSlugs Gateway slugs where the upstream should be removed if present.
+     * @return array{ok: bool, all_ok: bool, results: array<string, array<string, mixed>>, warnings: list<string>}
+     */
+    public function upsertUpstreamPerGateway(
+        array $payloadsByGatewaySlug,
+        string $upstreamSlug = '',
+        array $removeOnSlugs = []
+    ): array {
+        $results = [];
+        $warnings = [];
+        $targetCount = 0;
+        $successCount = 0;
+
+        foreach ($this->gateways as $gw) {
+            $slug = self::gatewaySlug($gw);
+            if (isset($payloadsByGatewaySlug[$slug])) {
+                $targetCount++;
+                try {
+                    $data = $this->driverFor($gw)->upsertUpstream($payloadsByGatewaySlug[$slug]);
+                    $successCount++;
+                    $results[$slug] = [
+                        'ok' => true,
+                        'slug' => $slug,
+                        'role' => (string)($gw['role'] ?? 'secondary'),
+                        'action' => 'upsert',
+                        'data' => $data,
+                    ];
+                } catch (Throwable $e) {
+                    $warnings[] = "Gateway '{$slug}' upstream upsert failed: " . $e->getMessage();
+                    $results[$slug] = [
+                        'ok' => false,
+                        'slug' => $slug,
+                        'role' => (string)($gw['role'] ?? 'secondary'),
+                        'action' => 'upsert',
+                        'error' => $e->getMessage(),
+                    ];
+                }
+                continue;
+            }
+
+            if ($upstreamSlug !== '' && in_array($slug, $removeOnSlugs, true)) {
+                try {
+                    $data = $this->driverFor($gw)->removeUpstream($upstreamSlug);
+                    $results[$slug] = [
+                        'ok' => true,
+                        'slug' => $slug,
+                        'role' => (string)($gw['role'] ?? 'secondary'),
+                        'action' => 'removed',
+                        'data' => $data,
+                    ];
+                } catch (Throwable $e) {
+                    $msg = strtolower($e->getMessage());
+                    // Ignore benign "not found" when tearing down from a non-target gateway.
+                    if (str_contains($msg, 'not found') || str_contains($msg, '404')) {
+                        $results[$slug] = [
+                            'ok' => true,
+                            'slug' => $slug,
+                            'role' => (string)($gw['role'] ?? 'secondary'),
+                            'action' => 'absent',
+                        ];
+                    } else {
+                        $warnings[] = "Gateway '{$slug}' upstream cleanup failed: " . $e->getMessage();
+                        $results[$slug] = [
+                            'ok' => false,
+                            'slug' => $slug,
+                            'role' => (string)($gw['role'] ?? 'secondary'),
+                            'action' => 'remove',
+                            'error' => $e->getMessage(),
+                        ];
+                    }
+                }
+            }
+        }
+
+        return [
+            'ok' => $targetCount === 0 ? true : ($successCount > 0),
+            'all_ok' => $targetCount === 0 ? true : ($successCount === $targetCount),
+            'results' => $results,
+            'warnings' => $warnings,
+        ];
+    }
+
+    /**
      * Fans out `removeUpstream` across all enabled gateways.
      *
      * @return array{ok: bool, all_ok: bool, results: array<string, array<string, mixed>>, warnings: list<string>}
@@ -577,6 +665,26 @@ final class MultiGatewayCoordinator
     public function syncRoutingRules(array $rules): array
     {
         return $this->fanOutMutation(function (VpnDriverInterface $driver, array $gw) use ($rules): array {
+            $mappedRules = [];
+            foreach ($rules as $rule) {
+                $mappedRules[] = $this->mapRoutingRuleForGateway($rule, $gw);
+            }
+            return $driver->syncRoutingRules($mappedRules);
+        });
+    }
+
+    /**
+     * Fans out gateway-filtered routing rules (`gateway_slug => list<rule>`) so gateways only
+     * receive PBR rules for upstreams actually active on that gateway.
+     *
+     * @param array<string, list<array<string, mixed>>> $rulesByGatewaySlug
+     * @return array{ok: bool, all_ok: bool, results: array<string, array<string, mixed>>, warnings: list<string>}
+     */
+    public function syncRoutingRulesPerGateway(array $rulesByGatewaySlug): array
+    {
+        return $this->fanOutMutation(function (VpnDriverInterface $driver, array $gw) use ($rulesByGatewaySlug): array {
+            $slug = self::gatewaySlug($gw);
+            $rules = $rulesByGatewaySlug[$slug] ?? [];
             $mappedRules = [];
             foreach ($rules as $rule) {
                 $mappedRules[] = $this->mapRoutingRuleForGateway($rule, $gw);

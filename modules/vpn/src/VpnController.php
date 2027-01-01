@@ -1307,6 +1307,8 @@ final class VpnController extends Controller
             'bearer_token',
             'password',
             'token',
+            'gateway_configs',
+            'gateway_wg_configs',
         ];
 
         $clean = [];

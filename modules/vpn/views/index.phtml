@@ -6,6 +6,7 @@ use App\Core\Auth;
 use App\Core\Components\Alert;
 use App\Core\Components\Button;
 use App\Core\Components\ButtonGroup;
+use App\Core\Components\Checkbox;
 use App\Core\Components\Chip;
 use App\Core\Components\CopyButton;
 use App\Core\Components\Dialog;
@@ -296,8 +297,17 @@ foreach ($routingRules as $rule) {
     if ($ruleEnabled) {
         $activeRoutingCount++;
     }
+    $rulePeerIds = [];
+    if (is_array($rule['peer_ids'] ?? null)) {
+        foreach ($rule['peer_ids'] as $rPid) {
+            if (is_numeric($rPid) && (int)$rPid > 0) {
+                $rulePeerIds[] = (int)$rPid;
+            }
+        }
+    }
     $rule['domains_list'] = $domains;
     $rule['cidrs_list'] = $cidrs;
+    $rule['peer_ids_list'] = $rulePeerIds;
     $visibleRoutingRules[] = $rule;
 
     $clientRoutingRules[] = [
@@ -305,6 +315,7 @@ foreach ($routingRules as $rule) {
         'upstream_id' => (int)($rule['upstream_id'] ?? 0),
         'user_id' => $ruleUserId,
         'scope' => $isGlobalRule ? 'global' : 'user',
+        'peer_ids' => $rulePeerIds,
         'name' => (string)($rule['name'] ?? ''),
         'preset_slug' => (string)($rule['preset_slug'] ?? ''),
         'domains' => $domains,
@@ -792,9 +803,17 @@ $tunnelOptions = [
                   <?= StatusDot::render($ruleDot, ['size' => 'sm', 'srLabel' => $ruleEnabled ? ($upOnline ? 'Active' : 'Upstream offline') : 'Paused']) ?>
                 </div>
                 <div class="min-w-0 flex-1">
+                  <?php
+                      $rulePeerIdsRow = is_array($rule['peer_ids_list'] ?? null) ? $rule['peer_ids_list'] : [];
+                      $scopeChipLabel = $isGlobalRule
+                          ? 'Global'
+                          : ($rulePeerIdsRow !== []
+                              ? (count($rulePeerIdsRow) . ' device' . (count($rulePeerIdsRow) === 1 ? '' : 's'))
+                              : 'My Devices');
+                  ?>
                   <div class="flex flex-wrap items-center gap-2">
                     <span class="text-sm font-semibold text-text-primary truncate"><?= e($ruleName) ?></span>
-                    <?= Chip::render($isGlobalRule ? 'Global' : 'My Devices', [
+                    <?= Chip::render($scopeChipLabel, [
                         'variant' => $isGlobalRule ? 'info' : 'secondary',
                         'size' => 'sm',
                     ]) ?>
@@ -1035,6 +1054,36 @@ $tunnelOptions = [
           ])
           : '<input type="hidden" id="vpn-rule-scope" name="scope" value="user">';
 
+      $peerPickerItemsHtml = '';
+      foreach ($peers as $myPeer) {
+          if (!is_array($myPeer)) {
+              continue;
+          }
+          $myPeerId = (int)($myPeer['id'] ?? 0);
+          if ($myPeerId <= 0) {
+              continue;
+          }
+          $myPeerLabel = trim((string)($myPeer['display_label'] ?? $myPeer['peer_name'] ?? ('Device #' . $myPeerId)));
+          $myPeerMode = strtolower((string)($myPeer['tunnel_mode'] ?? 'split')) === 'full' ? 'Full' : 'Split';
+          $myPeerIp = trim((string)($myPeer['assigned_ip'] ?? ''));
+          $peerPickerItemsHtml .= '<div class="flex items-center justify-between gap-2 py-1">'
+              . Checkbox::render('rule_peer_ids[]', [
+                  'id' => 'vpn-rule-peer-' . $myPeerId,
+                  'value' => (string)$myPeerId,
+                  'label' => $myPeerLabel . ' (' . $myPeerMode . ($myPeerIp !== '' ? ' · ' . $myPeerIp : '') . ')',
+                  'attributes' => 'data-rule-peer-checkbox="' . $myPeerId . '"',
+              ])
+              . '</div>';
+      }
+
+      $peerPickerHtml = $peerPickerItemsHtml !== ''
+          ? '<div id="vpn-rule-peers-wrap" class="flex flex-col gap-1.5 p-3 rounded-2xl border border-border-subtle bg-surface-sunken">'
+              . '<span class="text-xs font-semibold text-text-secondary">Target Specific Devices (Optional Canary Test)</span>'
+              . '<p class="text-xs text-text-muted">Leave all unchecked to apply to all your devices, or pick one device to test safely without affecting others.</p>'
+              . '<div class="mt-1 flex flex-col divide-y divide-border-subtle/60">' . $peerPickerItemsHtml . '</div>'
+              . '</div>'
+          : '';
+
       $routingDrawerContent = '<form id="vpn-routing-form" class="flex flex-col gap-4">'
           . '<input type="hidden" id="vpn-rule-id" name="id" value="">'
           . '<input type="hidden" id="vpn-rule-preset-slug" name="preset_slug" value="">'
@@ -1056,6 +1105,7 @@ $tunnelOptions = [
               'options' => $upstreamSelectOptions,
           ])
           . $scopeControlHtml
+          . $peerPickerHtml
           . Textarea::render('domains', [
               'id' => 'vpn-rule-domains',
               'label' => 'Custom Domains',
@@ -1545,6 +1595,7 @@ $tunnelOptions = [
   const ruleNameInput = document.getElementById('vpn-rule-name');
   const ruleUpstreamSelect = document.getElementById('vpn-rule-upstream');
   const ruleScopeInput = document.getElementById('vpn-rule-scope');
+  const rulePeersWrap = document.getElementById('vpn-rule-peers-wrap');
   const ruleDomainsInput = document.getElementById('vpn-rule-domains');
   const ruleCidrsInput = document.getElementById('vpn-rule-cidrs');
   const ruleEnabledSwitch = document.getElementById('vpn-rule-enabled');
@@ -1565,6 +1616,24 @@ $tunnelOptions = [
     });
   }
 
+  function syncRulePeerPickerVisibility() {
+    if (!rulePeersWrap) return;
+    const isGlobal = ruleScopeInput && ruleScopeInput.value === 'global';
+    rulePeersWrap.classList.toggle('hidden', Boolean(isGlobal));
+  }
+
+  function setSelectedRulePeers(peerIds) {
+    const selected = new Set(Array.isArray(peerIds) ? peerIds.map(Number) : []);
+    Array.from(document.querySelectorAll('[data-rule-peer-checkbox]')).forEach(function (cb) {
+      const pid = Number(cb.getAttribute('data-rule-peer-checkbox') || 0);
+      cb.checked = selected.has(pid);
+    });
+  }
+
+  if (ruleScopeInput) {
+    ruleScopeInput.addEventListener('change', syncRulePeerPickerVisibility);
+  }
+
   function openRoutingDrawer(ruleId) {
     if (!routingDrawer) return;
     if (ruleErrorEl) {
@@ -1579,6 +1648,7 @@ $tunnelOptions = [
       if (ruleNameInput) ruleNameInput.value = existing.name || '';
       if (ruleUpstreamSelect && existing.upstream_id) ruleUpstreamSelect.value = String(existing.upstream_id);
       if (ruleScopeInput) ruleScopeInput.value = existing.scope || 'user';
+      setSelectedRulePeers(existing.peer_ids || []);
       if (ruleDomainsInput) ruleDomainsInput.value = (existing.domains || []).join('\n');
       if (ruleCidrsInput) ruleCidrsInput.value = (existing.cidrs || []).join('\n');
       if (ruleEnabledSwitch) {
@@ -1592,6 +1662,7 @@ $tunnelOptions = [
       if (rulePresetInput) rulePresetInput.value = '';
       if (ruleNameInput) ruleNameInput.value = '';
       if (ruleScopeInput) ruleScopeInput.value = 'user';
+      setSelectedRulePeers([]);
       if (ruleDomainsInput) ruleDomainsInput.value = '';
       if (ruleCidrsInput) ruleCidrsInput.value = '';
       if (ruleEnabledSwitch) {
@@ -1600,6 +1671,7 @@ $tunnelOptions = [
       }
       highlightPreset('');
     }
+    syncRulePeerPickerVisibility();
     routingDrawer.showModal();
     if (ruleNameInput) ruleNameInput.focus();
   }
@@ -1676,9 +1748,19 @@ $tunnelOptions = [
     }
     ruleSubmitBtn.addEventListener('click', async function () {
       const id = ruleIdInput && ruleIdInput.value ? Number(ruleIdInput.value) : 0;
+      const selectedPeerIds = [];
+      if ((ruleScopeInput ? ruleScopeInput.value : 'user') === 'user') {
+        Array.from(document.querySelectorAll('[data-rule-peer-checkbox]')).forEach(function (cb) {
+          if (cb.checked) {
+            const pid = Number(cb.getAttribute('data-rule-peer-checkbox') || 0);
+            if (pid > 0) selectedPeerIds.push(pid);
+          }
+        });
+      }
       const payload = {
         upstream_id: ruleUpstreamSelect ? Number(ruleUpstreamSelect.value || 0) : 0,
         scope: ruleScopeInput ? ruleScopeInput.value : 'user',
+        peer_ids: selectedPeerIds,
         name: ruleNameInput ? ruleNameInput.value.trim() : '',
         preset_slug: rulePresetInput ? rulePresetInput.value.trim() : '',
         domains: ruleDomainsInput ? ruleDomainsInput.value.trim() : '',
