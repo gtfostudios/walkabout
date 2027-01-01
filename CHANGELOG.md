@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.8 (2027-01-01)
+- Added an interactive opt-in module picker to `walkabout init` (with `--modules <csv>`, `--no-modules`, and local-deps vs remote-only selection) so fresh installs start clean and activate only chosen stable modules.
+- Added module maturity gating (`status: "stable"` vs `"preview"` and `has_os_deps`) in `registry.json` and `walkabout module search` (hiding preview modules by default; pass `--include-preview` to view them).
+- Added the `Available` tab to `/admin/modules` (15-minute cached remote `registry.json` with offline fallback) with one-click copyable CLI install commands.
+- Published `modules-v0.2.1` promoting `bunyip-dns` (`0.2.0`) to `stable` alongside `vpn` (`0.2.0`): schema v2 mode-scoped prerequisites, portable DinkyDB/SQLite/MySQL migrations with `App\Core\Crypto` encrypted node tokens, Primary + Secondary HA `MultiNodeCoordinator`, `bunyip-dns` v0.2.5 and v0.2.6+ API compatibility, `vpn.peers_changed` DNS host sync, CLI (`status`, `setup`, `sync-vpn`), and Option 3 Walkabout SDK views (`/network` tabs and `/network/settings`).
+
 ## v0.5.7 (2026-12-31)
 - Added decoupled module lifecycle management, cross-OS provisioner v2, and 4-tier module removal (`keep-data`, `purge-data`, `purge-system`, `purge-all`) with deterministic module registry tarball verification and manifest v2 contract support.
 - Rebuilt Module Access and Privilege Management to the Option 3 hairline stream layout with `SwitchControl` drawers and universal default-deny module access control, plus built Core Admin UIs (`Users`, `Modules`, `Sessions`, `Settings`) with exact sidebar active matching.
