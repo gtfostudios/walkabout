@@ -1,5 +1,12 @@
 # Changelog
 
+## modules-v0.2.2 (2027-01-01)
+- Promoted the remaining four first-party modules (`web-analytics`, `friends`, `reader`, and `chat`, all `0.2.0`) from `preview` to `stable` in `registry.json` alongside `vpn` and `bunyip-dns`.
+- Rebuilt **`web-analytics` (`0.2.0`)** with `App\Core\Crypto` encrypted Cloudflare API token storage, Cloudflare GraphQL Analytics client, CLI (`status`, `setup`, `test`), and Option 3 Walkabout SDK views (`/admin/analytics`).
+- Rebuilt **`friends` (`0.2.0`)** with portable DinkyDB, SQLite, and MySQL migrations, bidirectional friend requests and user blocks, `user.deleted` cleanup, and Option 3 Walkabout SDK views (`/friends`).
+- Rebuilt **`reader` (`0.2.0`)** with portable DinkyDB, SQLite, and MySQL migrations, SSRF-safe feed fetching via `tucker` or pure PHP fallback, OPML import/export, scheduled polling (`tasks/poll_feeds.php`), CLI (`status`, `poll`, `add`, `fetch`), and Option 3 Walkabout SDK views (`/reader`).
+- Rebuilt **`chat` (`0.2.0`)** with portable DinkyDB, SQLite, and MySQL migrations, direct and group threads, reactions, WebRTC voice/video call signaling via `cooee` (with HTTP polling fallback), neutral `EventBus` hooks, CLI (`setup-cooee`), and Option 3 Walkabout SDK views (`/chat`).
+
 ## v0.5.8 (2027-01-01)
 - Added an interactive opt-in module picker to `walkabout init` (with `--modules <csv>`, `--no-modules`, and local-deps vs remote-only selection) so fresh installs start clean and activate only chosen stable modules.
 - Added module maturity gating (`status: "stable"` vs `"preview"` and `has_os_deps`) in `registry.json` and `walkabout module search` (hiding preview modules by default; pass `--include-preview` to view them).

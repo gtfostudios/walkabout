@@ -1,4 +1,4 @@
--- Walkabout Reader Module v0.1.0 (MariaDB / InnoDB)
+-- Walkabout Reader Module v0.2.0 (MariaDB / InnoDB)
 
 CREATE TABLE IF NOT EXISTS reader_sources (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS reader_subscriptions (
     created_at DATETIME NOT NULL,
     UNIQUE KEY uq_reader_subs_user_source (user_id, source_id),
     KEY idx_reader_subs_source_id (source_id),
+    KEY idx_reader_subs_user_folder (user_id, folder_name),
     CONSTRAINT fk_reader_subs_users FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
     CONSTRAINT fk_reader_subs_sources FOREIGN KEY (source_id) REFERENCES reader_sources (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -37,4 +38,18 @@ CREATE TABLE IF NOT EXISTS reader_items (
     UNIQUE KEY uq_reader_items_source_guid (source_id, guid(191)),
     KEY idx_reader_items_source_published (source_id, published_at),
     CONSTRAINT fk_reader_items_sources FOREIGN KEY (source_id) REFERENCES reader_sources (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS reader_item_states (
+    user_id INT UNSIGNED NOT NULL,
+    item_id BIGINT UNSIGNED NOT NULL,
+    is_read TINYINT(1) NOT NULL DEFAULT 0,
+    is_starred TINYINT(1) NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL,
+    PRIMARY KEY (user_id, item_id),
+    KEY idx_reader_states_item_id (item_id),
+    KEY idx_reader_states_user_read (user_id, is_read, item_id),
+    KEY idx_reader_states_user_starred (user_id, is_starred, item_id),
+    CONSTRAINT fk_reader_states_users FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+    CONSTRAINT fk_reader_states_items FOREIGN KEY (item_id) REFERENCES reader_items (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

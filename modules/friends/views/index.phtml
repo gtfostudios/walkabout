@@ -1,10 +1,629 @@
-<?php /** @var bool $chatActive */ ?>
-<h1>Friends</h1>
-<div class="card">
-  <p>Manage friend requests and blocked users.</p>
-  <?php if ($chatActive): ?>
-    <p class="muted">Chat module detected: direct message links are active.</p>
-  <?php else: ?>
-    <p class="muted">Install the optional <code>chat</code> module to enable direct messaging.</p>
+<?php
+
+declare(strict_types=1);
+
+use App\Core\Components\Alert;
+use App\Core\Components\Avatar;
+use App\Core\Components\Button;
+use App\Core\Components\Chip;
+use App\Core\Components\EmptyState;
+use App\Core\Components\Icon;
+use App\Core\Components\ModuleHeader;
+use App\Core\Components\Popconfirm;
+use App\Core\Components\SearchField;
+use App\Core\Components\Table;
+use App\Core\Components\Tabs;
+
+/**
+ * Friends workspace (/friends).
+ * Option 3 hairline layout with underline tabs: friends, requests, find, blocked.
+ *
+ * @var string $activeTab
+ * @var string $searchQuery
+ * @var bool $chatActive
+ * @var bool $isAdmin
+ * @var array{friends: int, incoming: int, outgoing: int, blocked: int} $counts
+ * @var list<array<string, mixed>> $friends
+ * @var list<array<string, mixed>> $incomingRequests
+ * @var list<array<string, mixed>> $outgoingRequests
+ * @var list<array<string, mixed>> $candidates
+ * @var list<array<string, mixed>> $blockedUsers
+ * @var string $csrfToken
+ * @var string $error
+ */
+$validTabs = ['friends', 'requests', 'find', 'blocked'];
+$activeTab = isset($activeTab) && in_array($activeTab, $validTabs, true) ? $activeTab : 'friends';
+$searchQuery = trim((string)($searchQuery ?? ''));
+$chatActive = !empty($chatActive);
+$counts = is_array($counts ?? null) ? $counts : ['friends' => 0, 'incoming' => 0, 'outgoing' => 0, 'blocked' => 0];
+$friendsCount = (int)($counts['friends'] ?? 0);
+$incomingCount = (int)($counts['incoming'] ?? 0);
+$outgoingCount = (int)($counts['outgoing'] ?? 0);
+$blockedCount = (int)($counts['blocked'] ?? 0);
+
+$friends = is_array($friends ?? null) ? $friends : [];
+$incomingRequests = is_array($incomingRequests ?? null) ? $incomingRequests : [];
+$outgoingRequests = is_array($outgoingRequests ?? null) ? $outgoingRequests : [];
+$candidates = is_array($candidates ?? null) ? $candidates : [];
+$blockedUsers = is_array($blockedUsers ?? null) ? $blockedUsers : [];
+$csrfToken = (string)($csrfToken ?? csrf_token());
+$error = trim((string)($error ?? ''));
+
+$currentUrl = '/friends?tab=' . rawurlencode($activeTab)
+    . ($searchQuery !== '' ? '&q=' . rawurlencode($searchQuery) : '');
+
+$renderPersonCell = static function (array $person): string {
+    $label = (string)($person['label'] ?? $person['username'] ?? 'User');
+    $username = (string)($person['username'] ?? '');
+    $initials = (string)($person['initials'] ?? '?');
+    $avatarUrl = (string)($person['avatar_url'] ?? '');
+
+    $avatarHtml = Avatar::render([
+        'src' => $avatarUrl,
+        'alt' => $label,
+        'initials' => $initials,
+        'size' => 'sm',
+        'variant' => 'auto',
+    ]);
+
+    return '<div class="flex items-center gap-3 min-w-0">'
+        . $avatarHtml
+        . '<div class="min-w-0">'
+        . '<div class="text-sm font-semibold text-text-primary truncate">' . e($label) . '</div>'
+        . '<div class="text-xs text-text-muted truncate">@' . e($username) . '</div>'
+        . '</div>'
+        . '</div>';
+};
+
+$renderPostButton = static function (
+    string $action,
+    int $targetUserId,
+    string $returnTo,
+    string $csrf,
+    string $buttonHtml
+): string {
+    return '<form method="post" action="' . e($action) . '" class="inline-flex">'
+        . '<input type="hidden" name="csrf_token" value="' . e($csrf) . '">'
+        . '<input type="hidden" name="target_user_id" value="' . $targetUserId . '">'
+        . '<input type="hidden" name="return_to" value="' . e($returnTo) . '">'
+        . $buttonHtml
+        . '</form>';
+};
+
+$renderTimestamp = static function (string $ts): string {
+    if ($ts === '') {
+        return '-';
+    }
+    return format_human_date($ts);
+};
+
+$tabItems = [
+    [
+        'value' => 'friends',
+        'label' => 'Friends',
+        'href' => '/friends?tab=friends',
+        'icon' => Icon::render('users', ['size' => 'sm']),
+        'badge' => $friendsCount > 0 ? $friendsCount : null,
+    ],
+    [
+        'value' => 'requests',
+        'label' => 'Requests',
+        'href' => '/friends?tab=requests',
+        'icon' => Icon::render('user-plus', ['size' => 'sm']),
+        'badge' => $incomingCount > 0 ? $incomingCount : null,
+    ],
+    [
+        'value' => 'find',
+        'label' => 'Find People',
+        'href' => '/friends?tab=find',
+        'icon' => Icon::render('search', ['size' => 'sm']),
+    ],
+    [
+        'value' => 'blocked',
+        'label' => 'Blocked',
+        'href' => '/friends?tab=blocked',
+        'icon' => Icon::render('shield-alert', ['size' => 'sm']),
+        'badge' => $blockedCount > 0 ? $blockedCount : null,
+    ],
+];
+?>
+
+<?= ModuleHeader::render([
+    'title' => 'Friends',
+    'subtitle' => 'Connections, friend requests, and blocked accounts',
+    'icon' => 'users',
+    'flush' => true,
+    'fullBleed' => true,
+    'module' => 'friends',
+]) ?>
+
+<div id="friends-workspace-root" class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-5">
+  <?= Tabs::render($tabItems, $activeTab, ['variant' => 'line', 'compact' => true]) ?>
+
+  <?php if ($error !== ''): ?>
+    <?= Alert::render([
+        'variant' => 'destructive',
+        'compact' => true,
+        'dismissible' => true,
+        'description' => $error,
+    ]) ?>
+  <?php endif; ?>
+
+  <?php if ($activeTab === 'friends'): ?>
+    <!-- Friends Tab -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <form method="get" action="/friends" class="flex flex-1 min-w-0 items-center gap-2 max-w-md">
+        <input type="hidden" name="tab" value="friends">
+        <div class="flex-1 min-w-0">
+          <?= SearchField::render('q', [
+              'id' => 'friends-filter-input',
+              'value' => $searchQuery,
+              'placeholder' => 'Filter friends by name or handle...',
+              'size' => 'sm',
+          ]) ?>
+        </div>
+        <?= Button::render('Filter', [
+            'type' => 'submit',
+            'variant' => 'secondary',
+            'size' => 'sm',
+            'icon' => Icon::render('search', ['size' => 'xs']),
+        ]) ?>
+        <?php if ($searchQuery !== ''): ?>
+          <?= Button::render('Clear', [
+              'href' => '/friends?tab=friends',
+              'variant' => 'ghost',
+              'size' => 'sm',
+          ]) ?>
+        <?php endif; ?>
+      </form>
+
+      <?= Button::render('Find People', [
+          'href' => '/friends?tab=find',
+          'variant' => 'tonal',
+          'size' => 'sm',
+          'icon' => Icon::render('user-plus', ['size' => 'xs']),
+      ]) ?>
+    </div>
+
+    <?php if ($friends === []): ?>
+      <?= EmptyState::render([
+          'icon' => 'users',
+          'title' => $searchQuery !== '' ? 'No matching friends' : 'No friends yet',
+          'description' => $searchQuery !== ''
+              ? 'No accepted friends matched your current filter.'
+              : 'Send a friend request from Find People to connect with other members.',
+          'actions' => $searchQuery !== ''
+              ? Button::render('Clear Filter', ['href' => '/friends?tab=friends', 'variant' => 'secondary', 'size' => 'sm'])
+              : Button::render('Find People', [
+                  'href' => '/friends?tab=find',
+                  'variant' => 'tonal',
+                  'size' => 'sm',
+                  'icon' => Icon::render('user-plus', ['size' => 'xs']),
+              ]),
+      ]) ?>
+    <?php else: ?>
+      <?php
+      $friendHeaders = [
+          ['text' => 'Person'],
+          ['text' => 'Connected', 'options' => ['hideBelow' => 'sm']],
+          ['text' => 'Actions', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
+      ];
+      $friendRows = [];
+      foreach ($friends as $friend) {
+          $fid = (int)($friend['id'] ?? 0);
+          $label = (string)($friend['label'] ?? $friend['username'] ?? 'User');
+          $since = $renderTimestamp((string)($friend['since'] ?? ''));
+
+          $buildFriendActions = static function (string $prefix) use ($fid, $label, $chatActive, $currentUrl, $csrfToken): string {
+              $parts = [];
+              if ($chatActive) {
+                  $parts[] = Button::render('Message', [
+                      'href' => '/chat?dm=' . $fid,
+                      'variant' => 'tonal',
+                      'size' => 'sm',
+                      'icon' => Icon::render('external-link', ['size' => 'xs']),
+                      'tooltip' => "Message {$label}\nOpen a direct message in Chat",
+                  ]);
+              }
+              $parts[] = Popconfirm::render([
+                  'id' => 'pop-remove-' . $prefix . '-' . $fid,
+                  'title' => 'Remove friend?',
+                  'description' => "Remove {$label} from your friends list. You can send a new request later.",
+                  'confirmLabel' => 'Remove',
+                  'variant' => 'warning',
+                  'formAction' => '/api/friends/remove',
+                  'hiddenFields' => [
+                      'csrf_token' => $csrfToken,
+                      'target_user_id' => (string)$fid,
+                      'return_to' => $currentUrl,
+                  ],
+                  'trigger' => Button::render('', [
+                      'variant' => 'secondary',
+                      'dangerHover' => true,
+                      'size' => 'icon-sm',
+                      'icon' => Icon::render('user-minus', ['size' => 'sm']),
+                      'tooltip' => "Remove Friend\nRemove {$label} from your friends list",
+                  ]),
+              ]);
+              $parts[] = Popconfirm::render([
+                  'id' => 'pop-block-f-' . $prefix . '-' . $fid,
+                  'title' => 'Block user?',
+                  'description' => "Blocking {$label} removes your friendship and prevents future friend requests or messages.",
+                  'confirmLabel' => 'Block',
+                  'variant' => 'danger',
+                  'formAction' => '/api/friends/block',
+                  'hiddenFields' => [
+                      'csrf_token' => $csrfToken,
+                      'target_user_id' => (string)$fid,
+                      'return_to' => $currentUrl,
+                  ],
+                  'trigger' => Button::render('', [
+                      'variant' => 'secondary',
+                      'dangerHover' => true,
+                      'size' => 'icon-sm',
+                      'icon' => Icon::render('shield-alert', ['size' => 'sm']),
+                      'tooltip' => "Block User\nRemove friendship and block {$label}",
+                  ]),
+              ]);
+
+              return '<div class="inline-flex items-center gap-1.5">' . implode('', $parts) . '</div>';
+          };
+
+          $personHtml = $renderPersonCell($friend);
+          $friendRows[] = [
+              'cells' => [
+                  ['text' => $personHtml],
+                  ['text' => '<span class="text-xs text-text-secondary">' . e($since) . '</span>'],
+                  Table::actionsCell($buildFriendActions('d'), ['class' => 'w-px whitespace-nowrap']),
+              ],
+              'mobile' => [
+                  'primary' => $personHtml,
+                  'trailing' => $buildFriendActions('m'),
+                  'meta' => ['Connected ' . e($since)],
+              ],
+          ];
+      }
+      ?>
+      <?= Table::render($friendHeaders, $friendRows, [
+          'ariaLabel' => 'Accepted friends list',
+          'density' => 'compact',
+          'mobile' => 'md',
+          'rounded' => false,
+      ]) ?>
+    <?php endif; ?>
+
+  <?php elseif ($activeTab === 'requests'): ?>
+    <!-- Requests Tab (Incoming first, then Outgoing, inside a single hairline Table) -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2 text-xs text-text-secondary">
+        <span class="font-semibold text-text-primary tabular-nums"><?= $incomingCount ?></span>
+        <span>incoming</span>
+        <span aria-hidden="true" class="text-text-muted">/</span>
+        <span class="font-semibold text-text-primary tabular-nums"><?= $outgoingCount ?></span>
+        <span>outgoing</span>
+      </div>
+      <?= Button::render('Find People', [
+          'href' => '/friends?tab=find',
+          'variant' => 'tonal',
+          'size' => 'sm',
+          'icon' => Icon::render('user-plus', ['size' => 'xs']),
+      ]) ?>
+    </div>
+
+    <?php $allRequests = array_merge($incomingRequests, $outgoingRequests); ?>
+    <?php if ($allRequests === []): ?>
+      <?= EmptyState::render([
+          'icon' => 'user-plus',
+          'title' => 'No pending friend requests',
+          'description' => 'Incoming invitations and outgoing requests waiting for a response will show up here.',
+          'actions' => Button::render('Find People', [
+              'href' => '/friends?tab=find',
+              'variant' => 'tonal',
+              'size' => 'sm',
+              'icon' => Icon::render('search', ['size' => 'xs']),
+          ]),
+      ]) ?>
+    <?php else: ?>
+      <?php
+      $reqHeaders = [
+          ['text' => 'Person'],
+          ['text' => 'Direction', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
+          ['text' => 'Requested', 'options' => ['hideBelow' => 'sm']],
+          ['text' => 'Actions', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
+      ];
+      $reqRows = [];
+      foreach ($allRequests as $req) {
+          $rid = (int)($req['id'] ?? 0);
+          $direction = (string)($req['direction'] ?? 'incoming');
+          $label = (string)($req['label'] ?? $req['username'] ?? 'User');
+          $requestedAt = $renderTimestamp((string)($req['requested_at'] ?? ''));
+          $personHtml = $renderPersonCell($req);
+
+          if ($direction === 'incoming') {
+              $dirChip = Chip::render('Incoming', ['variant' => 'info', 'size' => 'sm']);
+              $acceptBtn = $renderPostButton(
+                  '/api/friends/accept',
+                  $rid,
+                  '/friends?tab=requests',
+                  $csrfToken,
+                  Button::render('Accept', [
+                      'type' => 'submit',
+                      'variant' => 'tonal',
+                      'size' => 'sm',
+                      'icon' => Icon::render('user-check', ['size' => 'xs']),
+                  ])
+              );
+              $declineBtn = $renderPostButton(
+                  '/api/friends/decline',
+                  $rid,
+                  '/friends?tab=requests',
+                  $csrfToken,
+                  Button::render('', [
+                      'type' => 'submit',
+                      'variant' => 'secondary',
+                      'dangerHover' => true,
+                      'size' => 'icon-sm',
+                      'icon' => Icon::render('x', ['size' => 'sm']),
+                      'tooltip' => "Decline Request\nDismiss friend request from {$label}",
+                  ])
+              );
+              $actionsHtml = '<div class="inline-flex items-center gap-1.5">' . $acceptBtn . $declineBtn . '</div>';
+          } else {
+              $dirChip = Chip::render('Outgoing', ['variant' => 'secondary', 'size' => 'sm']);
+              $cancelBtn = $renderPostButton(
+                  '/api/friends/cancel',
+                  $rid,
+                  '/friends?tab=requests',
+                  $csrfToken,
+                  Button::render('Cancel', [
+                      'type' => 'submit',
+                      'variant' => 'secondary',
+                      'dangerHover' => true,
+                      'size' => 'sm',
+                      'icon' => Icon::render('x', ['size' => 'xs']),
+                  ])
+              );
+              $actionsHtml = '<div class="inline-flex items-center gap-1.5">' . $cancelBtn . '</div>';
+          }
+
+          $reqRows[] = [
+              'cells' => [
+                  ['text' => $personHtml],
+                  ['text' => $dirChip, 'options' => ['align' => 'center']],
+                  ['text' => '<span class="text-xs text-text-secondary">' . e($requestedAt) . '</span>'],
+                  Table::actionsCell($actionsHtml, ['class' => 'w-px whitespace-nowrap']),
+              ],
+              'mobile' => [
+                  'primary' => $personHtml,
+                  'trailing' => $actionsHtml,
+                  'meta' => [$dirChip, e($requestedAt)],
+              ],
+          ];
+      }
+      ?>
+      <?= Table::render($reqHeaders, $reqRows, [
+          'ariaLabel' => 'Pending friend requests',
+          'density' => 'compact',
+          'mobile' => 'md',
+          'rounded' => false,
+      ]) ?>
+    <?php endif; ?>
+
+  <?php elseif ($activeTab === 'find'): ?>
+    <!-- Find People Tab -->
+    <form method="get" action="/friends" class="flex flex-wrap sm:flex-nowrap items-center gap-2 max-w-lg">
+      <input type="hidden" name="tab" value="find">
+      <div class="flex-1 min-w-0">
+        <?= SearchField::render('q', [
+            'id' => 'friends-search-input',
+            'value' => $searchQuery,
+            'placeholder' => 'Search members by name or username...',
+            'size' => 'sm',
+        ]) ?>
+      </div>
+      <?= Button::render('Search', [
+          'type' => 'submit',
+          'variant' => 'tonal',
+          'size' => 'sm',
+          'icon' => Icon::render('search', ['size' => 'xs']),
+      ]) ?>
+      <?php if ($searchQuery !== ''): ?>
+        <?= Button::render('Clear', [
+            'href' => '/friends?tab=find',
+            'variant' => 'ghost',
+            'size' => 'sm',
+        ]) ?>
+      <?php endif; ?>
+    </form>
+
+    <?php if ($candidates === []): ?>
+      <?= EmptyState::render([
+          'icon' => 'search',
+          'title' => $searchQuery !== '' ? 'No matching members found' : 'No other members available',
+          'description' => $searchQuery !== ''
+              ? 'Try another name or username.'
+              : 'When additional active accounts exist on this server, they will appear here.',
+          'actions' => $searchQuery !== ''
+              ? Button::render('Show All Members', ['href' => '/friends?tab=find', 'variant' => 'secondary', 'size' => 'sm'])
+              : '',
+      ]) ?>
+    <?php else: ?>
+      <?php
+      $findHeaders = [
+          ['text' => 'Person'],
+          ['text' => 'Status', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
+          ['text' => 'Actions', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
+      ];
+      $findRows = [];
+      foreach ($candidates as $cand) {
+          $cid = (int)($cand['id'] ?? 0);
+          $label = (string)($cand['label'] ?? $cand['username'] ?? 'User');
+          $rel = (string)($cand['relationship'] ?? 'none');
+          $personHtml = $renderPersonCell($cand);
+
+          $statusHtml = match ($rel) {
+              'friend' => Chip::render('Friends', ['variant' => 'success', 'size' => 'sm']),
+              'outgoing' => Chip::render('Pending', ['variant' => 'secondary', 'size' => 'sm']),
+              'incoming' => Chip::render('Requested You', ['variant' => 'info', 'size' => 'sm']),
+              default => '<span class="text-xs text-text-muted">Not connected</span>',
+          };
+
+          $buildFindActions = static function (string $prefix) use ($cid, $label, $rel, $chatActive, $currentUrl, $csrfToken, $renderPostButton): string {
+              $parts = [];
+              if ($rel === 'friend') {
+                  if ($chatActive) {
+                      $parts[] = Button::render('Message', [
+                          'href' => '/chat?dm=' . $cid,
+                          'variant' => 'tonal',
+                          'size' => 'sm',
+                          'icon' => Icon::render('external-link', ['size' => 'xs']),
+                      ]);
+                  } else {
+                      $parts[] = '<span class="text-xs text-text-muted">Connected</span>';
+                  }
+              } elseif ($rel === 'outgoing') {
+                  $parts[] = $renderPostButton(
+                      '/api/friends/cancel',
+                      $cid,
+                      $currentUrl,
+                      $csrfToken,
+                      Button::render('Cancel', [
+                          'type' => 'submit',
+                          'variant' => 'secondary',
+                          'dangerHover' => true,
+                          'size' => 'sm',
+                          'icon' => Icon::render('x', ['size' => 'xs']),
+                      ])
+                  );
+              } elseif ($rel === 'incoming') {
+                  $parts[] = $renderPostButton(
+                      '/api/friends/accept',
+                      $cid,
+                      $currentUrl,
+                      $csrfToken,
+                      Button::render('Accept', [
+                          'type' => 'submit',
+                          'variant' => 'tonal',
+                          'size' => 'sm',
+                          'icon' => Icon::render('user-check', ['size' => 'xs']),
+                      ])
+                  );
+              } else {
+                  $parts[] = $renderPostButton(
+                      '/api/friends/request',
+                      $cid,
+                      $currentUrl,
+                      $csrfToken,
+                      Button::render('Add Friend', [
+                          'type' => 'submit',
+                          'variant' => 'tonal',
+                          'size' => 'sm',
+                          'icon' => Icon::render('user-plus', ['size' => 'xs']),
+                      ])
+                  );
+                  $parts[] = Popconfirm::render([
+                      'id' => 'pop-block-c-' . $prefix . '-' . $cid,
+                      'title' => 'Block user?',
+                      'description' => "Block {$label} from sending you friend requests or messages.",
+                      'confirmLabel' => 'Block',
+                      'variant' => 'danger',
+                      'formAction' => '/api/friends/block',
+                      'hiddenFields' => [
+                          'csrf_token' => $csrfToken,
+                          'target_user_id' => (string)$cid,
+                          'return_to' => $currentUrl,
+                      ],
+                      'trigger' => Button::render('', [
+                          'variant' => 'secondary',
+                          'dangerHover' => true,
+                          'size' => 'icon-sm',
+                          'icon' => Icon::render('shield-alert', ['size' => 'sm']),
+                          'tooltip' => "Block User\nPrevent {$label} from contacting you",
+                      ]),
+                  ]);
+              }
+
+              return '<div class="inline-flex items-center gap-1.5">' . implode('', $parts) . '</div>';
+          };
+
+          $findRows[] = [
+              'cells' => [
+                  ['text' => $personHtml],
+                  ['text' => $statusHtml, 'options' => ['align' => 'center']],
+                  Table::actionsCell($buildFindActions('d'), ['class' => 'w-px whitespace-nowrap']),
+              ],
+              'mobile' => [
+                  'primary' => $personHtml,
+                  'trailing' => $buildFindActions('m'),
+                  'meta' => [$statusHtml],
+              ],
+          ];
+      }
+      ?>
+      <?= Table::render($findHeaders, $findRows, [
+          'ariaLabel' => 'Search eligible people',
+          'density' => 'compact',
+          'mobile' => 'md',
+          'rounded' => false,
+      ]) ?>
+    <?php endif; ?>
+
+  <?php elseif ($activeTab === 'blocked'): ?>
+    <!-- Blocked Tab -->
+    <?php if ($blockedUsers === []): ?>
+      <?= EmptyState::render([
+          'icon' => 'shield-check',
+          'title' => 'No blocked users',
+          'description' => 'Accounts you block are removed from your friends list and cannot send requests or direct messages.',
+      ]) ?>
+    <?php else: ?>
+      <?php
+      $blockedHeaders = [
+          ['text' => 'Person'],
+          ['text' => 'Status', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
+          ['text' => 'Blocked', 'options' => ['hideBelow' => 'sm']],
+          ['text' => 'Actions', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
+      ];
+      $blockedRows = [];
+      foreach ($blockedUsers as $blk) {
+          $bid = (int)($blk['id'] ?? 0);
+          $blockedAt = $renderTimestamp((string)($blk['blocked_at'] ?? ''));
+          $personHtml = $renderPersonCell($blk);
+          $statusChip = Chip::render('Blocked', ['variant' => 'error', 'size' => 'sm']);
+          $unblockHtml = $renderPostButton(
+              '/api/friends/unblock',
+              $bid,
+              '/friends?tab=blocked',
+              $csrfToken,
+              Button::render('Unblock', [
+                  'type' => 'submit',
+                  'variant' => 'secondary',
+                  'size' => 'sm',
+                  'icon' => Icon::render('shield-check', ['size' => 'xs']),
+              ])
+          );
+
+          $blockedRows[] = [
+              'cells' => [
+                  ['text' => $personHtml],
+                  ['text' => $statusChip, 'options' => ['align' => 'center']],
+                  ['text' => '<span class="text-xs text-text-secondary">' . e($blockedAt) . '</span>'],
+                  Table::actionsCell($unblockHtml, ['class' => 'w-px whitespace-nowrap']),
+              ],
+              'mobile' => [
+                  'primary' => $personHtml,
+                  'trailing' => $unblockHtml,
+                  'meta' => [$statusChip, 'Blocked ' . e($blockedAt)],
+              ],
+          ];
+      }
+      ?>
+      <?= Table::render($blockedHeaders, $blockedRows, [
+          'ariaLabel' => 'Blocked users list',
+          'density' => 'compact',
+          'mobile' => 'md',
+          'rounded' => false,
+      ]) ?>
+    <?php endif; ?>
   <?php endif; ?>
 </div>

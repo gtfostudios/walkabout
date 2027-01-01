@@ -1,4 +1,4 @@
--- Walkabout Chat Module v0.1.0 — Pure Human Messaging & WebRTC Calls (MariaDB / InnoDB)
+-- Walkabout Chat Module v0.2.0 - Pure Human Messaging & WebRTC Calls (MariaDB / InnoDB)
 
 CREATE TABLE IF NOT EXISTS chat_threads (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

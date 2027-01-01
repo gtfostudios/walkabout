@@ -1,4 +1,4 @@
--- Walkabout Chat Module v0.1.0 — Pure Human Messaging & WebRTC Calls (SQLite STRICT)
+-- Walkabout Chat Module v0.2.0 - Pure Human Messaging & WebRTC Calls (SQLite STRICT)
 
 CREATE TABLE IF NOT EXISTS chat_threads (
     id INTEGER PRIMARY KEY,

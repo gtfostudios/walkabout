@@ -2,27 +2,1428 @@
 
 declare(strict_types=1);
 
+use App\Core\Auth;
+use App\Core\Components\Alert;
+use App\Core\Components\Avatar;
 use App\Core\Components\Button;
+use App\Core\Components\ButtonGroup;
+use App\Core\Components\Checkbox;
+use App\Core\Components\Chip;
+use App\Core\Components\Drawer;
+use App\Core\Components\EmptyState;
+use App\Core\Components\Icon;
+use App\Core\Components\Input;
+use App\Core\Components\ModuleHeader;
+use App\Core\Components\NativeSelect;
+use App\Core\Components\SearchField;
+use App\Core\Components\SegmentedControl;
+use App\Core\Components\StatusDot;
+use App\Core\Components\Textarea;
 
-/** @var list<array{id: string, label: string}> $composerActions */
-/** @var list<array{id: string, name: string}> $extraParticipants */
+/**
+ * Chat workspace (/chat).
+ * Two-column Option 3 Dark Zinc workspace: searchable thread list + active conversation timeline,
+ * progressive-enhancement AJAX polling/composer, and slide-over New Conversation + Settings drawers.
+ *
+ * @var string $title
+ * @var string $activeNavSlug
+ * @var array{id?: int, username?: string, display_name?: string, is_admin?: bool} $currentUser
+ * @var list<array<string, mixed>> $threads
+ * @var array<string, mixed>|null $activeThread
+ * @var list<array<string, mixed>> $messages
+ * @var list<array<string, mixed>> $users
+ * @var list<array{id?: string, label?: string}> $composerActions
+ * @var list<array{id?: string, name?: string}> $extraParticipants
+ * @var array{configured?: bool, online?: bool, ws_url?: string, turn_configured?: bool, turn_url?: string} $cooeeStatus
+ * @var bool $canCall
+ * @var string $csrfToken
+ */
+$currentUser = is_array($currentUser ?? null) ? $currentUser : [];
+$currentUserId = (int)($currentUser['id'] ?? 0);
+$currentUserName = trim((string)($currentUser['display_name'] ?? $currentUser['username'] ?? 'You'));
+$isAdmin = array_key_exists('is_admin', $currentUser) ? (bool)$currentUser['is_admin'] : Auth::isAdmin();
+
+$threads = is_array($threads ?? null) ? $threads : [];
+$activeThread = is_array($activeThread ?? null) ? $activeThread : null;
+$activeThreadId = $activeThread !== null ? (int)($activeThread['id'] ?? 0) : 0;
+$messages = is_array($messages ?? null) ? $messages : [];
+$users = is_array($users ?? null) ? $users : [];
+$composerActions = is_array($composerActions ?? null) ? $composerActions : [];
+$extraParticipants = is_array($extraParticipants ?? null) ? $extraParticipants : [];
+$cooeeStatus = is_array($cooeeStatus ?? null) ? $cooeeStatus : [];
+$cooeeConfigured = !empty($cooeeStatus['configured']);
+$cooeeOnline = !empty($cooeeStatus['online']);
+$cooeeWsUrl = trim((string)($cooeeStatus['ws_url'] ?? ''));
+$turnConfigured = !empty($cooeeStatus['turn_configured']);
+$turnUrl = trim((string)($cooeeStatus['turn_url'] ?? ''));
+$canCall = !empty($canCall);
+$csrfToken = (string)($csrfToken ?? csrf_token());
+
+$quickEmojis = ['👍', '❤️', '😂', '🎉'];
+
+$initialsFor = static function (string $name): string {
+    $clean = trim($name);
+    if ($clean === '') {
+        return '?';
+    }
+    $parts = preg_split('/\s+/', $clean) ?: [];
+    if (count($parts) >= 2) {
+        return strtoupper(substr($parts[0], 0, 1) . substr($parts[1], 0, 1));
+    }
+    return strtoupper(substr($clean, 0, 2));
+};
+
+$formatChatTime = static function (mixed $raw): string {
+    if ($raw === null || $raw === '' || $raw === 0 || $raw === '0') {
+        return '';
+    }
+    $ts = is_numeric($raw) ? (int)$raw : strtotime((string)$raw);
+    if ($ts === false || $ts <= 0) {
+        return (string)$raw;
+    }
+    if (date('Y-m-d', $ts) === date('Y-m-d')) {
+        return date('H:i', $ts);
+    }
+    if (date('Y', $ts) === date('Y')) {
+        return date('M j', $ts);
+    }
+    return date('Y-m-d', $ts);
+};
+
+$formatMemberNames = static function (array $thread): string {
+    $members = is_array($thread['members'] ?? null) ? $thread['members'] : [];
+    $names = [];
+    foreach ($members as $member) {
+        if (!is_array($member)) {
+            continue;
+        }
+        $label = trim((string)($member['display_name'] ?? ''));
+        if ($label === '') {
+            $label = trim((string)($member['username'] ?? ''));
+        }
+        if ($label !== '') {
+            $names[] = $label;
+        }
+    }
+    if ($names === []) {
+        return (($thread['thread_type'] ?? 'dm') === 'group') ? 'Group conversation' : 'Direct message';
+    }
+    return implode(', ', $names);
+};
+
+// Header icon-only top-right actions (zero status chips, badges, or back pills).
+$newConversationHeaderBtn = Button::render('', [
+    'id' => 'chat-header-new-btn',
+    'variant' => 'tonal',
+    'size' => 'icon-sm',
+    'icon' => Icon::render('plus', ['size' => 'sm']),
+    'tooltip' => "New Conversation\nStart a direct message or group chat",
+    'attributes' => 'data-dialog-trigger="chat-new-drawer"',
+]);
+
+$headerActions = $newConversationHeaderBtn;
+if ($isAdmin) {
+    $adminHeaderButtons = [
+        Button::render('', [
+            'href' => '/admin/modules/chat/access',
+            'variant' => 'secondary',
+            'size' => 'icon-sm',
+            'icon' => Icon::render('key-round', ['size' => 'sm']),
+            'tooltip' => "Access & Privileges\nManage who can access Chat",
+        ]),
+        Button::render('', [
+            'id' => 'chat-header-settings-btn',
+            'variant' => 'secondary',
+            'size' => 'icon-sm',
+            'icon' => Icon::render('settings', ['size' => 'sm']),
+            'tooltip' => "Chat Settings\nConfigure Cooee signaling and TURN",
+            'attributes' => 'data-dialog-trigger="chat-settings-drawer"',
+        ]),
+    ];
+    $headerActions .= "\n" . ButtonGroup::render($adminHeaderButtons, ['variant' => 'joined', 'size' => 'sm']);
+}
+
+$lastMessageId = 0;
+foreach ($messages as $m) {
+    if (is_array($m)) {
+        $mid = (int)($m['id'] ?? 0);
+        if ($mid > $lastMessageId) {
+            $lastMessageId = $mid;
+        }
+    }
+}
+
+$activeUnreadCount = $activeThread !== null ? (int)($activeThread['unread_count'] ?? 0) : 0;
+
+$clientState = [
+    'csrfToken' => $csrfToken,
+    'currentUserId' => $currentUserId,
+    'currentUserName' => $currentUserName,
+    'isAdmin' => $isAdmin,
+    'activeThreadId' => $activeThreadId,
+    'activeUnreadCount' => $activeUnreadCount,
+    'lastMessageId' => $lastMessageId,
+    'canCall' => $canCall,
+    'quickEmojis' => $quickEmojis,
+];
+
+// Build user options for New Conversation Drawer.
+$dmUserOptions = [];
+foreach ($users as $u) {
+    if (!is_array($u)) {
+        continue;
+    }
+    $uid = (int)($u['id'] ?? 0);
+    if ($uid <= 0) {
+        continue;
+    }
+    $uDisplay = trim((string)($u['display_name'] ?? ''));
+    $uUsername = trim((string)($u['username'] ?? ''));
+    $uLabel = $uDisplay !== '' && $uUsername !== '' && strcasecmp($uDisplay, $uUsername) !== 0
+        ? $uDisplay . ' (@' . $uUsername . ')'
+        : ($uDisplay !== '' ? $uDisplay : '@' . $uUsername);
+    $dmUserOptions[(string)$uid] = $uLabel;
+}
 ?>
-<h1>Chat</h1>
-<div class="card">
-  <p>Direct messaging, group chats, and WebRTC voice/video calling.</p>
-  <p class="muted">Configure Cloudflare TURN or coturn with <code>walkabout chat setup-cloudflare</code>.</p>
-  <?php if (!empty($extraParticipants)): ?>
-    <div data-slot="chat-participants">
-      <?php foreach ($extraParticipants as $p): ?>
-        <span class="muted">[<?= htmlspecialchars((string)($p['name'] ?? ''), ENT_QUOTES, 'UTF-8') ?>]</span>
-      <?php endforeach; ?>
-    </div>
-  <?php endif; ?>
-  <?php if (!empty($composerActions)): ?>
-    <div data-slot="chat-composer-actions" class="flex flex-wrap gap-2 mt-3">
-      <?php foreach ($composerActions as $act): ?>
-        <?= Button::render((string)($act['label'] ?? ''), ['variant' => 'secondary', 'size' => 'sm']) ?>
-      <?php endforeach; ?>
-    </div>
-  <?php endif; ?>
+
+<?= ModuleHeader::render([
+    'title' => 'Chat',
+    'subtitle' => 'Direct messages, group chats, and voice or video calls',
+    'icon' => 'users',
+    'flush' => true,
+    'actions' => $headerActions,
+]) ?>
+
+<div id="chat-workspace-root"
+     class="w-full max-w-7xl mx-auto px-4 sm:px-6 pb-8 flex flex-col gap-4"
+     data-chat-state="<?= e(json_encode($clientState, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}') ?>">
+
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+    <!-- Left Column: Searchable Thread List + Optional Extensions -->
+    <section aria-label="Conversations"
+             class="lg:col-span-4 bg-surface-raised border border-border-subtle rounded-3xl flex flex-col overflow-hidden min-h-[500px] lg:h-[72vh]">
+      <div class="p-3.5 border-b border-border-subtle flex flex-col gap-2.5 shrink-0">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-sm font-semibold text-text-primary tracking-tight">Conversations</h2>
+          <span class="text-xs text-text-muted tabular-nums"><?= count($threads) ?></span>
+        </div>
+        <?= SearchField::render('chat_thread_search', [
+            'id' => 'chat-thread-search',
+            'placeholder' => 'Search conversations...',
+            'size' => 'sm',
+        ]) ?>
+      </div>
+
+      <div id="chat-thread-list" class="flex-1 overflow-y-auto divide-y divide-border-subtle min-h-0">
+        <?php if ($threads === []): ?>
+          <div class="px-4 py-10 text-center flex flex-col items-center gap-3">
+            <p class="text-xs text-text-secondary">No conversations yet.</p>
+            <?= Button::render('New Conversation', [
+                'variant' => 'tonal',
+                'size' => 'sm',
+                'icon' => Icon::render('plus', ['size' => 'xs']),
+                'attributes' => 'data-dialog-trigger="chat-new-drawer"',
+            ]) ?>
+          </div>
+        <?php else: ?>
+          <?php foreach ($threads as $thread):
+              if (!is_array($thread)) {
+                  continue;
+              }
+              $tid = (int)($thread['id'] ?? 0);
+              $isGroup = (($thread['thread_type'] ?? 'dm') === 'group');
+              $tTitle = trim((string)($thread['display_title'] ?? $thread['title'] ?? ''));
+              if ($tTitle === '') {
+                  $tTitle = $isGroup ? 'Group #' . $tid : 'Conversation #' . $tid;
+              }
+              $tPreview = trim((string)($thread['last_message_preview'] ?? ''));
+              $tTime = $formatChatTime($thread['last_message_at'] ?? '');
+              $tUnread = max(0, (int)($thread['unread_count'] ?? 0));
+              $tMembersText = $formatMemberNames($thread);
+              $isActive = ($tid > 0 && $tid === $activeThreadId);
+              $searchHaystack = strtolower($tTitle . ' ' . $tMembersText . ' ' . $tPreview);
+              $rowClass = $isActive
+                  ? 'bg-accent-container/40 border-l-2 border-accent-border'
+                  : 'hover:bg-surface-elevated/60 border-l-2 border-transparent';
+          ?>
+            <a href="/chat?thread=<?= $tid ?>"
+               data-thread-row="true"
+               data-thread-id="<?= $tid ?>"
+               data-thread-search="<?= e($searchHaystack) ?>"
+               <?= $isActive ? 'aria-current="page"' : '' ?>
+               class="flex items-start gap-3 px-3.5 py-3 transition-colors <?= $rowClass ?>">
+              <?= Avatar::render([
+                  'initials' => $initialsFor($tTitle),
+                  'alt' => $tTitle,
+                  'size' => 'sm',
+                  'variant' => $isGroup ? 'indigo' : 'cyan',
+                  'class' => 'shrink-0 mt-0.5',
+              ]) ?>
+              <div class="min-w-0 flex-1 flex flex-col gap-1">
+                <div class="flex items-center justify-between gap-2 min-w-0">
+                  <span class="text-sm font-semibold text-text-primary truncate"><?= e($tTitle) ?></span>
+                  <?php if ($tTime !== ''): ?>
+                    <span class="text-xs text-text-muted shrink-0 tabular-nums" data-thread-time="<?= $tid ?>"><?= e($tTime) ?></span>
+                  <?php endif; ?>
+                </div>
+                <div class="flex items-center justify-between gap-2 min-w-0">
+                  <span class="text-xs text-text-secondary truncate" data-thread-preview="<?= $tid ?>">
+                    <?= e($tPreview !== '' ? $tPreview : ($isGroup ? $tMembersText : 'No messages yet')) ?>
+                  </span>
+                  <?php if ($tUnread > 0): ?>
+                    <span data-thread-unread="<?= $tid ?>" class="shrink-0">
+                      <?= Chip::render((string)$tUnread, ['variant' => 'primary', 'size' => 'sm']) ?>
+                    </span>
+                  <?php endif; ?>
+                </div>
+              </div>
+            </a>
+          <?php endforeach; ?>
+          <div id="chat-thread-search-empty" class="hidden px-4 py-8 text-center text-xs text-text-muted">
+            No matching conversations.
+          </div>
+        <?php endif; ?>
+      </div>
+
+      <?php if ($extraParticipants !== []): ?>
+        <div data-slot="chat-participants" class="border-t border-border-subtle bg-surface-sunken/50 px-3.5 py-3 flex flex-col gap-2 shrink-0">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-text-muted">Extensions</span>
+            <span class="text-xs text-text-muted tabular-nums"><?= count($extraParticipants) ?> active</span>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <?php foreach ($extraParticipants as $participant):
+                if (!is_array($participant)) {
+                    continue;
+                }
+                $pId = trim((string)($participant['id'] ?? ''));
+                $pName = trim((string)($participant['name'] ?? $pId));
+                if ($pName === '') {
+                    continue;
+                }
+            ?>
+              <div class="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface-raised px-2.5 py-1.5"
+                   data-extra-participant="<?= e($pId) ?>">
+                <div class="flex items-center gap-2 min-w-0">
+                  <?= Icon::render('sliders-horizontal', ['size' => 'xs', 'class' => 'text-text-secondary shrink-0']) ?>
+                  <span class="text-xs font-medium text-text-primary truncate"><?= e($pName) ?></span>
+                </div>
+                <?= Chip::render('Overlay', ['variant' => 'tonal', 'size' => 'sm', 'class' => 'shrink-0']) ?>
+              </div>
+            <?php endforeach; ?>
+          </div>
+        </div>
+      <?php endif; ?>
+    </section>
+
+    <!-- Right Column: Active Conversation Timeline & Composer -->
+    <section aria-label="Active conversation"
+             class="lg:col-span-8 bg-surface-raised border border-border-subtle rounded-3xl flex flex-col overflow-hidden min-h-[500px] lg:h-[72vh]">
+      <?php if ($activeThread === null || $activeThreadId <= 0): ?>
+        <div class="flex-1 flex items-center justify-center p-6">
+          <?= EmptyState::render([
+              'icon' => 'users',
+              'title' => $threads === [] ? 'No conversations yet' : 'Select a conversation',
+              'description' => $threads === []
+                  ? 'Start a direct message or group chat to begin messaging.'
+                  : 'Choose a thread from the left panel or start a new conversation.',
+              'actions' => Button::render('New Conversation', [
+                  'variant' => 'primary',
+                  'size' => 'sm',
+                  'icon' => Icon::render('plus', ['size' => 'xs']),
+                  'attributes' => 'data-dialog-trigger="chat-new-drawer"',
+              ]),
+          ]) ?>
+        </div>
+      <?php else:
+          $activeIsGroup = (($activeThread['thread_type'] ?? 'dm') === 'group');
+          $activeTitle = trim((string)($activeThread['display_title'] ?? $activeThread['title'] ?? ''));
+          if ($activeTitle === '') {
+              $activeTitle = $activeIsGroup ? 'Group #' . $activeThreadId : 'Conversation #' . $activeThreadId;
+          }
+          $activeMembersLine = $formatMemberNames($activeThread);
+
+          $refreshBtn = Button::render('', [
+              'id' => 'chat-refresh-btn',
+              'variant' => 'secondary',
+              'size' => 'icon-sm',
+              'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+              'tooltip' => "Refresh Messages\nCheck for new messages now",
+          ]);
+
+          $callButtonsHtml = '';
+          if ($canCall) {
+              $audioCallBtn = Button::render('', [
+                  'id' => 'chat-start-audio-call-btn',
+                  'type' => 'submit',
+                  'variant' => 'secondary',
+                  'size' => 'icon-sm',
+                  'icon' => Icon::render('globe', ['size' => 'sm']),
+                  'tooltip' => "Start Audio Call\nConnect via WebRTC voice call",
+                  'attributes' => 'form="chat-call-audio-form" data-call-start="audio"',
+              ]);
+              $videoCallBtn = Button::render('', [
+                  'id' => 'chat-start-video-call-btn',
+                  'type' => 'submit',
+                  'variant' => 'secondary',
+                  'size' => 'icon-sm',
+                  'icon' => Icon::render('eye', ['size' => 'sm']),
+                  'tooltip' => "Start Video Call\nConnect via WebRTC video call",
+                  'attributes' => 'form="chat-call-video-form" data-call-start="video"',
+              ]);
+              $callButtonsHtml = ButtonGroup::render([$audioCallBtn, $videoCallBtn], ['variant' => 'joined', 'size' => 'sm']);
+          }
+      ?>
+        <!-- Thread Header -->
+        <div class="px-4 py-3 border-b border-border-subtle flex items-center justify-between gap-3 shrink-0">
+          <div class="flex items-center gap-3 min-w-0">
+            <?= Avatar::render([
+                'initials' => $initialsFor($activeTitle),
+                'alt' => $activeTitle,
+                'size' => 'sm',
+                'variant' => $activeIsGroup ? 'indigo' : 'cyan',
+                'class' => 'shrink-0',
+            ]) ?>
+            <div class="min-w-0">
+              <h2 class="text-sm font-semibold text-text-primary truncate"><?= e($activeTitle) ?></h2>
+              <p class="text-xs text-text-secondary truncate"><?= e($activeMembersLine) ?></p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <?php if ($canCall): ?>
+              <?= $callButtonsHtml ?>
+            <?php endif; ?>
+            <?= $refreshBtn ?>
+          </div>
+        </div>
+
+        <?php if ($canCall): ?>
+          <!-- Progressive-enhancement hidden forms for Audio / Video Call buttons -->
+          <form id="chat-call-audio-form" method="post" action="/api/calls/start" class="hidden">
+            <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
+            <input type="hidden" name="thread_id" value="<?= $activeThreadId ?>">
+            <input type="hidden" name="call_type" value="audio">
+          </form>
+          <form id="chat-call-video-form" method="post" action="/api/calls/start" class="hidden">
+            <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
+            <input type="hidden" name="thread_id" value="<?= $activeThreadId ?>">
+            <input type="hidden" name="call_type" value="video">
+          </form>
+        <?php endif; ?>
+
+        <!-- Active Call Banner (populated dynamically when a call is running) -->
+        <div id="chat-active-call-banner"
+             class="hidden px-4 py-2.5 border-b border-border-subtle bg-surface-sunken flex flex-wrap items-center justify-between gap-3 shrink-0"
+             data-active-call-id="">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <?= StatusDot::render('online', ['size' => 'sm']) ?>
+            <div class="min-w-0">
+              <span id="chat-active-call-label" class="text-xs font-semibold text-text-primary">Call active</span>
+              <span id="chat-active-call-room" class="ml-2 text-xs text-text-muted font-mono truncate"></span>
+            </div>
+          </div>
+          <?= Button::render('End Call', [
+              'id' => 'chat-end-call-btn',
+              'variant' => 'secondary',
+              'size' => 'sm',
+              'dangerHover' => true,
+              'icon' => Icon::render('x', ['size' => 'xs']),
+          ]) ?>
+        </div>
+
+        <!-- Scrollable Message Timeline -->
+        <div id="chat-message-timeline" class="flex-1 overflow-y-auto px-4 py-4 space-y-3 min-h-0">
+          <?php if ($messages === []): ?>
+            <div id="chat-messages-empty" class="h-full min-h-[200px] flex flex-col items-center justify-center text-center gap-2 px-4">
+              <?= Icon::render('info', ['size' => 'md', 'class' => 'text-text-muted']) ?>
+              <p class="text-sm font-medium text-text-secondary">No messages yet</p>
+              <p class="text-xs text-text-muted">Write a message below to start the conversation.</p>
+            </div>
+          <?php else: ?>
+            <?php foreach ($messages as $msg):
+                if (!is_array($msg)) {
+                    continue;
+                }
+                $msgId = (int)($msg['id'] ?? 0);
+                $senderUserId = isset($msg['sender_user_id']) ? (int)$msg['sender_user_id'] : 0;
+                $senderName = trim((string)($msg['sender_name'] ?? 'Unknown'));
+                $msgBody = (string)($msg['body'] ?? '');
+                $msgTime = $formatChatTime($msg['created_at'] ?? '');
+                $msgEdited = !empty($msg['edited_at']);
+                $isMine = ($currentUserId > 0 && $senderUserId === $currentUserId);
+                $canDelete = ($isMine || $isAdmin);
+                $reactions = is_array($msg['reactions'] ?? null) ? $msg['reactions'] : [];
+                $existingEmojiSet = [];
+                foreach ($reactions as $r) {
+                    if (is_array($r) && !empty($r['emoji'])) {
+                        $existingEmojiSet[(string)$r['emoji']] = true;
+                    }
+                }
+                $cardTone = $isMine
+                    ? 'bg-accent-container/30 border-accent-border/60 ml-auto'
+                    : 'bg-surface-sunken border-border-subtle mr-auto';
+            ?>
+              <article class="flex flex-col <?= $isMine ? 'items-end' : 'items-start' ?>"
+                       data-message-item="true"
+                       data-message-id="<?= $msgId ?>">
+                <div class="w-full max-w-2xl rounded-xl border px-3.5 py-2.5 <?= $cardTone ?>">
+                  <div class="flex items-center justify-between gap-3 mb-1">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="text-xs font-semibold text-text-primary truncate"><?= e($senderName) ?></span>
+                      <?php if ($msgTime !== ''): ?>
+                        <span class="text-xs text-text-muted tabular-nums shrink-0"><?= e($msgTime) ?></span>
+                      <?php endif; ?>
+                      <?php if ($msgEdited): ?>
+                        <span class="text-xs text-text-muted shrink-0">(edited)</span>
+                      <?php endif; ?>
+                    </div>
+                    <?php if ($canDelete && $msgId > 0): ?>
+                      <form method="post" action="/api/chat/messages/<?= $msgId ?>/delete" data-message-delete-form="<?= $msgId ?>" class="shrink-0">
+                        <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
+                        <?= Button::render('', [
+                            'type' => 'submit',
+                            'variant' => 'ghost',
+                            'size' => 'icon-sm',
+                            'dangerHover' => true,
+                            'icon' => Icon::render('trash-2', ['size' => 'xs']),
+                            'tooltip' => 'Delete message',
+                        ]) ?>
+                      </form>
+                    <?php endif; ?>
+                  </div>
+
+                  <p class="text-sm text-text-primary whitespace-pre-wrap break-words leading-relaxed"><?= e($msgBody) ?></p>
+
+                  <?php if ($msgId > 0): ?>
+                    <div class="flex flex-wrap items-center gap-1.5 mt-2" data-message-reactions="<?= $msgId ?>">
+                      <?php foreach ($reactions as $reaction):
+                          if (!is_array($reaction)) {
+                              continue;
+                          }
+                          $emoji = (string)($reaction['emoji'] ?? '');
+                          $count = (int)($reaction['count'] ?? 0);
+                          $reactedByMe = !empty($reaction['reacted_by_me']);
+                          if ($emoji === '' || $count <= 0) {
+                              continue;
+                          }
+                      ?>
+                        <form method="post" action="/api/chat/messages/<?= $msgId ?>/react" data-react-form="true" data-message-id="<?= $msgId ?>" data-emoji="<?= e($emoji) ?>" class="inline-flex">
+                          <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
+                          <input type="hidden" name="emoji" value="<?= e($emoji) ?>">
+                          <?= Button::render($emoji . ' ' . $count, [
+                              'type' => 'submit',
+                              'variant' => $reactedByMe ? 'tonal' : 'secondary',
+                              'size' => 'xs',
+                              'pill' => true,
+                              'tooltip' => $reactedByMe ? 'Remove reaction' : 'React with ' . $emoji,
+                          ]) ?>
+                        </form>
+                      <?php endforeach; ?>
+
+                      <?php foreach ($quickEmojis as $qEmoji):
+                          if (isset($existingEmojiSet[$qEmoji])) {
+                              continue;
+                          }
+                      ?>
+                        <form method="post" action="/api/chat/messages/<?= $msgId ?>/react" data-react-form="true" data-message-id="<?= $msgId ?>" data-emoji="<?= e($qEmoji) ?>" class="inline-flex">
+                          <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
+                          <input type="hidden" name="emoji" value="<?= e($qEmoji) ?>">
+                          <?= Button::render($qEmoji, [
+                              'type' => 'submit',
+                              'variant' => 'ghost',
+                              'size' => 'xs',
+                              'pill' => true,
+                              'class' => 'opacity-65 hover:opacity-100',
+                              'tooltip' => 'React with ' . $qEmoji,
+                          ]) ?>
+                        </form>
+                      <?php endforeach; ?>
+                    </div>
+                  <?php endif; ?>
+                </div>
+              </article>
+            <?php endforeach; ?>
+          <?php endif; ?>
+        </div>
+
+        <!-- Bottom Composer -->
+        <div class="border-t border-border-subtle bg-surface-sunken/40 p-3.5 shrink-0">
+          <form id="chat-composer-form"
+                method="post"
+                action="/api/chat/threads/<?= $activeThreadId ?>/messages"
+                class="flex flex-col gap-2.5">
+            <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
+            <?= Textarea::render('body', [
+                'id' => 'chat-composer-input',
+                'rows' => 2,
+                'placeholder' => 'Write a message... (Ctrl+Enter to send)',
+                'required' => true,
+                'class' => 'min-h-[60px] resize-none',
+            ]) ?>
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <?php if ($composerActions !== []): ?>
+                  <div data-slot="chat-composer-actions" class="flex flex-wrap items-center gap-2">
+                    <?php foreach ($composerActions as $action):
+                        if (!is_array($action)) {
+                            continue;
+                        }
+                        $actId = trim((string)($action['id'] ?? ''));
+                        $actLabel = trim((string)($action['label'] ?? ''));
+                        if ($actLabel === '') {
+                            continue;
+                        }
+                    ?>
+                      <?= Button::render($actLabel, [
+                          'type' => 'button',
+                          'variant' => 'tonal',
+                          'size' => 'sm',
+                          'icon' => Icon::render('sliders-horizontal', ['size' => 'xs']),
+                          'attributes' => 'data-chat-composer-action="' . e($actId) . '" data-chat-action-label="' . e($actLabel) . '" data-chat-thread-id="' . $activeThreadId . '"',
+                      ]) ?>
+                    <?php endforeach; ?>
+                  </div>
+                <?php endif; ?>
+                <span id="chat-composer-error" class="hidden text-xs font-medium text-status-danger" role="alert"></span>
+              </div>
+
+              <?= Button::render('Send', [
+                  'id' => 'chat-composer-submit',
+                  'type' => 'submit',
+                  'variant' => 'primary',
+                  'size' => 'sm',
+                  'icon' => Icon::render('check', ['size' => 'xs']),
+              ]) ?>
+            </div>
+          </form>
+        </div>
+      <?php endif; ?>
+    </section>
+  </div>
+  <template id="chat-trash-icon-tpl"><?= Icon::render('trash-2', ['size' => 'xs']) ?></template>
 </div>
+
+<?php
+// Slide-over Drawer 1: New Conversation (DM or Group).
+$groupCheckboxesHtml = '';
+if ($users !== []) {
+    $groupCheckboxesHtml .= '<div class="flex flex-col gap-2 max-h-64 overflow-y-auto rounded-xl border border-border-subtle bg-surface-sunken p-3">';
+    foreach ($users as $u) {
+        if (!is_array($u)) {
+            continue;
+        }
+        $uid = (int)($u['id'] ?? 0);
+        if ($uid <= 0) {
+            continue;
+        }
+        $uDisplay = trim((string)($u['display_name'] ?? ''));
+        $uUsername = trim((string)($u['username'] ?? ''));
+        $uLabel = $uDisplay !== '' ? $uDisplay : '@' . $uUsername;
+        $uDesc = $uUsername !== '' ? '@' . $uUsername : '';
+        $groupCheckboxesHtml .= Checkbox::render('member_ids[]', [
+            'id' => 'chat-group-member-' . $uid,
+            'value' => (string)$uid,
+            'label' => $uLabel,
+            'description' => $uDesc,
+            'disabled' => true,
+            'no_fallback' => true,
+            'attributes' => 'data-group-member-checkbox="true"',
+        ]);
+    }
+    $groupCheckboxesHtml .= '</div>';
+}
+
+$newDrawerContent = '<form id="chat-new-thread-form" method="post" action="/api/chat/threads" class="flex flex-col gap-4 pt-2">'
+    . '<input type="hidden" name="csrf_token" value="' . e($csrfToken) . '">'
+    . '<div class="flex flex-col gap-1.5">'
+    . '<span class="text-xs font-semibold text-text-secondary">Conversation Type</span>'
+    . SegmentedControl::render('type', [
+        ['value' => 'dm', 'label' => 'Direct Message'],
+        ['value' => 'group', 'label' => 'Group Chat'],
+    ], 'dm', [
+        'id' => 'chat-new-type-control',
+        'size' => 'sm',
+    ])
+    . '</div>';
+
+if ($users === []) {
+    $newDrawerContent .= Alert::render([
+        'variant' => 'info',
+        'compact' => true,
+        'description' => 'No other available users were found. Create additional user accounts or check your block list to start a conversation.',
+    ]);
+} else {
+    $newDrawerContent .= '<div id="chat-new-dm-section" class="flex flex-col gap-3">'
+        . NativeSelect::render('member_ids[]', [
+            'id' => 'chat-dm-user-select',
+            'label' => 'Recipient',
+            'placeholder' => 'Select a person...',
+            'options' => $dmUserOptions,
+        ])
+        . '</div>'
+        . '<div id="chat-new-group-section" class="hidden flex flex-col gap-3">'
+        . Input::render('title', [
+            'id' => 'chat-group-title',
+            'label' => 'Group Name',
+            'placeholder' => 'e.g. Family, Project Alpha',
+            'disabled' => true,
+        ])
+        . '<div class="flex flex-col gap-1.5">'
+        . '<span class="text-xs font-semibold text-text-secondary">Members</span>'
+        . $groupCheckboxesHtml
+        . '</div>'
+        . '</div>';
+}
+
+$newDrawerContent .= '<p id="chat-new-error" class="hidden text-xs font-medium text-status-danger" role="alert"></p>'
+    . '</form>';
+
+$newDrawerFooter = Button::render('Cancel', [
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'attributes' => 'data-dialog-close="true"',
+    ])
+    . Button::render('Start Conversation', [
+        'id' => 'chat-new-submit-btn',
+        'type' => 'submit',
+        'variant' => 'primary',
+        'size' => 'sm',
+        'disabled' => ($users === []),
+        'icon' => Icon::render('plus', ['size' => 'xs']),
+        'attributes' => 'form="chat-new-thread-form"',
+    ]);
+
+echo Drawer::render([
+    'id' => 'chat-new-drawer',
+    'side' => 'right',
+    'title' => 'New Conversation',
+    'description' => 'Start a direct message or create a group chat',
+    'divided' => true,
+    'class' => 'sm:w-[440px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+    'content' => $newDrawerContent,
+    'footer' => $newDrawerFooter,
+]);
+
+// Slide-over Drawer 2: Chat Settings (Admin only; inline Cooee status lives here, never in header).
+if ($isAdmin) {
+    $cooeeDotState = $cooeeOnline ? 'online' : ($cooeeConfigured ? 'degraded' : 'offline');
+    $cooeeDotLabel = $cooeeOnline ? 'Online' : ($cooeeConfigured ? 'Configured (Offline)' : 'Not Configured');
+
+    $settingsStatusBlock = '<div class="rounded-xl border border-border-subtle bg-surface-sunken p-3.5 flex flex-col gap-2.5 mt-2">'
+        . '<div class="flex items-center justify-between gap-2">'
+        . '<span class="text-xs font-semibold text-text-secondary">Cooee Signaling</span>'
+        . StatusDot::render($cooeeDotState, ['size' => 'sm', 'label' => $cooeeDotLabel])
+        . '</div>'
+        . '<div class="flex items-center justify-between gap-2">'
+        . '<span class="text-xs font-semibold text-text-secondary">TURN Relay</span>'
+        . Chip::render($turnConfigured ? 'Configured' : 'Not Set', [
+            'variant' => $turnConfigured ? 'success' : 'secondary',
+            'size' => 'sm',
+        ])
+        . '</div>'
+        . '<p class="text-xs text-text-muted leading-relaxed">Configure a Cooee WebSocket endpoint and optional TURN relay to enable voice and video calling.</p>'
+        . '</div>';
+
+    $settingsDrawerContent = $settingsStatusBlock
+        . '<form id="chat-settings-form" method="post" action="/admin/chat/settings" class="flex flex-col gap-4 pt-4">'
+        . '<input type="hidden" name="csrf_token" value="' . e($csrfToken) . '">'
+        . '<div class="flex flex-col gap-1">'
+        . Input::render('chat_cooee_url', [
+            'id' => 'chat-setting-cooee-url',
+            'type' => 'url',
+            'label' => 'Cooee Signaling URL',
+            'placeholder' => 'wss://chat.example.com:8085',
+            'value' => $cooeeWsUrl,
+        ])
+        . '<p class="text-xs text-text-muted">WebSocket signaling URL (ws:// or wss://) used for WebRTC call negotiation.</p>'
+        . '</div>'
+        . '<div class="flex flex-col gap-1">'
+        . Input::render('chat_turn_url', [
+            'id' => 'chat-setting-turn-url',
+            'type' => 'text',
+            'label' => 'TURN Server URL',
+            'placeholder' => 'turn:turn.example.com:3478',
+            'value' => $turnUrl,
+        ])
+        . '<p class="text-xs text-text-muted">Optional TURN/STUN relay endpoint for restrictive NAT networks.</p>'
+        . '</div>'
+        . '<div class="flex flex-col gap-1">'
+        . Input::render('chat_turn_secret', [
+            'id' => 'chat-setting-turn-secret',
+            'type' => 'password',
+            'password_toggle' => true,
+            'label' => 'TURN Shared Secret',
+            'placeholder' => $turnConfigured ? 'Saved (leave blank to keep current secret)' : 'Enter TURN shared secret',
+            'value' => '',
+        ])
+        . '<p class="text-xs text-text-muted">Stored encrypted. Leave blank to keep the existing secret unchanged.</p>'
+        . '</div>'
+        . '<p id="chat-settings-error" class="hidden text-xs font-medium text-status-danger" role="alert"></p>'
+        . '</form>';
+
+    $settingsDrawerFooter = Button::render('Cancel', [
+            'variant' => 'secondary',
+            'size' => 'sm',
+            'attributes' => 'data-dialog-close="true"',
+        ])
+        . Button::render('Save Settings', [
+            'id' => 'chat-settings-submit-btn',
+            'type' => 'submit',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'icon' => Icon::render('check', ['size' => 'xs']),
+            'attributes' => 'form="chat-settings-form"',
+        ]);
+
+    echo Drawer::render([
+        'id' => 'chat-settings-drawer',
+        'side' => 'right',
+        'title' => 'Chat Settings',
+        'description' => 'Configure Cooee WebSocket signaling and TURN credentials',
+        'divided' => true,
+        'class' => 'sm:w-[440px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+        'content' => $settingsDrawerContent,
+        'footer' => $settingsDrawerFooter,
+    ]);
+}
+?>
+
+<script nonce="<?= e(csp_nonce()) ?>">
+(function () {
+  'use strict';
+
+  const root = document.getElementById('chat-workspace-root');
+  if (!root) return;
+
+  let state = {};
+  try {
+    state = JSON.parse(root.getAttribute('data-chat-state') || '{}');
+  } catch (_err) {
+    return;
+  }
+
+  const csrfToken = String(state.csrfToken || '');
+  const currentUserId = Number(state.currentUserId || 0);
+  const isAdmin = Boolean(state.isAdmin);
+  const activeThreadId = Number(state.activeThreadId || 0);
+  const quickEmojis = Array.isArray(state.quickEmojis) ? state.quickEmojis : ['👍', '❤️', '😂', '🎉'];
+  let lastMessageId = Number(state.lastMessageId || 0);
+
+  const threadSearchInput = document.getElementById('chat-thread-search');
+  const threadSearchEmpty = document.getElementById('chat-thread-search-empty');
+  const timelineEl = document.getElementById('chat-message-timeline');
+  const composerForm = document.getElementById('chat-composer-form');
+  const composerInput = document.getElementById('chat-composer-input');
+  const composerSubmit = document.getElementById('chat-composer-submit');
+  const composerError = document.getElementById('chat-composer-error');
+  const refreshBtn = document.getElementById('chat-refresh-btn');
+
+  const callBanner = document.getElementById('chat-active-call-banner');
+  const callLabelEl = document.getElementById('chat-active-call-label');
+  const callRoomEl = document.getElementById('chat-active-call-room');
+  const endCallBtn = document.getElementById('chat-end-call-btn');
+
+  const newDrawer = document.getElementById('chat-new-drawer');
+  const newForm = document.getElementById('chat-new-thread-form');
+  const newTypeControl = document.getElementById('chat-new-type-control');
+  const dmSection = document.getElementById('chat-new-dm-section');
+  const dmSelect = document.getElementById('chat-dm-user-select');
+  const groupSection = document.getElementById('chat-new-group-section');
+  const groupTitleInput = document.getElementById('chat-group-title');
+  const newErrorEl = document.getElementById('chat-new-error');
+  const newSubmitBtn = document.getElementById('chat-new-submit-btn');
+
+  const settingsDrawer = document.getElementById('chat-settings-drawer');
+  const settingsForm = document.getElementById('chat-settings-form');
+  const settingsErrorEl = document.getElementById('chat-settings-error');
+  const settingsSubmitBtn = document.getElementById('chat-settings-submit-btn');
+
+  function notify(message, type) {
+    if (typeof window.showToast === 'function' && message) {
+      window.showToast(message, type || 'success', { duration: type === 'error' ? 4 : 2.5 });
+    }
+  }
+
+  function showError(el, message) {
+    if (!el) return;
+    el.textContent = message || '';
+    el.classList.toggle('hidden', !message);
+  }
+
+  async function apiRequest(url, method, payload) {
+    const opts = {
+      method: method || 'GET',
+      headers: {
+        'Accept': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-Token': csrfToken,
+      },
+      credentials: 'same-origin',
+    };
+    if (method && method !== 'GET') {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(Object.assign({ csrf_token: csrfToken }, payload || {}));
+    }
+    const resp = await fetch(url, opts);
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_err) {
+      data = {};
+    }
+    if (!resp.ok || data.ok === false || data.error) {
+      throw new Error(data.error || data.message || ('Request failed (' + resp.status + ')'));
+    }
+    return data;
+  }
+
+  function formatShortTime(raw) {
+    if (!raw) return '';
+    const d = new Date(typeof raw === 'number' ? raw * 1000 : String(raw).replace(' ', 'T'));
+    if (isNaN(d.getTime())) return String(raw);
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) {
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    }
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+
+  function scrollTimelineToBottom(smooth) {
+    if (!timelineEl) return;
+    timelineEl.scrollTo({
+      top: timelineEl.scrollHeight,
+      behavior: smooth ? 'smooth' : 'auto',
+    });
+  }
+
+  function updateThreadPreview(threadId, previewText, createdAt) {
+    const previewEl = document.querySelector('[data-thread-preview="' + threadId + '"]');
+    if (previewEl && previewText) {
+      previewEl.textContent = previewText.length > 80 ? previewText.slice(0, 77) + '...' : previewText;
+    }
+    const timeEl = document.querySelector('[data-thread-time="' + threadId + '"]');
+    if (timeEl) {
+      timeEl.textContent = formatShortTime(createdAt || (Date.now() / 1000));
+    }
+  }
+
+  function renderReactionStrip(container, messageId, reactions) {
+    if (!container) return;
+    container.replaceChildren();
+    const list = Array.isArray(reactions) ? reactions : [];
+    const seen = new Set();
+
+    list.forEach(function (item) {
+      const emoji = String(item.emoji || '');
+      const count = Number(item.count || 0);
+      const reacted = Boolean(item.reacted_by_me);
+      if (!emoji || count <= 0) return;
+      seen.add(emoji);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-react-ajax', 'true');
+      btn.setAttribute('data-message-id', String(messageId));
+      btn.setAttribute('data-emoji', emoji);
+      btn.setAttribute('aria-pressed', reacted ? 'true' : 'false');
+      btn.className = reacted
+        ? 'inline-flex items-center justify-center h-7 px-2.5 rounded-full text-xs font-semibold border bg-accent-container text-on-accent-container border-accent-border cursor-pointer transition-colors'
+        : 'inline-flex items-center justify-center h-7 px-2.5 rounded-full text-xs font-semibold border bg-surface-elevated text-text-secondary border-border-subtle hover:text-text-primary cursor-pointer transition-colors';
+      btn.textContent = emoji + ' ' + count;
+      container.appendChild(btn);
+    });
+
+    quickEmojis.forEach(function (qEmoji) {
+      if (seen.has(qEmoji)) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-react-ajax', 'true');
+      btn.setAttribute('data-message-id', String(messageId));
+      btn.setAttribute('data-emoji', qEmoji);
+      btn.setAttribute('aria-label', 'React with ' + qEmoji);
+      btn.className = 'inline-flex items-center justify-center h-7 px-2 rounded-full text-xs text-text-secondary hover:text-text-primary hover:bg-surface-elevated opacity-65 hover:opacity-100 cursor-pointer transition-all';
+      btn.textContent = qEmoji;
+      container.appendChild(btn);
+    });
+  }
+
+  function buildMessageNode(msg) {
+    const msgId = Number(msg.id || 0);
+    const senderId = Number(msg.sender_user_id || 0);
+    const isMine = currentUserId > 0 && senderId === currentUserId;
+    const canDelete = isMine || isAdmin;
+
+    const article = document.createElement('article');
+    article.className = 'flex flex-col ' + (isMine ? 'items-end' : 'items-start');
+    article.setAttribute('data-message-item', 'true');
+    article.setAttribute('data-message-id', String(msgId));
+
+    const card = document.createElement('div');
+    card.className = 'w-full max-w-2xl rounded-xl border px-3.5 py-2.5 '
+      + (isMine ? 'bg-accent-container/30 border-accent-border/60 ml-auto' : 'bg-surface-sunken border-border-subtle mr-auto');
+
+    const header = document.createElement('div');
+    header.className = 'flex items-center justify-between gap-3 mb-1';
+
+    const meta = document.createElement('div');
+    meta.className = 'flex items-center gap-2 min-w-0';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'text-xs font-semibold text-text-primary truncate';
+    nameSpan.textContent = String(msg.sender_name || 'Unknown');
+    meta.appendChild(nameSpan);
+
+    const formattedTime = formatShortTime(msg.created_at);
+    if (formattedTime) {
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'text-xs text-text-muted tabular-nums shrink-0';
+      timeSpan.textContent = formattedTime;
+      meta.appendChild(timeSpan);
+    }
+
+    if (msg.edited_at) {
+      const editSpan = document.createElement('span');
+      editSpan.className = 'text-xs text-text-muted shrink-0';
+      editSpan.textContent = '(edited)';
+      meta.appendChild(editSpan);
+    }
+
+    header.appendChild(meta);
+
+    if (canDelete && msgId > 0) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.setAttribute('data-delete-ajax', String(msgId));
+      delBtn.setAttribute('aria-label', 'Delete message');
+      delBtn.setAttribute('data-tooltip', 'Delete message');
+      delBtn.className = 'inline-flex items-center justify-center h-8 w-8 rounded-xl text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer transition-colors shrink-0';
+      const trashTpl = document.getElementById('chat-trash-icon-tpl');
+      if (trashTpl && trashTpl.content) {
+        delBtn.appendChild(trashTpl.content.cloneNode(true));
+      } else {
+        delBtn.textContent = 'Delete';
+      }
+      header.appendChild(delBtn);
+    }
+
+    const bodyP = document.createElement('p');
+    bodyP.className = 'text-sm text-text-primary whitespace-pre-wrap break-words leading-relaxed';
+    bodyP.textContent = String(msg.body || '');
+
+    card.appendChild(header);
+    card.appendChild(bodyP);
+
+    if (msgId > 0) {
+      const reactBar = document.createElement('div');
+      reactBar.className = 'flex flex-wrap items-center gap-1.5 mt-2';
+      reactBar.setAttribute('data-message-reactions', String(msgId));
+      renderReactionStrip(reactBar, msgId, msg.reactions || []);
+      card.appendChild(reactBar);
+    }
+
+    article.appendChild(card);
+    return article;
+  }
+
+  function appendMessages(list) {
+    if (!timelineEl || !Array.isArray(list) || list.length === 0) return false;
+    const emptyEl = document.getElementById('chat-messages-empty');
+    let added = false;
+
+    list.forEach(function (msg) {
+      const msgId = Number(msg.id || 0);
+      if (msgId <= 0) return;
+      if (timelineEl.querySelector('[data-message-id="' + msgId + '"]')) {
+        if (msgId > lastMessageId) lastMessageId = msgId;
+        return;
+      }
+      if (emptyEl) emptyEl.remove();
+      timelineEl.appendChild(buildMessageNode(msg));
+      if (msgId > lastMessageId) lastMessageId = msgId;
+      updateThreadPreview(activeThreadId, String(msg.body || ''), msg.created_at);
+      added = true;
+    });
+
+    if (added) {
+      scrollTimelineToBottom(true);
+    }
+    return added;
+  }
+
+  function syncActiveCall(callInfo, signaling) {
+    if (!callBanner) return;
+    if (!callInfo || !callInfo.id) {
+      callBanner.classList.add('hidden');
+      callBanner.setAttribute('data-active-call-id', '');
+      return;
+    }
+    const callType = String(callInfo.call_type || 'audio');
+    const room = (signaling && signaling.room) ? String(signaling.room) : String(callInfo.room_id || '');
+    callBanner.setAttribute('data-active-call-id', String(callInfo.id));
+    if (callLabelEl) {
+      callLabelEl.textContent = (callType === 'video' ? 'Video' : 'Audio') + ' call active';
+    }
+    if (callRoomEl) {
+      callRoomEl.textContent = room ? ('Room: ' + room) : '';
+    }
+    callBanner.classList.remove('hidden');
+  }
+
+  // 1. Thread search filter.
+  if (threadSearchInput) {
+    const filterThreads = function () {
+      const query = String(threadSearchInput.value || '').trim().toLowerCase();
+      const rows = document.querySelectorAll('[data-thread-row="true"]');
+      let visibleCount = 0;
+      rows.forEach(function (row) {
+        const haystack = String(row.getAttribute('data-thread-search') || '');
+        const matches = query === '' || haystack.indexOf(query) !== -1;
+        row.classList.toggle('hidden', !matches);
+        if (matches) visibleCount++;
+      });
+      if (threadSearchEmpty) {
+        threadSearchEmpty.classList.toggle('hidden', visibleCount > 0 || rows.length === 0);
+      }
+    };
+    threadSearchInput.addEventListener('input', filterThreads);
+    const searchRoot = threadSearchInput.closest('[data-search-field-root="true"]');
+    if (searchRoot) {
+      const clearBtn = searchRoot.querySelector('[data-search-clear="true"]');
+      if (clearBtn) {
+        clearBtn.addEventListener('click', function () {
+          setTimeout(filterThreads, 0);
+        });
+      }
+    }
+  }
+
+  // 2. Initial timeline scroll + mark active thread read if unread.
+  if (timelineEl && activeThreadId > 0) {
+    scrollTimelineToBottom(false);
+    if (Number(state.activeUnreadCount || 0) > 0) {
+      apiRequest('/api/chat/threads/' + activeThreadId + '/read', 'POST', {})
+        .then(function () {
+          const badge = document.querySelector('[data-thread-unread="' + activeThreadId + '"]');
+          if (badge) badge.remove();
+        })
+        .catch(function () {});
+    }
+  }
+
+  // 3. Composer AJAX send + Ctrl/Cmd+Enter shortcut.
+  if (composerForm && composerInput && activeThreadId > 0) {
+    composerInput.addEventListener('keydown', function (ev) {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+        ev.preventDefault();
+        if (typeof composerForm.requestSubmit === 'function') {
+          composerForm.requestSubmit();
+        } else {
+          composerForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+        }
+      }
+    });
+
+    composerForm.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      const bodyText = String(composerInput.value || '').trim();
+      if (!bodyText) return;
+
+      showError(composerError, '');
+      if (composerSubmit) composerSubmit.disabled = true;
+
+      try {
+        const data = await apiRequest('/api/chat/threads/' + activeThreadId + '/messages', 'POST', { body: bodyText });
+        composerInput.value = '';
+        if (data.message) {
+          appendMessages([data.message]);
+        }
+        composerInput.focus();
+      } catch (err) {
+        showError(composerError, err.message || 'Unable to send message.');
+      } finally {
+        if (composerSubmit) composerSubmit.disabled = false;
+      }
+    });
+  }
+
+  // 4. Composer extension action buttons (e.g. overlays registered via chat.ui.composer_actions).
+  root.addEventListener('click', function (ev) {
+    const actionBtn = ev.target.closest('[data-chat-composer-action]');
+    if (!actionBtn) return;
+    const actionId = String(actionBtn.getAttribute('data-chat-composer-action') || '');
+    const actionLabel = String(actionBtn.getAttribute('data-chat-action-label') || actionId);
+    const threadId = Number(actionBtn.getAttribute('data-chat-thread-id') || activeThreadId);
+    const customEv = new CustomEvent('walkabout:chat:composer-action', {
+      cancelable: true,
+      bubbles: true,
+      detail: {
+        actionId: actionId,
+        label: actionLabel,
+        threadId: threadId,
+        composerInput: composerInput,
+        form: composerForm,
+      },
+    });
+    const handled = !document.dispatchEvent(customEv);
+    if (!handled && composerInput) {
+      composerInput.focus();
+      notify(actionLabel + ' selected for this thread.', 'info');
+    }
+  });
+
+  // 5. Reaction toggle & delete message delegation (supports both server-rendered forms and dynamic AJAX buttons).
+  if (timelineEl) {
+    const toggleReaction = async function (messageId, emoji) {
+      if (!messageId || !emoji) return;
+      try {
+        const data = await apiRequest('/api/chat/messages/' + messageId + '/react', 'POST', { emoji: emoji });
+        const container = timelineEl.querySelector('[data-message-reactions="' + messageId + '"]');
+        if (container && Array.isArray(data.reactions)) {
+          renderReactionStrip(container, messageId, data.reactions);
+        }
+      } catch (err) {
+        notify(err.message || 'Failed to update reaction.', 'error');
+      }
+    };
+
+    const deleteMessage = async function (messageId) {
+      if (!messageId) return;
+      try {
+        await apiRequest('/api/chat/messages/' + messageId + '/delete', 'POST', {});
+        const node = timelineEl.querySelector('[data-message-item="true"][data-message-id="' + messageId + '"]');
+        if (node) node.remove();
+        notify('Message deleted.', 'success');
+      } catch (err) {
+        notify(err.message || 'Failed to delete message.', 'error');
+      }
+    };
+
+    timelineEl.addEventListener('submit', function (ev) {
+      const reactForm = ev.target.closest('form[data-react-form="true"]');
+      if (reactForm) {
+        ev.preventDefault();
+        toggleReaction(Number(reactForm.getAttribute('data-message-id') || 0), String(reactForm.getAttribute('data-emoji') || ''));
+        return;
+      }
+      const delForm = ev.target.closest('form[data-message-delete-form]');
+      if (delForm) {
+        ev.preventDefault();
+        deleteMessage(Number(delForm.getAttribute('data-message-delete-form') || 0));
+      }
+    });
+
+    timelineEl.addEventListener('click', function (ev) {
+      const reactBtn = ev.target.closest('[data-react-ajax="true"]');
+      if (reactBtn) {
+        toggleReaction(Number(reactBtn.getAttribute('data-message-id') || 0), String(reactBtn.getAttribute('data-emoji') || ''));
+        return;
+      }
+      const delBtn = ev.target.closest('[data-delete-ajax]');
+      if (delBtn) {
+        deleteMessage(Number(delBtn.getAttribute('data-delete-ajax') || 0));
+      }
+    });
+  }
+
+  // 6. Lightweight polling + manual Refresh.
+  let pollInFlight = false;
+  async function pollMessages(manual) {
+    if (!activeThreadId || pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const data = await apiRequest('/api/chat/threads/' + activeThreadId + '/messages?after_id=' + encodeURIComponent(String(lastMessageId)), 'GET');
+      const added = appendMessages(data.messages || []);
+      if (Object.prototype.hasOwnProperty.call(data, 'active_call')) {
+        syncActiveCall(data.active_call, data.signaling || null);
+      }
+      if (added) {
+        apiRequest('/api/chat/threads/' + activeThreadId + '/read', 'POST', {}).catch(function () {});
+      }
+      if (manual) {
+        notify(added ? 'New messages loaded.' : 'Conversation is up to date.', 'info');
+      }
+    } catch (err) {
+      if (manual) notify(err.message || 'Unable to refresh messages.', 'error');
+    } finally {
+      pollInFlight = false;
+    }
+  }
+
+  if (refreshBtn && activeThreadId > 0) {
+    refreshBtn.addEventListener('click', function () {
+      pollMessages(true);
+    });
+  }
+
+  if (activeThreadId > 0) {
+    setInterval(function () {
+      if (document.visibilityState === 'visible') {
+        pollMessages(false);
+      }
+    }, 4000);
+  }
+
+  // 7. Audio / Video Call start & end handlers.
+  ['chat-call-audio-form', 'chat-call-video-form'].forEach(function (formId) {
+    const callForm = document.getElementById(formId);
+    if (!callForm) return;
+    callForm.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      const typeInput = callForm.querySelector('input[name="call_type"]');
+      const callType = typeInput ? String(typeInput.value || 'audio') : 'audio';
+      try {
+        const data = await apiRequest('/api/calls/start', 'POST', {
+          thread_id: activeThreadId,
+          call_type: callType,
+        });
+        syncActiveCall(data.call || null, data.signaling || null);
+        notify((callType === 'video' ? 'Video' : 'Audio') + ' call started.', 'success');
+      } catch (err) {
+        notify(err.message || 'Unable to start call.', 'error');
+      }
+    });
+  });
+
+  if (endCallBtn && callBanner) {
+    endCallBtn.addEventListener('click', async function () {
+      const callId = Number(callBanner.getAttribute('data-active-call-id') || 0);
+      if (!callId) {
+        syncActiveCall(null, null);
+        return;
+      }
+      try {
+        await apiRequest('/api/calls/' + callId + '/end', 'POST', {});
+        syncActiveCall(null, null);
+        notify('Call ended.', 'info');
+      } catch (err) {
+        notify(err.message || 'Unable to end call.', 'error');
+      }
+    });
+  }
+
+  // 8. New Conversation Drawer mode toggle + AJAX create.
+  function syncNewThreadMode(mode) {
+    const isGroup = mode === 'group';
+    if (dmSection) dmSection.classList.toggle('hidden', isGroup);
+    if (groupSection) groupSection.classList.toggle('hidden', !isGroup);
+    if (dmSelect) dmSelect.disabled = isGroup;
+    if (groupTitleInput) groupTitleInput.disabled = !isGroup;
+    document.querySelectorAll('[data-group-member-checkbox="true"]').forEach(function (cb) {
+      cb.disabled = !isGroup;
+    });
+    showError(newErrorEl, '');
+  }
+
+  if (newTypeControl) {
+    newTypeControl.addEventListener('click', function (ev) {
+      const item = ev.target.closest('.ui-segmented-item');
+      if (!item) return;
+      syncNewThreadMode(String(item.getAttribute('data-value') || 'dm'));
+    });
+    const hiddenTypeInput = newTypeControl.querySelector('.ui-segmented-input');
+    if (hiddenTypeInput) {
+      hiddenTypeInput.addEventListener('change', function () {
+        syncNewThreadMode(String(hiddenTypeInput.value || 'dm'));
+      });
+    }
+  }
+
+  if (newDrawer) {
+    document.addEventListener('click', function (ev) {
+      const trigger = ev.target.closest('[data-dialog-trigger="chat-new-drawer"]');
+      if (trigger) {
+        setTimeout(function () {
+          window.dispatchEvent(new Event('resize'));
+        }, 30);
+      }
+    });
+  }
+
+  if (newForm) {
+    newForm.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      showError(newErrorEl, '');
+
+      const typeInput = newForm.querySelector('input[name="type"]');
+      const mode = typeInput ? String(typeInput.value || 'dm') : 'dm';
+      let memberIds = [];
+      let title = '';
+
+      if (mode === 'group') {
+        title = groupTitleInput ? String(groupTitleInput.value || '').trim() : '';
+        document.querySelectorAll('[data-group-member-checkbox="true"]:checked').forEach(function (cb) {
+          const idNum = Number(cb.value || 0);
+          if (idNum > 0) memberIds.push(idNum);
+        });
+        if (!title) {
+          showError(newErrorEl, 'Please enter a group name.');
+          return;
+        }
+        if (memberIds.length === 0) {
+          showError(newErrorEl, 'Select at least one member for the group.');
+          return;
+        }
+      } else {
+        const selectedId = dmSelect ? Number(dmSelect.value || 0) : 0;
+        if (selectedId <= 0) {
+          showError(newErrorEl, 'Please select a person to message.');
+          return;
+        }
+        memberIds = [selectedId];
+      }
+
+      if (newSubmitBtn) newSubmitBtn.disabled = true;
+      try {
+        const data = await apiRequest('/api/chat/threads', 'POST', {
+          type: mode,
+          title: title,
+          member_ids: memberIds,
+        });
+        const createdId = data.thread && data.thread.id ? Number(data.thread.id) : 0;
+        if (newDrawer && typeof newDrawer.close === 'function') newDrawer.close();
+        if (createdId > 0) {
+          window.location.href = '/chat?thread=' + createdId;
+        } else {
+          window.location.reload();
+        }
+      } catch (err) {
+        showError(newErrorEl, err.message || 'Unable to start conversation.');
+      } finally {
+        if (newSubmitBtn) newSubmitBtn.disabled = false;
+      }
+    });
+  }
+
+  // 9. Admin Settings Drawer AJAX submit.
+  if (settingsForm) {
+    settingsForm.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      showError(settingsErrorEl, '');
+      if (settingsSubmitBtn) settingsSubmitBtn.disabled = true;
+
+      const cooeeInput = document.getElementById('chat-setting-cooee-url');
+      const turnUrlInput = document.getElementById('chat-setting-turn-url');
+      const turnSecretInput = document.getElementById('chat-setting-turn-secret');
+
+      try {
+        await apiRequest('/admin/chat/settings', 'POST', {
+          chat_cooee_url: cooeeInput ? String(cooeeInput.value || '').trim() : '',
+          chat_turn_url: turnUrlInput ? String(turnUrlInput.value || '').trim() : '',
+          chat_turn_secret: turnSecretInput ? String(turnSecretInput.value || '') : '',
+        });
+        if (settingsDrawer && typeof settingsDrawer.close === 'function') settingsDrawer.close();
+        notify('Chat settings saved.', 'success');
+        setTimeout(function () {
+          window.location.reload();
+        }, 400);
+      } catch (err) {
+        showError(settingsErrorEl, err.message || 'Unable to save settings.');
+      } finally {
+        if (settingsSubmitBtn) settingsSubmitBtn.disabled = false;
+      }
+    });
+  }
+})();
+</script>

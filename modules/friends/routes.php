@@ -2,13 +2,18 @@
 
 declare(strict_types=1);
 
-use App\Core\ModuleRegistry;
 use App\Core\Router;
-use App\Core\View;
+use WalkaboutExt\Friends\FriendsController;
 
-Router::get('/friends', static function (): void {
-    View::render('@ext:friends/index', [
-        'title' => 'Friends',
-        'chatActive' => ModuleRegistry::isActive('chat'),
-    ]);
-}, ['auth']);
+// All Friends routes require authentication; granular `use_friends` privilege
+// (admins always allowed) and POST CSRF checks are enforced in FriendsController.
+Router::get('/friends', [FriendsController::class, 'index'], ['auth']);
+
+Router::get('/api/friends/search', [FriendsController::class, 'search'], ['auth']);
+Router::post('/api/friends/request', [FriendsController::class, 'sendRequest'], ['auth']);
+Router::post('/api/friends/accept', [FriendsController::class, 'acceptRequest'], ['auth']);
+Router::post('/api/friends/decline', [FriendsController::class, 'declineRequest'], ['auth']);
+Router::post('/api/friends/cancel', [FriendsController::class, 'cancelRequest'], ['auth']);
+Router::post('/api/friends/remove', [FriendsController::class, 'removeFriend'], ['auth']);
+Router::post('/api/friends/block', [FriendsController::class, 'blockUser'], ['auth']);
+Router::post('/api/friends/unblock', [FriendsController::class, 'unblockUser'], ['auth']);

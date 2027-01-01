@@ -2,14 +2,14 @@
   "slug": "reader",
   "name": "Reader",
   "version": "0.2.0",
-  "status": "preview",
+  "status": "stable",
   "license": "MIT",
   "enabled": true,
   "requires": {
     "core": ">=0.3.0",
     "php_extensions": ["pdo", "curl"],
     "extensions": [],
-    "bins": ["tucker"]
+    "bins": []
   },
   "provision": {
     "local_platforms": ["linux", "windows"],
@@ -17,7 +17,7 @@
     "gtfo_packages": ["tucker"]
   },
   "uninstall": {
-    "tables": ["reader_items", "reader_subscriptions", "reader_sources"],
+    "tables": ["reader_item_states", "reader_items", "reader_subscriptions", "reader_sources"],
     "config_files": [],
     "setting_prefixes": ["reader_"],
     "storage_paths": [],
@@ -26,7 +26,7 @@
   "schedules": [
     {
       "id": "poll-feeds",
-      "description": "Poll subscribed RSS, Atom, and JSON feeds via tucker",
+      "description": "Poll subscribed RSS, Atom, and JSON feeds via tucker or PHP fallback",
       "interval_seconds": 900,
       "handler": "tasks/poll_feeds.php"
     }
@@ -39,6 +39,7 @@
   "cli": "cli.php",
   "migrations_dir": "migrations",
   "setup_command": "walkabout reader status",
+  "nav_url": "/reader",
   "menu": {
     "section": "main",
     "folder": "",
@@ -47,10 +48,34 @@
   "module": {
     "slug": "reader",
     "name": "Reader",
-    "description": "RSS, Atom, and JSON feed reader with folders, stars, and optional Rust feed fetcher.",
+    "description": "RSS, Atom, and JSON feed reader with folders, stars, OPML sync, and optional tucker Rust fetcher.",
     "category": "productivity",
+    "nav_url": "/reader",
     "route_prefixes": ["/reader", "/api/v1/reader"],
-    "privileges": ["reader_use", "reader_admin"],
+    "privileges": [
+      {
+        "slug": "reader_use",
+        "name": "Use Reader",
+        "description": "Subscribe to feeds, organize folders, read and star items, and import or export OPML."
+      },
+      {
+        "slug": "reader_admin",
+        "name": "Manage Reader",
+        "description": "Run global feed polling and manage Reader operations."
+      }
+    ],
+    "privilege_specs": [
+      {
+        "slug": "reader_use",
+        "name": "Use Reader",
+        "description": "Subscribe to feeds, organize folders, read and star items, and import or export OPML."
+      },
+      {
+        "slug": "reader_admin",
+        "name": "Manage Reader",
+        "description": "Run global feed polling and manage Reader operations."
+      }
+    ],
     "sort_order": 40
   }
 }

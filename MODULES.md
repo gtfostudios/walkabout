@@ -6,29 +6,20 @@ All first-party public modules below are dual-licensed under [MIT](LICENSE-MIT) 
 
 ---
 
-## Stable Modules (`modules-v0.2.1`)
+## Stable Modules (`modules-v0.2.2`)
 
-Stable modules appear by default in `walkabout init`, `walkabout module search`, and `/admin/modules?tab=available`.
+All six first-party public modules are stable and appear by default in `walkabout init`, `walkabout module search`, and `/admin/modules?tab=available`.
 
 | Module | Version | Category | Prerequisites | Setup Command | Summary |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`vpn`** | `0.2.0` | Security | [`walkabout-vpn`](https://github.com/gtfostudios/walkabout-vpn) daemon (local Unix socket / Windows Named Pipe, or remote HA HTTPS gateways) | `walkabout vpn setup` | Self-service WireGuard VPN peer provisioning with pure-PHP SVG QR codes, Android Auto split-tunnel presets, multi-gateway HA fan-out, and automatic revocation on user/access removal. |
 | **`bunyip-dns`** | `0.2.0` | Infrastructure | [`bunyip-dns`](https://github.com/gtfostudios/bunyip-dns) daemon (standalone local node or remote Primary + Secondary HA nodes) | `walkabout bunyip-dns setup` | Live HA DNS query log, ad-blocking controls, blocklists, allow/deny rules, local DNS & CNAME records, DHCP leases/reservations, and automatic `vpn.peers_changed` WireGuard host sync. |
+| **`web-analytics`** | `0.2.0` | Infrastructure | Cloudflare Analytics Read API token | `walkabout web-analytics setup` | Cookie-free traffic, bandwidth, cache hit ratio, country breakdown, and threat metrics powered by Cloudflare GraphQL Analytics with encrypted token storage. |
+| **`friends`** | `0.2.0` | Social | None (Core only) | None | Friend requests, accepted contacts, user search, and bidirectional user blocking that integrates with `chat` when installed. |
+| **`reader`** | `0.2.0` | Productivity | Optional [`tucker`](https://github.com/gtfostudios/tucker) Rust feed CLI (falls back to built-in SSRF-safe PHP fetcher) | `walkabout reader status` | RSS 2.0, Atom, and JSON Feed reader with folders, unread counts, starred items, OPML import/export, and scheduled feed polling. |
+| **`chat`** | `0.2.0` | Communications | Optional [`cooee`](https://github.com/gtfostudios/cooee) signaling relay (falls back to HTTP polling) and optional TURN for voice/video | `walkabout chat setup-cooee` | Direct messaging, group chats, message reactions, and WebRTC voice/video calling with neutral `EventBus` hooks for companion extensions. |
 
----
-
-## Preview Modules (In Progress)
-
-Preview modules are hidden from default search output until their full Option 3 UI and end-to-end verification are complete. Inspect them anytime with `walkabout module search --include-preview`.
-
-| Module | Category | Prerequisites | Summary |
-| :--- | :--- | :--- | :--- |
-| **`chat`** | Communications | [`cooee`](https://github.com/gtfostudios/cooee) signaling relay; optional TURN for voice/video | Direct messaging, group chats, and WebRTC voice/video calls with neutral `EventBus` hooks. |
-| **`friends`** | Social | None (Core only) | Friend requests, user blocks, and social connections; integrates with `chat` when installed. |
-| **`reader`** | Productivity | [`tucker`](https://github.com/gtfostudios/tucker) Rust feed CLI | RSS, Atom, and JSON feed reader powered by the SSRF-safe `tucker` parser. |
-| **`web-analytics`** | Infrastructure | Cloudflare Analytics Read API token | Cookie-free traffic, cache hit ratio, and threat metrics via Cloudflare GraphQL Analytics. |
-
-A minimal starter template is also included in `modules/example/` for extension authors.
+A minimal starter template is also included in `modules/example/` for extension authors. Future in-progress modules use `"status": "preview"` and can be inspected with `walkabout module search --include-preview`.
 
 ---
 

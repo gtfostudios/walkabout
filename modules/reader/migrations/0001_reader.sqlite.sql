@@ -1,4 +1,4 @@
--- Walkabout Reader Module v0.1.0 (SQLite STRICT)
+-- Walkabout Reader Module v0.2.0 (SQLite STRICT)
 
 CREATE TABLE IF NOT EXISTS reader_sources (
     id INTEGER PRIMARY KEY,
@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS reader_subscriptions (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_reader_subs_user_source ON reader_subscriptions (user_id, source_id);
 CREATE INDEX IF NOT EXISTS idx_reader_subs_source_id ON reader_subscriptions (source_id);
+CREATE INDEX IF NOT EXISTS idx_reader_subs_user_folder ON reader_subscriptions (user_id, folder_name);
 
 CREATE TABLE IF NOT EXISTS reader_items (
     id INTEGER PRIMARY KEY,
@@ -38,3 +39,17 @@ CREATE TABLE IF NOT EXISTS reader_items (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_reader_items_source_guid ON reader_items (source_id, guid);
 CREATE INDEX IF NOT EXISTS idx_reader_items_source_published ON reader_items (source_id, published_at);
+
+CREATE TABLE IF NOT EXISTS reader_item_states (
+    user_id INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    is_starred INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, item_id),
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+    FOREIGN KEY (item_id) REFERENCES reader_items (id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_reader_states_item_id ON reader_item_states (item_id);
+CREATE INDEX IF NOT EXISTS idx_reader_states_user_read ON reader_item_states (user_id, is_read, item_id);
+CREATE INDEX IF NOT EXISTS idx_reader_states_user_starred ON reader_item_states (user_id, is_starred, item_id);

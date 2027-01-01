@@ -1,5 +1,813 @@
-<h1>Reader</h1>
-<div class="card">
-  <p>RSS, Atom, and JSON feed reader with folders and starred items.</p>
-  <p class="muted">User-Agent: <code>WalkaboutReader/1.0</code>. Run <code>walkabout reader status</code> to inspect feed sync.</p>
+<?php
+
+declare(strict_types=1);
+
+use App\Core\Auth;
+use App\Core\Components\Alert;
+use App\Core\Components\Button;
+use App\Core\Components\ButtonGroup;
+use App\Core\Components\Chip;
+use App\Core\Components\Drawer;
+use App\Core\Components\EmptyState;
+use App\Core\Components\Icon;
+use App\Core\Components\Input;
+use App\Core\Components\ModuleHeader;
+use App\Core\Components\NativeSelect;
+use App\Core\Components\SearchField;
+use App\Core\Components\Tabs;
+use App\Core\Components\Textarea;
+
+/**
+ * Walkabout Reader workspace (/reader).
+ * Option 3 hairline layout with view tabs, folder/source filters, inline sanitized excerpts,
+ * and a right-side Feeds & OPML drawer.
+ *
+ * @var bool $isAdmin
+ * @var bool $canAdmin
+ * @var string $csrfToken
+ * @var string $view
+ * @var array{view?: string, folder?: string, source_id?: int, q?: string, limit?: int, offset?: int} $filters
+ * @var array{unread?: int, starred?: int, all?: int} $counts
+ * @var list<array{name: string, feed_count: int, unread_count: int}> $folders
+ * @var list<array<string, mixed>> $feeds
+ * @var list<array<string, mixed>> $items
+ * @var bool $tuckerAvailable
+ */
+$isAdmin = isset($isAdmin) ? (bool)$isAdmin : Auth::isAdmin();
+$csrfToken = (string)($csrfToken ?? csrf_token());
+$validViews = ['unread', 'starred', 'all'];
+$view = isset($view) && in_array($view, $validViews, true) ? $view : 'unread';
+$filters = is_array($filters ?? null) ? $filters : [];
+$counts = is_array($counts ?? null) ? $counts : ['unread' => 0, 'starred' => 0, 'all' => 0];
+$folders = is_array($folders ?? null) ? $folders : [];
+$feeds = is_array($feeds ?? null) ? $feeds : [];
+$items = is_array($items ?? null) ? $items : [];
+$tuckerAvailable = !empty($tuckerAvailable);
+
+$filterFolder = trim((string)($filters['folder'] ?? ''));
+$filterSourceId = max(0, (int)($filters['source_id'] ?? 0));
+$filterQ = trim((string)($filters['q'] ?? ''));
+$hasActiveFilters = ($filterFolder !== '' || $filterSourceId > 0 || $filterQ !== '');
+
+$unreadCount = (int)($counts['unread'] ?? 0);
+$starredCount = (int)($counts['starred'] ?? 0);
+$allCount = (int)($counts['all'] ?? 0);
+$feedCount = count($feeds);
+
+$buildReaderUrl = static function (array $overrides = []) use ($view, $filterFolder, $filterSourceId, $filterQ): string {
+    $params = [
+        'view' => $overrides['view'] ?? $view,
+    ];
+    $folderVal = array_key_exists('folder', $overrides) ? (string)$overrides['folder'] : $filterFolder;
+    $sourceVal = array_key_exists('source', $overrides) ? (int)$overrides['source'] : $filterSourceId;
+    $qVal = array_key_exists('q', $overrides) ? (string)$overrides['q'] : $filterQ;
+    if ($folderVal !== '') {
+        $params['folder'] = $folderVal;
+    }
+    if ($sourceVal > 0) {
+        $params['source'] = $sourceVal;
+    }
+    if ($qVal !== '') {
+        $params['q'] = $qVal;
+    }
+    return '/reader?' . http_build_query($params);
+};
+
+// Top-right ModuleHeader icon-only joined action group (Privileges button is auto-added for admins by `module => 'reader'`).
+$headerAddBtn = Button::render('', [
+    'id' => 'reader-header-add-btn',
+    'type' => 'button',
+    'variant' => 'secondary',
+    'size' => 'icon-sm',
+    'icon' => Icon::render('plus', ['size' => 'sm']),
+    'tooltip' => "Add Feed\nSubscribe to a feed or import OPML",
+    'attributes' => 'data-reader-open-drawer="add"',
+]);
+$headerPollBtn = Button::render('', [
+    'id' => 'reader-header-poll-btn',
+    'type' => 'button',
+    'variant' => 'secondary',
+    'size' => 'icon-sm',
+    'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+    'tooltip' => "Poll Now\nFetch new articles from subscribed feeds",
+    'attributes' => 'data-reader-poll-now="true"',
+]);
+$headerActions = ButtonGroup::render([$headerAddBtn, $headerPollBtn], [
+    'variant' => 'joined',
+    'size' => 'sm',
+]);
+
+$folderOptions = ['' => 'All folders'];
+foreach ($folders as $fl) {
+    $flName = (string)($fl['name'] ?? '');
+    if ($flName === '') {
+        continue;
+    }
+    $flUnread = (int)($fl['unread_count'] ?? 0);
+    $folderOptions[$flName] = $flUnread > 0 ? "{$flName} ({$flUnread})" : $flName;
+}
+
+$sourceOptions = ['' => 'All feeds'];
+foreach ($feeds as $fd) {
+    $sid = (int)($fd['source_id'] ?? 0);
+    if ($sid <= 0) {
+        continue;
+    }
+    $label = (string)($fd['display_title'] ?? $fd['title'] ?? $fd['feed_url'] ?? 'Feed');
+    $fUnread = (int)($fd['unread_count'] ?? 0);
+    $sourceOptions[(string)$sid] = $fUnread > 0 ? "{$label} ({$fUnread})" : $label;
+}
+
+$clientState = [
+    'csrfToken' => $csrfToken,
+    'view' => $view,
+    'folder' => $filterFolder,
+    'sourceId' => $filterSourceId,
+    'unreadCount' => $unreadCount,
+    'starredCount' => $starredCount,
+    'allCount' => $allCount,
+];
+
+$viewTabs = [
+    [
+        'value' => 'unread',
+        'label' => 'Unread',
+        'href' => $buildReaderUrl(['view' => 'unread']),
+        'icon' => Icon::render('eye-off', ['size' => 'sm']),
+        'badge' => $unreadCount > 0 ? (string)$unreadCount : null,
+    ],
+    [
+        'value' => 'starred',
+        'label' => 'Starred',
+        'href' => $buildReaderUrl(['view' => 'starred']),
+        'icon' => Icon::render('check', ['size' => 'sm']),
+        'badge' => $starredCount > 0 ? (string)$starredCount : null,
+    ],
+    [
+        'value' => 'all',
+        'label' => 'All',
+        'href' => $buildReaderUrl(['view' => 'all']),
+        'icon' => Icon::render('file-text', ['size' => 'sm']),
+        'badge' => $allCount > 0 ? (string)$allCount : null,
+    ],
+];
+
+// Build Drawer HTML for Add Feed, Subscribed Feeds management, and OPML Import/Export.
+ob_start();
+?>
+<div class="space-y-6">
+  <section class="space-y-3">
+    <h2 class="text-sm font-semibold text-text-primary">Subscribe to a Feed</h2>
+    <form id="reader-subscribe-form" method="post" action="/api/v1/reader/subscribe" class="space-y-3">
+      <?= csrf_field() ?>
+      <?= Input::render('feed_url', [
+          'id' => 'reader-feed-url',
+          'label' => 'Feed URL',
+          'placeholder' => 'https://example.com/feed.xml',
+          'required' => true,
+      ]) ?>
+      <?= Input::render('folder', [
+          'id' => 'reader-feed-folder',
+          'label' => 'Folder (optional)',
+          'placeholder' => 'News, Engineering, Security',
+      ]) ?>
+      <?= Input::render('custom_title', [
+          'id' => 'reader-feed-custom-title',
+          'label' => 'Custom Title (optional)',
+          'placeholder' => 'Leave blank to use feed title',
+      ]) ?>
+      <div id="reader-subscribe-error" class="hidden text-xs text-status-danger" role="alert"></div>
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <?= Button::render('Subscribe', [
+            'id' => 'reader-subscribe-submit',
+            'type' => 'submit',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'icon' => Icon::render('plus', ['size' => 'sm']),
+        ]) ?>
+      </div>
+    </form>
+  </section>
+
+  <section class="space-y-3 pt-4 border-t border-border-subtle">
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-sm font-semibold text-text-primary">Subscribed Feeds (<?= $feedCount ?>)</h2>
+    </div>
+    <?php if ($feedCount === 0): ?>
+      <p class="text-xs text-text-muted">No subscriptions yet. Add an RSS, Atom, or JSON Feed URL above or import an OPML file below.</p>
+    <?php else: ?>
+      <div id="reader-feed-list" class="divide-y divide-border-subtle border border-border-subtle rounded-xl overflow-hidden">
+        <?php foreach ($feeds as $fd):
+            $sid = (int)($fd['source_id'] ?? 0);
+            $fTitle = (string)($fd['display_title'] ?? $fd['title'] ?? 'Feed');
+            $fFolder = trim((string)($fd['folder_name'] ?? ''));
+            $fUnread = (int)($fd['unread_count'] ?? 0);
+            $fFormat = strtoupper((string)($fd['format'] ?? 'rss'));
+            $fUrl = (string)($fd['feed_url'] ?? '');
+        ?>
+          <div class="flex items-center justify-between gap-3 px-3 py-2.5 bg-surface-raised/20" data-reader-feed-row="<?= $sid ?>">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2 min-w-0">
+                <a href="<?= e($buildReaderUrl(['source' => $sid, 'folder' => ''])) ?>" class="text-sm font-medium text-text-primary hover:underline truncate">
+                  <?= e($fTitle) ?>
+                </a>
+                <?php if ($fUnread > 0): ?>
+                  <?= Chip::render((string)$fUnread, ['variant' => 'secondary', 'size' => 'sm']) ?>
+                <?php endif; ?>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5 text-xs text-text-muted mt-0.5 truncate">
+                <?php if ($fFolder !== ''): ?>
+                  <span><?= e($fFolder) ?></span>
+                  <span aria-hidden="true">·</span>
+                <?php endif; ?>
+                <span><?= e($fFormat) ?></span>
+                <span aria-hidden="true">·</span>
+                <span class="truncate"><?= e($fUrl) ?></span>
+              </div>
+            </div>
+            <?= Button::render('', [
+                'type' => 'button',
+                'variant' => 'ghost',
+                'size' => 'icon-sm',
+                'icon' => Icon::render('trash-2', ['size' => 'sm']),
+                'tooltip' => "Unsubscribe\nRemove {$fTitle}",
+                'attributes' => 'data-reader-unsubscribe="' . $sid . '" data-feed-title="' . e($fTitle) . '"',
+            ]) ?>
+          </div>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+  </section>
+
+  <section class="space-y-3 pt-4 border-t border-border-subtle">
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-sm font-semibold text-text-primary">OPML 2.0 Import &amp; Export</h2>
+      <?= Button::render('Export OPML', [
+          'href' => '/api/v1/reader/opml/export',
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'icon' => Icon::render('file-text', ['size' => 'sm']),
+      ]) ?>
+    </div>
+    <form id="reader-opml-form" method="post" action="/api/v1/reader/opml/import" class="space-y-3">
+      <?= csrf_field() ?>
+      <?= Textarea::render('opml', [
+          'id' => 'reader-opml-input',
+          'label' => 'Paste OPML 2.0 XML',
+          'placeholder' => '<opml version="2.0"><body><outline text="Tech"><outline type="rss" text="Blog" xmlUrl="https://example.com/feed.xml" /></outline></body></opml>',
+          'rows' => 5,
+      ]) ?>
+      <div id="reader-opml-error" class="hidden text-xs text-status-danger" role="alert"></div>
+      <div class="flex items-center justify-end gap-2">
+        <?= Button::render('Import OPML', [
+            'id' => 'reader-opml-submit',
+            'type' => 'submit',
+            'variant' => 'secondary',
+            'size' => 'sm',
+            'icon' => Icon::render('plus', ['size' => 'sm']),
+        ]) ?>
+      </div>
+    </form>
+  </section>
 </div>
+<?php
+$drawerContent = (string)ob_get_clean();
+
+$drawerFooter = Button::render('Close', [
+    'type' => 'button',
+    'variant' => 'secondary',
+    'size' => 'sm',
+    'attributes' => 'data-close-dialog="reader-feeds-drawer"',
+]);
+
+$markAllDisabled = $unreadCount === 0;
+$markAllBtn = Button::render('Mark All Read', [
+    'id' => 'reader-mark-all-btn',
+    'type' => 'button',
+    'variant' => 'secondary',
+    'size' => 'sm',
+    'disabled' => $markAllDisabled,
+    'icon' => Icon::render('check', ['size' => 'sm']),
+    'attributes' => 'data-reader-mark-all-read="true"',
+]);
+$manageFeedsBtn = Button::render('Feeds & OPML', [
+    'type' => 'button',
+    'variant' => 'secondary',
+    'size' => 'sm',
+    'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+    'attributes' => 'data-reader-open-drawer="feeds"',
+]);
+$toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
+    'variant' => 'joined',
+    'size' => 'sm',
+]);
+?>
+
+<?= ModuleHeader::render([
+    'title' => 'Reader',
+    'subtitle' => 'RSS, Atom, and JSON feed reader',
+    'icon' => 'file-text',
+    'flush' => true,
+    'module' => 'reader',
+    'actions' => $headerActions,
+]) ?>
+
+<div id="reader-workspace-root"
+     class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-5"
+     data-reader-state="<?= e(json_encode($clientState, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}') ?>">
+
+  <?= Tabs::render($viewTabs, $view, ['variant' => 'line', 'compact' => true]) ?>
+
+  <!-- Compact Toolbar -->
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted min-w-0">
+      <?= Icon::render('file-text', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+      <span data-reader-unread-summary class="text-text-secondary font-medium tabular-nums">
+        <?= $unreadCount ?> unread
+      </span>
+      <span aria-hidden="true">·</span>
+      <span class="tabular-nums"><?= $feedCount ?> <?= $feedCount === 1 ? 'feed' : 'feeds' ?></span>
+      <span aria-hidden="true" class="hidden sm:inline">·</span>
+      <span class="hidden sm:inline text-text-muted">
+        Fetcher: <?= $tuckerAvailable ? 'tucker' : 'PHP fallback' ?>
+      </span>
+    </div>
+
+    <div class="flex items-center gap-2 ml-auto">
+      <?= $toolbarActions ?>
+    </div>
+  </div>
+
+  <!-- Filter Bar -->
+  <?php if ($feedCount > 0): ?>
+    <form method="get" action="/reader" class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+      <input type="hidden" name="view" value="<?= e($view) ?>">
+      <div class="md:col-span-3">
+        <?= NativeSelect::render('folder', [
+            'id' => 'reader-filter-folder',
+            'options' => $folderOptions,
+            'value' => $filterFolder,
+            'size' => 'sm',
+            'no_wrapper' => true,
+        ]) ?>
+      </div>
+      <div class="md:col-span-3">
+        <?= NativeSelect::render('source', [
+            'id' => 'reader-filter-source',
+            'options' => $sourceOptions,
+            'value' => $filterSourceId > 0 ? (string)$filterSourceId : '',
+            'size' => 'sm',
+            'no_wrapper' => true,
+        ]) ?>
+      </div>
+      <div class="md:col-span-4">
+        <?= SearchField::render('q', [
+            'id' => 'reader-filter-q',
+            'value' => $filterQ,
+            'placeholder' => 'Search titles and summaries...',
+            'size' => 'sm',
+        ]) ?>
+      </div>
+      <div class="md:col-span-2 flex items-center gap-2 justify-end">
+        <?= Button::render('Filter', [
+            'type' => 'submit',
+            'variant' => 'secondary',
+            'size' => 'sm',
+        ]) ?>
+        <?php if ($hasActiveFilters): ?>
+          <?= Button::render('Clear', [
+              'href' => '/reader?view=' . rawurlencode($view),
+              'variant' => 'ghost',
+              'size' => 'sm',
+          ]) ?>
+        <?php endif; ?>
+      </div>
+    </form>
+  <?php endif; ?>
+
+  <!-- Article Stream or Empty State -->
+  <?php if ($feedCount === 0): ?>
+    <?= EmptyState::render([
+        'icon' => 'globe',
+        'title' => 'No Feeds Subscribed Yet',
+        'description' => 'Subscribe to your favorite RSS, Atom, or JSON Feed 1.1 sites, or import an OPML 2.0 subscription list.',
+        'actions' => [
+            Button::render('Add Feed', [
+                'type' => 'button',
+                'variant' => 'primary',
+                'size' => 'sm',
+                'pill' => true,
+                'icon' => Icon::render('plus', ['size' => 'sm']),
+                'attributes' => 'data-reader-open-drawer="add"',
+            ]),
+        ],
+    ]) ?>
+  <?php elseif ($items === []): ?>
+    <?php
+      $emptyTitle = match ($view) {
+          'starred' => 'No Starred Items',
+          'unread' => $hasActiveFilters ? 'No Unread Matches' : 'All Caught Up',
+          default => 'No Matching Articles',
+      };
+      $emptyDesc = $hasActiveFilters
+          ? 'No items match your active folder, feed, or search filters.'
+          : ($view === 'unread'
+              ? 'You have read all items in your subscribed feeds. Poll now to check for fresh articles.'
+              : 'Star articles to keep them handy, or switch back to All items.');
+      $emptyActions = [];
+      if ($hasActiveFilters) {
+          $emptyActions[] = Button::render('Clear Filters', [
+              'href' => '/reader?view=' . rawurlencode($view),
+              'variant' => 'secondary',
+              'size' => 'sm',
+          ]);
+      } elseif ($view !== 'all') {
+          $emptyActions[] = Button::render('View All Items', [
+              'href' => $buildReaderUrl(['view' => 'all']),
+              'variant' => 'secondary',
+              'size' => 'sm',
+          ]);
+      }
+      $emptyActions[] = Button::render('Poll Now', [
+          'type' => 'button',
+          'variant' => 'primary',
+          'size' => 'sm',
+          'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+          'attributes' => 'data-reader-poll-now="true"',
+      ]);
+    ?>
+    <?= EmptyState::render([
+        'icon' => 'file-text',
+        'title' => $emptyTitle,
+        'description' => $emptyDesc,
+        'actions' => $emptyActions,
+    ]) ?>
+  <?php else: ?>
+    <div id="reader-item-list" class="border border-border-subtle rounded-xl divide-y divide-border-subtle bg-surface-raised/20 overflow-hidden">
+      <?php foreach ($items as $item):
+          $itemId = (int)($item['id'] ?? 0);
+          $itemTitle = (string)($item['title'] ?? 'Untitled');
+          $itemLink = trim((string)($item['link_url'] ?? ''));
+          $sourceTitle = (string)($item['source_title'] ?? 'Feed');
+          $itemFolder = trim((string)($item['folder_name'] ?? ''));
+          $publishedAt = (string)($item['published_at'] ?? '');
+          $excerpt = trim((string)($item['excerpt'] ?? ''));
+          $summaryHtml = trim((string)($item['summary'] ?? ''));
+          $isRead = !empty($item['is_read']);
+          $isStarred = !empty($item['is_starred']);
+          $readBtn = Button::render('', [
+              'type' => 'button',
+              'variant' => $isRead ? 'ghost' : 'secondary',
+              'size' => 'icon-sm',
+              'icon' => Icon::render($isRead ? 'eye-off' : 'eye', ['size' => 'sm']),
+              'tooltip' => $isRead ? "Mark Unread\nMove item back to Unread" : "Mark Read\nMark item as read",
+              'attributes' => 'data-reader-toggle-read="' . $itemId . '" data-next-read="' . ($isRead ? '0' : '1') . '"',
+          ]);
+          $starBtn = Button::render($isStarred ? 'Starred' : 'Star', [
+              'type' => 'button',
+              'variant' => $isStarred ? 'tonal' : 'ghost',
+              'size' => 'sm',
+              'attributes' => 'data-reader-toggle-star="' . $itemId . '" data-is-starred="' . ($isStarred ? '1' : '0') . '"',
+          ]);
+          $rowButtons = [$readBtn, $starBtn];
+          if ($itemLink !== '') {
+              $rowButtons[] = Button::render('', [
+                  'href' => $itemLink,
+                  'variant' => 'ghost',
+                  'size' => 'icon-sm',
+                  'icon' => Icon::render('external-link', ['size' => 'sm']),
+                  'tooltip' => "Open Original\nOpen article in a new tab",
+                  'attributes' => 'target="_blank" rel="noopener noreferrer"',
+              ]);
+          }
+          $rowActions = ButtonGroup::render($rowButtons, [
+              'variant' => 'joined',
+              'size' => 'sm',
+          ]);
+      ?>
+        <article class="px-4 py-3.5 sm:px-5 sm:py-4 transition-colors hover:bg-surface-hover/40 <?= $isRead ? 'opacity-75' : '' ?>"
+                 data-reader-item-row="<?= $itemId ?>"
+                 data-is-read="<?= $isRead ? '1' : '0' ?>"
+                 data-is-starred="<?= $isStarred ? '1' : '0' ?>">
+          <div class="flex flex-col md:flex-row md:items-start justify-between gap-3">
+            <div class="min-w-0 flex-1 space-y-1.5">
+              <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                <?= Chip::render($sourceTitle, ['variant' => 'secondary', 'size' => 'sm']) ?>
+                <?php if ($itemFolder !== ''): ?>
+                  <?= Chip::render($itemFolder, ['variant' => 'outline', 'size' => 'sm']) ?>
+                <?php endif; ?>
+                <?php if ($publishedAt !== ''): ?>
+                  <time datetime="<?= e($publishedAt) ?>" class="tabular-nums">
+                    <?= e(format_human_date($publishedAt)) ?>
+                  </time>
+                <?php endif; ?>
+              </div>
+
+              <h2 class="text-sm sm:text-base leading-snug <?= $isRead ? 'font-medium text-text-secondary' : 'font-semibold text-text-primary' ?>" data-reader-item-title>
+                <?php if ($itemLink !== ''): ?>
+                  <a href="<?= e($itemLink) ?>" target="_blank" rel="noopener noreferrer" class="hover:underline">
+                    <?= e($itemTitle) ?>
+                  </a>
+                <?php else: ?>
+                  <?= e($itemTitle) ?>
+                <?php endif; ?>
+              </h2>
+
+              <?php if ($excerpt !== ''): ?>
+                <p class="text-xs sm:text-sm text-text-secondary leading-relaxed">
+                  <?= e($excerpt) ?>
+                </p>
+              <?php endif; ?>
+
+              <?php if ($summaryHtml !== ''): ?>
+                <details class="pt-1">
+                  <summary class="text-xs font-medium text-text-muted hover:text-text-primary cursor-pointer select-none">
+                    Read sanitized excerpt
+                  </summary>
+                  <div class="mt-2 pt-2 border-t border-border-subtle text-sm text-text-secondary space-y-2 break-words">
+                    <?= $summaryHtml ?>
+                  </div>
+                </details>
+              <?php endif; ?>
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0 self-start">
+              <?= $rowActions ?>
+            </div>
+          </div>
+        </article>
+      <?php endforeach; ?>
+    </div>
+  <?php endif; ?>
+</div>
+
+<?= Drawer::render([
+    'id' => 'reader-feeds-drawer',
+    'side' => 'right',
+    'title' => 'Feeds & OPML',
+    'description' => 'Subscribe to RSS, Atom, or JSON feeds and manage OPML 2.0 imports or exports.',
+    'divided' => true,
+    'content' => $drawerContent,
+    'footer' => $drawerFooter,
+]) ?>
+
+<script nonce="<?= e(csp_nonce()) ?>">
+(function () {
+  const root = document.getElementById('reader-workspace-root');
+  if (!root) return;
+
+  let state = {};
+  try {
+    state = JSON.parse(root.getAttribute('data-reader-state') || '{}');
+  } catch (_err) {
+    state = {};
+  }
+
+  const csrfToken = String(state.csrfToken || '');
+  const drawer = document.getElementById('reader-feeds-drawer');
+  const unreadSummaryEl = root.querySelector('[data-reader-unread-summary]');
+  const subscribeForm = document.getElementById('reader-subscribe-form');
+  const subscribeError = document.getElementById('reader-subscribe-error');
+  const subscribeSubmit = document.getElementById('reader-subscribe-submit');
+  const opmlForm = document.getElementById('reader-opml-form');
+  const opmlError = document.getElementById('reader-opml-error');
+  const opmlSubmit = document.getElementById('reader-opml-submit');
+
+  function notify(message, type) {
+    if (typeof window.showToast === 'function' && message) {
+      window.showToast(message, type || 'success', { duration: type === 'error' ? 4 : 2.5 });
+    }
+  }
+
+  async function apiPost(url, payload) {
+    const body = Object.assign({ csrf_token: csrfToken }, payload || {});
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify(body),
+      credentials: 'same-origin',
+    });
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_err) {
+      data = {};
+    }
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || 'Request failed (' + resp.status + ')');
+    }
+    return data;
+  }
+
+  function updateUnreadSummary(counts) {
+    if (counts && typeof counts.unread === 'number' && unreadSummaryEl) {
+      unreadSummaryEl.textContent = String(counts.unread) + ' unread';
+    }
+  }
+
+  document.addEventListener('click', async function (event) {
+    const openDrawerBtn = event.target.closest('[data-reader-open-drawer]');
+    if (openDrawerBtn && drawer) {
+      if (typeof drawer.showModal === 'function') {
+        drawer.showModal();
+      }
+      if (openDrawerBtn.getAttribute('data-reader-open-drawer') === 'add') {
+        const urlInput = document.getElementById('reader-feed-url');
+        if (urlInput) urlInput.focus();
+      }
+      return;
+    }
+
+    const closeDrawerBtn = event.target.closest('[data-close-dialog="reader-feeds-drawer"]');
+    if (closeDrawerBtn && drawer && typeof drawer.close === 'function') {
+      drawer.close();
+      return;
+    }
+
+    const pollBtn = event.target.closest('[data-reader-poll-now]');
+    if (pollBtn && !pollBtn.disabled) {
+      pollBtn.disabled = true;
+      try {
+        const data = await apiPost('/api/v1/reader/poll', {});
+        const poll = data.poll || {};
+        notify('Polled ' + (poll.sources || 0) + ' feed(s), ' + (poll.items_added || 0) + ' new item(s).', 'success');
+        window.location.reload();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Feed poll failed.', 'error');
+      } finally {
+        pollBtn.disabled = false;
+      }
+      return;
+    }
+
+    const markAllBtn = event.target.closest('[data-reader-mark-all-read]');
+    if (markAllBtn && !markAllBtn.disabled) {
+      markAllBtn.disabled = true;
+      try {
+        const data = await apiPost('/api/v1/reader/mark-all-read', {
+          folder: state.folder || '',
+          source_id: state.sourceId || 0,
+        });
+        notify('Marked ' + (data.marked_read || 0) + ' item(s) as read.', 'success');
+        window.location.reload();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not mark items read.', 'error');
+        markAllBtn.disabled = false;
+      }
+      return;
+    }
+
+    const readBtn = event.target.closest('[data-reader-toggle-read]');
+    if (readBtn && !readBtn.disabled) {
+      const itemId = Number(readBtn.getAttribute('data-reader-toggle-read') || 0);
+      const nextRead = readBtn.getAttribute('data-next-read') === '1';
+      if (itemId <= 0) return;
+      readBtn.disabled = true;
+      try {
+        const data = await apiPost('/api/v1/reader/item/read', {
+          item_id: itemId,
+          is_read: nextRead,
+        });
+        updateUnreadSummary(data.counts);
+        const row = readBtn.closest('[data-reader-item-row]');
+        if (row) {
+          if (state.view === 'unread' && nextRead) {
+            row.remove();
+          } else {
+            row.setAttribute('data-is-read', nextRead ? '1' : '0');
+            row.classList.toggle('opacity-75', nextRead);
+            readBtn.setAttribute('data-next-read', nextRead ? '0' : '1');
+            const titleEl = row.querySelector('[data-reader-item-title]');
+            if (titleEl) {
+              titleEl.classList.toggle('font-semibold', !nextRead);
+              titleEl.classList.toggle('text-text-primary', !nextRead);
+              titleEl.classList.toggle('font-medium', nextRead);
+              titleEl.classList.toggle('text-text-secondary', nextRead);
+            }
+          }
+        }
+        notify(nextRead ? 'Marked as read.' : 'Marked as unread.', 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Failed to update read state.', 'error');
+      } finally {
+        readBtn.disabled = false;
+      }
+      return;
+    }
+
+    const starBtn = event.target.closest('[data-reader-toggle-star]');
+    if (starBtn && !starBtn.disabled) {
+      const itemId = Number(starBtn.getAttribute('data-reader-toggle-star') || 0);
+      if (itemId <= 0) return;
+      starBtn.disabled = true;
+      try {
+        const data = await apiPost('/api/v1/reader/item/star', { item_id: itemId });
+        const starred = Boolean(data.state && data.state.is_starred);
+        starBtn.setAttribute('data-is-starred', starred ? '1' : '0');
+        starBtn.textContent = starred ? 'Starred' : 'Star';
+        const row = starBtn.closest('[data-reader-item-row]');
+        if (row) {
+          row.setAttribute('data-is-starred', starred ? '1' : '0');
+          if (state.view === 'starred' && !starred) {
+            row.remove();
+          }
+        }
+        notify(starred ? 'Item starred.' : 'Star removed.', 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Failed to update star state.', 'error');
+      } finally {
+        starBtn.disabled = false;
+      }
+      return;
+    }
+
+    const unsubBtn = event.target.closest('[data-reader-unsubscribe]');
+    if (unsubBtn && !unsubBtn.disabled) {
+      const sourceId = Number(unsubBtn.getAttribute('data-reader-unsubscribe') || 0);
+      if (sourceId <= 0) return;
+      unsubBtn.disabled = true;
+      try {
+        await apiPost('/api/v1/reader/unsubscribe', { source_id: sourceId });
+        notify('Unsubscribed from feed.', 'success');
+        window.location.reload();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Unsubscribe failed.', 'error');
+        unsubBtn.disabled = false;
+      }
+    }
+  });
+
+  if (subscribeForm) {
+    subscribeForm.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      const urlInput = document.getElementById('reader-feed-url');
+      const folderInput = document.getElementById('reader-feed-folder');
+      const titleInput = document.getElementById('reader-feed-custom-title');
+      const feedUrl = urlInput ? urlInput.value.trim() : '';
+      if (!feedUrl) {
+        if (subscribeError) {
+          subscribeError.textContent = 'Please enter a valid http:// or https:// feed URL.';
+          subscribeError.classList.remove('hidden');
+        }
+        return;
+      }
+      if (subscribeError) subscribeError.classList.add('hidden');
+      if (subscribeSubmit) subscribeSubmit.disabled = true;
+
+      try {
+        const data = await apiPost('/api/v1/reader/subscribe', {
+          feed_url: feedUrl,
+          folder: folderInput ? folderInput.value.trim() : '',
+          custom_title: titleInput ? titleInput.value.trim() : '',
+        });
+        const sub = data.subscription || {};
+        notify('Subscribed to ' + (sub.title || feedUrl) + '.', 'success');
+        window.location.reload();
+      } catch (err) {
+        if (subscribeError) {
+          subscribeError.textContent = err instanceof Error ? err.message : 'Unable to subscribe to feed.';
+          subscribeError.classList.remove('hidden');
+        }
+      } finally {
+        if (subscribeSubmit) subscribeSubmit.disabled = false;
+      }
+    });
+  }
+
+  if (opmlForm) {
+    opmlForm.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      const opmlInput = document.getElementById('reader-opml-input');
+      const opml = opmlInput ? opmlInput.value.trim() : '';
+      if (!opml) {
+        if (opmlError) {
+          opmlError.textContent = 'Please paste OPML 2.0 XML content.';
+          opmlError.classList.remove('hidden');
+        }
+        return;
+      }
+      if (opmlError) opmlError.classList.add('hidden');
+      if (opmlSubmit) opmlSubmit.disabled = true;
+
+      try {
+        const data = await apiPost('/api/v1/reader/opml/import', { opml: opml });
+        const imp = data.import || {};
+        notify('Imported ' + (imp.imported || 0) + ' feed(s) (' + (imp.existing || 0) + ' existing).', 'success');
+        window.location.reload();
+      } catch (err) {
+        if (opmlError) {
+          opmlError.textContent = err instanceof Error ? err.message : 'OPML import failed.';
+          opmlError.classList.remove('hidden');
+        }
+      } finally {
+        if (opmlSubmit) opmlSubmit.disabled = false;
+      }
+    });
+  }
+})();
+</script>

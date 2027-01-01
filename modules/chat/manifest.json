@@ -2,19 +2,40 @@
   "slug": "chat",
   "name": "Chat",
   "version": "0.2.0",
-  "status": "preview",
+  "status": "stable",
+  "has_os_deps": true,
   "license": "MIT",
   "enabled": true,
   "requires": {
-    "core": ">=0.3.0",
-    "php_extensions": ["pdo"],
+    "core": ">=0.5.0",
+    "php_extensions": ["pdo", "json"],
     "extensions": [],
-    "bins": ["cooee"],
-    "services": ["cooee"]
+    "bins": {
+      "local": ["cooee"],
+      "remote": []
+    },
+    "services": {
+      "local": ["cooee"],
+      "remote": []
+    }
   },
   "provision": {
-    "local_platforms": ["linux"],
-    "remote_platforms": ["linux", "windows"],
+    "schema_version": 2,
+    "platforms": {
+      "linux": {
+        "local": "supported",
+        "remote": "supported",
+        "capabilities": ["messaging", "webrtc_signaling"]
+      },
+      "windows": {
+        "local": "unsupported",
+        "remote": "supported"
+      },
+      "macos": {
+        "local": "unsupported",
+        "remote": "supported"
+      }
+    },
     "gtfo_packages": ["cooee"],
     "capabilities": [
       {
@@ -52,9 +73,12 @@
   "bootstrap": "bootstrap.php",
   "routes": "routes.php",
   "views_dir": "views",
-  "cli": "cli.php",
   "migrations_dir": "migrations",
+  "cli": "cli.php",
   "setup_command": "walkabout chat setup-cooee",
+  "nav_url": "/chat",
+  "menu_section": "main",
+  "sort_order": 30,
   "menu": {
     "section": "main",
     "folder": "",
@@ -65,8 +89,32 @@
     "name": "Chat",
     "description": "Direct messaging, group chats, and WebRTC voice/video calling with extensible EventBus hooks.",
     "category": "communications",
-    "route_prefixes": ["/chat", "/api/chat", "/api/calls"],
-    "privileges": ["chat_use", "chat_calls"],
+    "nav_url": "/chat",
+    "route_prefixes": ["/chat", "/api/chat", "/api/calls", "/admin/chat"],
+    "privileges": [
+      {
+        "slug": "chat_use",
+        "name": "Use Chat",
+        "description": "Create and participate in direct messages and group chat threads."
+      },
+      {
+        "slug": "chat_calls",
+        "name": "Voice & Video Calls",
+        "description": "Initiate WebRTC audio and video calls in chat threads."
+      }
+    ],
+    "privilege_specs": [
+      {
+        "slug": "chat_use",
+        "name": "Use Chat",
+        "description": "Create and participate in direct messages and group chat threads."
+      },
+      {
+        "slug": "chat_calls",
+        "name": "Voice & Video Calls",
+        "description": "Initiate WebRTC audio and video calls in chat threads."
+      }
+    ],
     "sort_order": 30
   }
 }

@@ -2,7 +2,7 @@
   "slug": "friends",
   "name": "Friends",
   "version": "0.2.0",
-  "status": "preview",
+  "status": "stable",
   "license": "MIT",
   "enabled": true,
   "requires": {
@@ -28,6 +28,7 @@
   "routes": "routes.php",
   "views_dir": "views",
   "migrations_dir": "migrations",
+  "nav_url": "/friends",
   "menu": {
     "section": "main",
     "folder": "",
@@ -38,8 +39,15 @@
     "name": "Friends",
     "description": "Friend requests, user blocks, and social connections.",
     "category": "social",
+    "nav_url": "/friends",
     "route_prefixes": ["/friends", "/api/friends"],
-    "privileges": ["use_friends"],
+    "privileges": [
+      {
+        "slug": "use_friends",
+        "name": "Use Friends",
+        "description": "Send friend requests, manage accepted friends, search users, and block or unblock accounts."
+      }
+    ],
     "sort_order": 35
   }
 }

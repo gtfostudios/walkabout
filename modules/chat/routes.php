@@ -2,16 +2,23 @@
 
 declare(strict_types=1);
 
-use App\Core\EventBus;
 use App\Core\Router;
-use App\Core\View;
+use WalkaboutExt\Chat\ChatController;
 
-Router::get('/chat', static function (): void {
-    $composerActions = EventBus::apply('chat.ui.composer_actions', []);
-    $extraParticipants = EventBus::apply('chat.thread.participants', []);
-    View::render('@ext:chat/index', [
-        'title' => 'Chat',
-        'composerActions' => is_array($composerActions) ? $composerActions : [],
-        'extraParticipants' => is_array($extraParticipants) ? $extraParticipants : [],
-    ]);
-}, ['auth']);
+// All Chat routes require authentication; granular privilege checks
+// (`chat_use`, `chat_calls`, and admin for settings) plus CSRF checks on POSTs
+// are enforced inside ChatController.
+Router::get('/chat', [ChatController::class, 'index'], ['auth']);
+
+Router::get('/api/chat/threads', [ChatController::class, 'listThreads'], ['auth']);
+Router::post('/api/chat/threads', [ChatController::class, 'createThread'], ['auth']);
+Router::get('/api/chat/threads/{id}/messages', [ChatController::class, 'listMessages'], ['auth']);
+Router::post('/api/chat/threads/{id}/messages', [ChatController::class, 'sendMessage'], ['auth']);
+Router::post('/api/chat/messages/{id}/react', [ChatController::class, 'toggleReaction'], ['auth']);
+Router::post('/api/chat/messages/{id}/delete', [ChatController::class, 'deleteMessage'], ['auth']);
+Router::post('/api/chat/threads/{id}/read', [ChatController::class, 'markRead'], ['auth']);
+
+Router::post('/api/calls/start', [ChatController::class, 'startCall'], ['auth']);
+Router::post('/api/calls/{id}/end', [ChatController::class, 'endCall'], ['auth']);
+
+Router::post('/admin/chat/settings', [ChatController::class, 'saveSettings'], ['auth']);

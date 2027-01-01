@@ -1,10 +1,560 @@
-<?php /** @var bool $configured */ ?>
-<h1>Web Analytics</h1>
-<div class="card">
-  <p>Cookie-free traffic, cache hit ratio, and threat metrics powered by Cloudflare GraphQL Analytics.</p>
+<?php
+
+declare(strict_types=1);
+
+use App\Core\Auth;
+use App\Core\Components\Alert;
+use App\Core\Components\Button;
+use App\Core\Components\ButtonGroup;
+use App\Core\Components\Chip;
+use App\Core\Components\Drawer;
+use App\Core\Components\EmptyState;
+use App\Core\Components\Icon;
+use App\Core\Components\Input;
+use App\Core\Components\ModuleHeader;
+use App\Core\Components\SegmentedControl;
+use App\Core\Components\Stat;
+use App\Core\Components\Table;
+use App\Core\Components\Tabs;
+use App\Core\Format;
+
+/**
+ * Walkabout Web Analytics workspace (/admin/analytics).
+ * Option 3 hairline layout powered by Cloudflare GraphQL Analytics.
+ *
+ * @var bool $isAdmin
+ * @var bool $canAdmin
+ * @var bool $configured
+ * @var string $activeRange
+ * @var string $csrfToken
+ * @var array<string, mixed> $configState
+ * @var array<string, mixed>|null $summary
+ * @var string|null $error
+ */
+$isAdmin = isset($isAdmin) ? (bool)$isAdmin : Auth::isAdmin();
+$canAdmin = isset($canAdmin) ? (bool)$canAdmin : true;
+$configured = !empty($configured);
+$activeRange = in_array((string)($activeRange ?? '7d'), ['24h', '7d', '30d'], true)
+    ? (string)$activeRange
+    : '7d';
+$csrfToken = (string)($csrfToken ?? csrf_token());
+$configState = is_array($configState ?? null) ? $configState : [
+    'configured' => $configured,
+    'source' => 'none',
+    'zone_id' => '',
+    'zone_name' => '',
+    'has_token' => false,
+    'token_mask' => '',
+];
+$summary = is_array($summary ?? null) ? $summary : null;
+$error = isset($error) && is_string($error) ? trim($error) : '';
+
+$zoneId = (string)($configState['zone_id'] ?? '');
+$zoneName = (string)($configState['zone_name'] ?? '');
+$displayZone = $zoneName !== '' ? $zoneName : $zoneId;
+$hasToken = !empty($configState['has_token']);
+$tokenMask = (string)($configState['token_mask'] ?? '');
+$configSource = (string)($configState['source'] ?? 'none');
+
+// Top-right header action group: icon-only Refresh, Admin Privileges, and Settings drawer trigger.
+$headerButtons = [];
+$headerButtons[] = Button::render('', [
+    'type' => 'submit',
+    'variant' => 'secondary',
+    'size' => 'icon-sm',
+    'disabled' => !$configured,
+    'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+    'tooltip' => "Refresh Analytics\nBypass cache and fetch latest metrics",
+    'attributes' => 'form="wa-refresh-form"',
+]);
+if ($isAdmin) {
+    $headerButtons[] = Button::render('', [
+        'href' => '/admin/modules/web-analytics/access',
+        'variant' => 'secondary',
+        'size' => 'icon-sm',
+        'icon' => Icon::render('key-round', ['size' => 'sm']),
+        'tooltip' => "Access & Privileges\nManage who can access Web Analytics",
+    ]);
+}
+if ($canAdmin) {
+    $headerButtons[] = Button::render('', [
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'icon-sm',
+        'icon' => Icon::render('settings', ['size' => 'sm']),
+        'tooltip' => "Analytics Settings\nConfigure Cloudflare Zone ID and API token",
+        'attributes' => 'data-dialog-trigger="wa-settings-drawer"',
+    ]);
+}
+$headerActions = count($headerButtons) > 1
+    ? ButtonGroup::render($headerButtons, ['variant' => 'joined', 'size' => 'sm'])
+    : ($headerButtons[0] ?? '');
+
+$totals = is_array($summary['totals'] ?? null) ? $summary['totals'] : [];
+$statusBuckets = is_array($summary['status_buckets'] ?? null)
+    ? $summary['status_buckets']
+    : ['2xx' => 0, '3xx' => 0, '4xx' => 0, '5xx' => 0];
+$topPaths = is_array($summary['top_paths'] ?? null) ? $summary['top_paths'] : [];
+$topCountries = is_array($summary['top_countries'] ?? null) ? $summary['top_countries'] : [];
+$statusCodes = is_array($summary['status_codes'] ?? null) ? $summary['status_codes'] : [];
+$series = is_array($summary['series'] ?? null) ? $summary['series'] : [];
+
+$totalRequests = (int)($totals['requests'] ?? 0);
+$cachedRequests = (int)($totals['cached_requests'] ?? 0);
+$cacheHitPct = (float)($totals['cache_hit_pct'] ?? 0.0);
+$totalBytes = (int)($totals['bytes'] ?? 0);
+$cachedBytes = (int)($totals['cached_bytes'] ?? 0);
+$totalUniques = (int)($totals['uniques'] ?? 0);
+$totalThreats = (int)($totals['threats'] ?? 0);
+$wafEventsTotal = (int)($totals['waf_events'] ?? 0);
+$fiveXxCount = (int)($statusBuckets['5xx'] ?? 0);
+
+$statusChipVariant = static function (string $bucket): string {
+    return match ($bucket) {
+        '2xx' => 'success',
+        '3xx' => 'info',
+        '4xx' => 'warning',
+        '5xx' => 'error',
+        default => 'secondary',
+    };
+};
+?>
+
+<?= ModuleHeader::render([
+    'title' => 'Web Analytics',
+    'subtitle' => 'Cloudflare traffic, cache efficiency, and edge security',
+    'icon' => 'globe',
+    'fullBleed' => true,
+    'flush' => true,
+    'actions' => $headerActions,
+]) ?>
+
+<div id="wa-analytics-root"
+     class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-5"
+     data-active-range="<?= e($activeRange) ?>">
+
+  <form id="wa-refresh-form" method="post" action="/admin/analytics/refresh" class="hidden">
+    <?= csrf_field() ?>
+    <input type="hidden" name="range" value="<?= e($activeRange) ?>">
+  </form>
+
+  <!-- Body Toolbar: Time-Range SegmentedControl and reporting metadata -->
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-wrap items-center gap-3">
+      <?= SegmentedControl::render(
+          'range',
+          [
+              ['value' => '24h', 'label' => '24h'],
+              ['value' => '7d', 'label' => '7d'],
+              ['value' => '30d', 'label' => '30d'],
+          ],
+          $activeRange,
+          [
+              'id' => 'wa-range-control',
+              'size' => 'sm',
+              'theme' => 'default',
+          ]
+      ) ?>
+      <?php if ($displayZone !== ''): ?>
+        <span class="text-xs font-medium text-text-secondary">
+          Zone: <span class="text-text-primary font-semibold"><?= e($displayZone) ?></span>
+        </span>
+      <?php endif; ?>
+    </div>
+
+    <?php if ($summary !== null): ?>
+      <div class="flex flex-wrap items-center gap-2">
+        <?php if ($fiveXxCount > 0): ?>
+          <?= Chip::render(Format::number($fiveXxCount) . ' 5xx errors', [
+              'variant' => 'error',
+              'dot' => 'error',
+              'size' => 'sm',
+          ]) ?>
+        <?php endif; ?>
+        <?= Chip::render(!empty($summary['cached']) ? 'Cached' : 'Live', [
+            'variant' => !empty($summary['cached']) ? 'info' : 'success',
+            'dot' => !empty($summary['cached']) ? 'info' : 'success',
+            'size' => 'sm',
+        ]) ?>
+      </div>
+    <?php endif; ?>
+  </div>
+
+  <?php if ($error !== ''): ?>
+    <?= Alert::render([
+        'variant' => 'warning',
+        'compact' => true,
+        'dismissible' => true,
+        'title' => 'Cloudflare Analytics Unavailable',
+        'description' => $error,
+    ]) ?>
+  <?php endif; ?>
+
   <?php if (!$configured): ?>
-    <p class="muted">Not configured yet. Run <code>walkabout web-analytics setup</code> with a least-privilege Cloudflare Analytics Read token.</p>
+    <?= EmptyState::render([
+        'icon' => Icon::render('globe', ['size' => 'md']),
+        'title' => 'Cloudflare Web Analytics Not Configured',
+        'description' => 'Add your Cloudflare Zone ID and a read-only Analytics API token in Settings, or run walkabout web-analytics setup from the CLI.',
+        'actions' => [
+            Button::render('Configure Cloudflare', [
+                'type' => 'button',
+                'variant' => 'primary',
+                'size' => 'sm',
+                'pill' => true,
+                'icon' => Icon::render('settings', ['size' => 'sm']),
+                'attributes' => 'data-dialog-trigger="wa-settings-drawer"',
+            ]),
+        ],
+    ]) ?>
+  <?php elseif ($summary !== null): ?>
+    <!-- KPI Stat Row -->
+    <?= Stat::strip([
+        [
+            'label' => 'Requests',
+            'value' => Format::compactNumber($totalRequests),
+            'description' => Format::number($totalUniques) . ' unique visitors',
+            'icon' => Icon::render('globe', ['size' => 'sm']),
+            'tooltip' => 'Total edge HTTP requests and unique visitor count for this window',
+        ],
+        [
+            'label' => 'Cache Hit',
+            'value' => Format::percent($cacheHitPct, 1),
+            'description' => Format::compactNumber($cachedRequests) . ' cached',
+            'icon' => Icon::render('server', ['size' => 'sm']),
+            'tooltip' => 'Share of HTTP requests served directly from Cloudflare edge cache',
+        ],
+        [
+            'label' => 'Bandwidth',
+            'value' => Format::bytes($totalBytes, 1),
+            'description' => Format::bytes($cachedBytes, 1) . ' cached',
+            'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+            'tooltip' => 'Total edge egress bandwidth and bytes served from cache',
+        ],
+        [
+            'label' => 'Threats',
+            'value' => Format::number($totalThreats),
+            'description' => $wafEventsTotal > 0
+                ? Format::number($wafEventsTotal) . ' WAF events'
+                : ($fiveXxCount > 0 ? Format::number($fiveXxCount) . ' 5xx errors' : 'Blocked at edge'),
+            'icon' => Icon::render($totalThreats > 0 ? 'shield-alert' : 'shield-check', ['size' => 'sm']),
+            'tooltip' => 'Suspicious requests and firewall events mitigated at the Cloudflare edge',
+        ],
+    ], ['align' => 'center']) ?>
+
+    <?php
+    // 1. Top Paths Table Panel
+    if ($topPaths === []) {
+        $pathsPanelHtml = EmptyState::render([
+            'icon' => Icon::render('info', ['size' => 'md']),
+            'title' => 'No Top Path Data Available',
+            'description' => 'Path breakdown requires Cloudflare adaptive HTTP analytics data for this window.',
+        ]);
+    } else {
+        $pathRows = [];
+        foreach ($topPaths as $row) {
+            $pathRows[] = [
+                '<span class="font-mono text-xs text-text-primary break-all">' . e((string)($row['path'] ?? '/')) . '</span>',
+                ['text' => Format::number((int)($row['requests'] ?? 0)), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-primary font-medium']],
+                ['text' => Format::percent((float)($row['share_pct'] ?? 0.0), 1), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
+                ['text' => Format::bytes((int)($row['bytes'] ?? 0), 1), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
+            ];
+        }
+        $pathsPanelHtml = Table::render(
+            [
+                'Path',
+                ['text' => 'Requests', 'options' => ['align' => 'right']],
+                ['text' => 'Share', 'options' => ['align' => 'right', 'hideBelow' => 'md']],
+                ['text' => 'Bandwidth', 'options' => ['align' => 'right', 'hideBelow' => 'lg']],
+            ],
+            $pathRows,
+            [
+                'rounded' => false,
+                'density' => 'compact',
+                'mobile' => 'md',
+                'ariaLabel' => 'Top requested paths',
+            ]
+        );
+    }
+
+    // 2. Top Countries Table Panel
+    if ($topCountries === []) {
+        $countriesPanelHtml = EmptyState::render([
+            'icon' => Icon::render('globe', ['size' => 'md']),
+            'title' => 'No Country Traffic Recorded',
+            'description' => 'Country traffic metrics will appear once edge requests are logged in this window.',
+        ]);
+    } else {
+        $countryRows = [];
+        foreach ($topCountries as $row) {
+            $cThreats = (int)($row['threats'] ?? 0);
+            $threatClass = $cThreats > 0
+                ? 'font-mono tabular-nums whitespace-nowrap text-status-warning font-medium'
+                : 'font-mono tabular-nums whitespace-nowrap text-text-secondary';
+            $countryRows[] = [
+                '<span class="font-medium text-text-primary">' . e((string)($row['country'] ?? 'Unknown')) . '</span>',
+                ['text' => Format::number((int)($row['requests'] ?? 0)), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-primary font-medium']],
+                ['text' => Format::percent((float)($row['share_pct'] ?? 0.0), 1), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
+                ['text' => Format::number($cThreats), 'options' => ['class' => $threatClass]],
+            ];
+        }
+        $countriesPanelHtml = Table::render(
+            [
+                'Country',
+                ['text' => 'Requests', 'options' => ['align' => 'right']],
+                ['text' => 'Share', 'options' => ['align' => 'right', 'hideBelow' => 'md']],
+                ['text' => 'Threats', 'options' => ['align' => 'right']],
+            ],
+            $countryRows,
+            [
+                'rounded' => false,
+                'density' => 'compact',
+                'mobile' => 'md',
+                'ariaLabel' => 'Top countries by request volume',
+            ]
+        );
+    }
+
+    // 3. Status Codes Table Panel
+    if ($statusCodes === []) {
+        $statusPanelHtml = EmptyState::render([
+            'icon' => Icon::render('shield', ['size' => 'md']),
+            'title' => 'No HTTP Status Data Recorded',
+            'description' => 'HTTP edge response code counts will appear here once requests are processed.',
+        ]);
+    } else {
+        $statusRows = [];
+        foreach ($statusCodes as $row) {
+            $code = (int)($row['code'] ?? 0);
+            $bucket = (string)($row['class'] ?? 'other');
+            $lastSeen = (string)($row['last_seen'] ?? '');
+            $statusRows[] = [
+                '<span class="font-mono font-semibold text-text-primary">' . e((string)$code) . '</span>',
+                [
+                    'text' => Chip::render(strtoupper($bucket), [
+                        'variant' => $statusChipVariant($bucket),
+                        'size' => 'sm',
+                    ]),
+                    'options' => ['align' => 'center'],
+                ],
+                ['text' => Format::number((int)($row['requests'] ?? 0)), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-primary font-medium']],
+                ['text' => Format::percent((float)($row['share_pct'] ?? 0.0), 1), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
+                ['text' => $lastSeen !== '' ? e($lastSeen) : 'N/A', 'options' => ['class' => 'font-mono text-xs tabular-nums whitespace-nowrap text-text-secondary']],
+            ];
+        }
+        $statusPanelHtml = Table::render(
+            [
+                'Status Code',
+                ['text' => 'Class', 'options' => ['align' => 'center']],
+                ['text' => 'Requests', 'options' => ['align' => 'right']],
+                ['text' => 'Share', 'options' => ['align' => 'right', 'hideBelow' => 'md']],
+                ['text' => 'Last Seen', 'options' => ['align' => 'right', 'hideBelow' => 'lg']],
+            ],
+            $statusRows,
+            [
+                'rounded' => false,
+                'density' => 'compact',
+                'mobile' => 'md',
+                'ariaLabel' => 'HTTP status code breakdown',
+            ]
+        );
+    }
+
+    // 4. Traffic Time Series Table Panel
+    if ($series === []) {
+        $seriesPanelHtml = EmptyState::render([
+            'icon' => Icon::render('sliders-horizontal', ['size' => 'md']),
+            'title' => 'No Time Series Data Recorded',
+            'description' => 'Interval traffic totals will appear here as requests arrive.',
+        ]);
+    } else {
+        $seriesRows = [];
+        foreach (array_reverse($series) as $point) {
+            $pThreats = (int)($point['threats'] ?? 0);
+            $pThreatClass = $pThreats > 0
+                ? 'font-mono tabular-nums whitespace-nowrap text-status-warning font-medium'
+                : 'font-mono tabular-nums whitespace-nowrap text-text-secondary';
+            $seriesRows[] = [
+                '<span class="font-medium text-text-primary whitespace-nowrap">' . e((string)($point['label'] ?? $point['timestamp'] ?? '')) . '</span>',
+                ['text' => Format::number((int)($point['requests'] ?? 0)), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-primary font-medium']],
+                ['text' => Format::number((int)($point['uniques'] ?? 0)), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
+                ['text' => Format::percent((float)($point['cache_hit_pct'] ?? 0.0), 1), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
+                ['text' => Format::bytes((int)($point['bytes'] ?? 0), 1), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
+                ['text' => Format::number($pThreats), 'options' => ['class' => $pThreatClass]],
+            ];
+        }
+        $seriesPanelHtml = Table::render(
+            [
+                $activeRange === '24h' ? 'Hour (UTC)' : 'Date',
+                ['text' => 'Requests', 'options' => ['align' => 'right']],
+                ['text' => 'Visitors', 'options' => ['align' => 'right', 'hideBelow' => 'md']],
+                ['text' => 'Cache Hit', 'options' => ['align' => 'right']],
+                ['text' => 'Bandwidth', 'options' => ['align' => 'right', 'hideBelow' => 'lg']],
+                ['text' => 'Threats', 'options' => ['align' => 'right', 'hideBelow' => 'md']],
+            ],
+            $seriesRows,
+            [
+                'rounded' => false,
+                'density' => 'compact',
+                'mobile' => 'md',
+                'ariaLabel' => 'Traffic over time',
+            ]
+        );
+    }
+
+    $defaultBreakdownTab = $topPaths !== [] ? 'paths' : 'countries';
+    ?>
+
+    <?= Tabs::render([
+        [
+            'value' => 'paths',
+            'label' => 'Top Paths',
+            'icon' => Icon::render('file-text', ['size' => 'sm']),
+            'content' => $pathsPanelHtml,
+        ],
+        [
+            'value' => 'countries',
+            'label' => 'Top Countries',
+            'icon' => Icon::render('globe', ['size' => 'sm']),
+            'content' => $countriesPanelHtml,
+        ],
+        [
+            'value' => 'status',
+            'label' => 'Status Codes',
+            'icon' => Icon::render('shield', ['size' => 'sm']),
+            'content' => $statusPanelHtml,
+        ],
+        [
+            'value' => 'timeline',
+            'label' => 'Timeline',
+            'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+            'content' => $seriesPanelHtml,
+        ],
+    ], $defaultBreakdownTab, ['variant' => 'line', 'compact' => true]) ?>
   <?php else: ?>
-    <p class="muted">Cloudflare Analytics token configured.</p>
+    <?= EmptyState::render([
+        'icon' => Icon::render('shield-alert', ['size' => 'md']),
+        'title' => 'Unable to Load Traffic Data',
+        'description' => 'Check your Cloudflare Zone ID and API token in Settings, then try refreshing.',
+        'actions' => [
+            Button::render('Open Settings', [
+                'type' => 'button',
+                'variant' => 'primary',
+                'size' => 'sm',
+                'pill' => true,
+                'icon' => Icon::render('settings', ['size' => 'sm']),
+                'attributes' => 'data-dialog-trigger="wa-settings-drawer"',
+            ]),
+        ],
+    ]) ?>
   <?php endif; ?>
 </div>
+
+<?php
+// Settings Drawer (rendered outside scrolled content; never exposes plaintext or encrypted API token).
+$tokenStatusHtml = $hasToken
+    ? '<div class="flex items-center justify-between gap-2 text-xs text-text-secondary">'
+        . '<span class="inline-flex items-center gap-1.5">' . Icon::render('lock', ['size' => 'xs']) . '<span>Encrypted API token</span></span>'
+        . Chip::render('Stored (' . $tokenMask . ')', ['variant' => 'success', 'size' => 'sm'])
+        . '</div>'
+    : '<div class="flex items-center justify-between gap-2 text-xs text-text-secondary">'
+        . '<span class="inline-flex items-center gap-1.5">' . Icon::render('lock', ['size' => 'xs']) . '<span>Encrypted API token</span></span>'
+        . Chip::render('Not set', ['variant' => 'secondary', 'size' => 'sm'])
+        . '</div>';
+
+$sourceNoteHtml = $configSource === 'config_file'
+    ? '<p class="text-xs text-text-secondary">Currently reading fallback file config/cloudflare_analytics.php. Saving here migrates the token into encrypted database settings.</p>'
+    : '<p class="text-xs text-text-secondary">Create a read-only Cloudflare token scoped strictly to Zone -> Analytics -> Read, or configure via CLI: walkabout web-analytics setup.</p>';
+
+$drawerContent = '<form id="wa-settings-form" method="post" action="/admin/analytics/settings" class="space-y-4">'
+    . csrf_field()
+    . '<input type="hidden" name="range" value="' . e($activeRange) . '">'
+    . Input::render('zone_id', [
+        'label' => 'Cloudflare Zone ID',
+        'value' => $zoneId,
+        'required' => true,
+        'placeholder' => '32-character Cloudflare Zone ID',
+        'attributes' => 'autocomplete="off" spellcheck="false"',
+    ])
+    . Input::render('zone_name', [
+        'label' => 'Zone Label (optional)',
+        'value' => $zoneName,
+        'placeholder' => 'example.com',
+        'attributes' => 'autocomplete="off" spellcheck="false"',
+    ])
+    . Input::render('api_token', [
+        'type' => 'password',
+        'label' => 'Cloudflare API Token',
+        'value' => '',
+        'required' => !$hasToken,
+        'placeholder' => $hasToken ? 'Leave blank to keep stored token' : 'Paste Zone Analytics Read token',
+        'attributes' => 'autocomplete="new-password"',
+    ])
+    . $tokenStatusHtml
+    . $sourceNoteHtml
+    . '</form>';
+
+if ($configured) {
+    $drawerContent .= '<form id="wa-clear-config-form" method="post" action="/admin/analytics/settings" class="hidden">'
+        . csrf_field()
+        . '<input type="hidden" name="range" value="' . e($activeRange) . '">'
+        . '<input type="hidden" name="action" value="clear">'
+        . '</form>';
+}
+
+$drawerFooterParts = [];
+if ($configured) {
+    $drawerFooterParts[] = Button::render('Clear', [
+        'type' => 'submit',
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'dangerHover' => true,
+        'icon' => Icon::render('trash-2', ['size' => 'sm']),
+        'tooltip' => "Clear Configuration\nRemove stored Zone ID and encrypted API token",
+        'attributes' => 'form="wa-clear-config-form"',
+    ]);
+}
+$drawerFooterParts[] = Button::render('Test', [
+    'type' => 'submit',
+    'variant' => 'secondary',
+    'size' => 'sm',
+    'icon' => Icon::render('check', ['size' => 'sm']),
+    'attributes' => 'form="wa-settings-form" name="action" value="test"',
+]);
+$drawerFooterParts[] = Button::save([
+    'label' => 'Save Settings',
+    'size' => 'sm',
+    'attributes' => 'form="wa-settings-form" name="action" value="save"',
+]);
+
+echo Drawer::render([
+    'id' => 'wa-settings-drawer',
+    'side' => 'right',
+    'title' => 'Cloudflare Analytics Settings',
+    'description' => 'Configure your Cloudflare Zone ID and encrypted Analytics Read token.',
+    'divided' => true,
+    'class' => 'sm:w-[26rem]',
+    'content' => $drawerContent,
+    'footer' => implode("\n", $drawerFooterParts),
+]);
+?>
+
+<script nonce="<?= e(csp_nonce()) ?>">
+(function () {
+  var root = document.getElementById('wa-analytics-root');
+  var rangeControl = document.getElementById('wa-range-control');
+  if (!root || !rangeControl) {
+    return;
+  }
+  var currentRange = root.getAttribute('data-active-range') || '7d';
+  rangeControl.addEventListener('click', function (ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest('.ui-segmented-item') : null;
+    if (!btn) {
+      return;
+    }
+    var nextRange = btn.getAttribute('data-value') || '';
+    if (nextRange && nextRange !== currentRange) {
+      window.location.assign('/admin/analytics?range=' + encodeURIComponent(nextRange));
+    }
+  });
+})();
+</script>
