@@ -32,6 +32,7 @@ description: >-
 - **ALWAYS** keep routes, controllers, views, migrations, and assets inside `extensions/<slug>/` with a matching PSR-4 `namespace` in `manifest.json`.
 - **ALWAYS** ship paired `migrations/*.sqlite.sql` and `migrations/*.mysql.sql` files owning only extension tables.
 - **ALWAYS** render flush `ModuleHeader::render(...)` at the top of every full-page authenticated view with `'fullBleed' => true` passed to the layout; **NEVER** hand-roll a raw `<h1>` page title or raw `<input type="checkbox">` (use `SwitchControl::render()` or `Checkbox::render()`). Enforced automatically by `walkabout sdk check` (and `walkabout sdk check --core` for Core views).
+- **NEVER** place status chips, badges, or pills (`Chip`, `Badge`, `StatusDot`) in `ModuleHeader` (`meta` or `actions`); reserve the top-right corner of `ModuleHeader` strictly for icons and joined icon `ButtonGroup`s (Access, Settings, etc.), and place status indicators in the page toolbar or body strip beneath `ModuleHeader`.
 - **ALWAYS** use Walkabout UI components (`Button`, `Input`, `Table`, `Dialog`) and Core helpers (`Database`, `FileStore`, `CSRF`, `Validator`, `EventBus`) instead of raw HTML primitives, `new PDO(`, `move_uploaded_file`, or `session_start(`.
 - **ALWAYS** attach `csp_nonce()` to any `<script>` block in `.phtml` views and avoid inline `on*=` handlers or hardcoded hex colors.
 - **NEVER** modify `current/`, Core release archives, Core database tables (`ALTER TABLE` or `DROP TABLE`), or other extensions' tables.

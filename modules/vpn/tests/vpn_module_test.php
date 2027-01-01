@@ -19,6 +19,8 @@ use App\Core\CSRF;
 use App\Core\Database;
 use App\Core\Database\DinkyConnection;
 use App\Core\EventBus;
+use App\Core\ExtensionLoader;
+use App\Core\Setting;
 use WalkaboutExt\Vpn\Driver\MultiGatewayCoordinator;
 use WalkaboutExt\Vpn\Driver\VpnDriverInterface;
 use WalkaboutExt\Vpn\QrSvg;
@@ -329,6 +331,11 @@ CREATE TABLE user_privilege_groups (
     user_id INTEGER NOT NULL,
     group_id INTEGER NOT NULL
 );
+CREATE TABLE system_settings (
+    setting_key TEXT PRIMARY KEY,
+    setting_value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 SQL);
 
 $migrationFile = $moduleRoot . '/migrations/' . ($useDinky ? '0001_vpn.dinky.sql' : '0001_vpn.sqlite.sql');
@@ -482,9 +489,9 @@ $drivers = [
     'primary' => $mockPrimary,
     'secondary' => $mockSecondary,
 ];
-$driverFactory = static function (array $gw, string $token) use ($drivers): VpnDriverInterface {
+$driverFactory = static function (array $gw, string $token) use ($drivers, $mockPrimary, $mockSecondary): VpnDriverInterface {
     $slug = (string)($gw['slug'] ?? 'primary');
-    $drv = $drivers[$slug];
+    $drv = $drivers[$slug] ?? ((($gw['mode'] ?? 'local') === 'remote') ? $mockSecondary : $mockPrimary);
     $drv->receivedToken = $token;
     return $drv;
 };
@@ -1056,7 +1063,9 @@ assertTrue(str_contains($setupOut, 'cli-gw'), 'CLI setup prints configured gatew
 $cfgRaw = (string)file_get_contents($tmpDir . '/config/vpn.php');
 assertTrue(!str_contains($cfgRaw, $cliBearer), 'config/vpn.php never stores raw bearer tokens');
 $cfgLoaded = require $tmpDir . '/config/vpn.php';
-assertSame('remote', $cfgLoaded['mode'] ?? null, 'config/vpn.php stores mode metadata');
+// Primary local gateway from earlier tests is still enabled, so effective mode remains 'local'.
+assertSame('local', $cfgLoaded['mode'] ?? null, 'config/vpn.php syncs effective mode to local while an enabled local gateway exists');
+assertSame('local', Setting::get('vpn_mode'), 'system_settings vpn_mode syncs to local while an enabled local gateway exists');
 $cliGwRow = $repo->findGatewayBySlug('cli-gw');
 assertTrue($cliGwRow !== null && str_starts_with((string)$cliGwRow['token_encrypted'], 'v2:'), 'CLI setup stores encrypted token in vpn_gateways');
 assertSame(51821, $cliGwRow['listen_port'] ?? null, 'CLI setup parses endpoint host:port cleanly');
@@ -1084,7 +1093,160 @@ $decodedImport = json_decode($importOut, true);
 assertTrue(is_array($decodedImport) && ($decodedImport['ok'] ?? false) === true, 'CLI import-legacy outputs valid JSON report');
 
 // -------------------------------------------------------------------------
-// 13. Cleanup & Summary
+// 13. Test ModuleHeader Guardrail & Mode-Aware Prerequisite Sync
+// -------------------------------------------------------------------------
+
+echo "Running ModuleHeader guardrail and mode-aware prerequisite sync tests...\n";
+
+// 13a. Assert zero Chip::render / Badge::render / StatusDot::render or meta chips inside ModuleHeader::render across all 3 VPN views.
+foreach (['index.phtml', 'admin.phtml', 'settings.phtml'] as $viewName) {
+    $viewPath = $moduleRoot . '/views/' . $viewName;
+    $src = (string)file_get_contents($viewPath);
+    assertTrue(str_contains($src, 'ModuleHeader::render('), "{$viewName} renders ModuleHeader");
+    assertTrue(!str_contains($src, '$headerMetaChip'), "{$viewName} does not build a ModuleHeader status chip");
+
+    $offset = 0;
+    while (($pos = strpos($src, 'ModuleHeader::render(', $offset)) !== false) {
+        $start = $pos + strlen('ModuleHeader::render(');
+        $depth = 1;
+        $len = strlen($src);
+        $i = $start;
+        while ($i < $len && $depth > 0) {
+            $ch = $src[$i];
+            if ($ch === '(') {
+                $depth++;
+            } elseif ($ch === ')') {
+                $depth--;
+            }
+            $i++;
+        }
+        $callArgs = substr($src, $start, max(0, $i - $start - 1));
+        assertTrue(!str_contains($callArgs, 'Chip::render'), "{$viewName} ModuleHeader::render contains no Chip::render");
+        assertTrue(!str_contains($callArgs, 'Badge::render'), "{$viewName} ModuleHeader::render contains no Badge::render");
+        assertTrue(!str_contains($callArgs, 'StatusDot::render'), "{$viewName} ModuleHeader::render contains no StatusDot::render");
+        assertTrue(preg_match('/[\'"]meta[\'"]\s*=>/', $callArgs) !== 1, "{$viewName} ModuleHeader::render does not pass a meta status chip");
+        $offset = $i;
+    }
+}
+
+// 13b. Delete all configured gateways -> effective mode clears to unconfigured, zero local prerequisite warnings.
+$ctrlAdminPages = new VpnController(
+    $service,
+    $captureJson,
+    $captureView,
+    static fn (): ?array => $admin,
+    static fn (string $s): bool => true,
+    static fn (): array => [],
+    static fn (): ?string => $validCsrf
+);
+
+foreach ($repo->listGateways(false) as $existingGw) {
+    $ctrlAdminPages->deleteGateway(['id' => (string)$existingGw['id']]);
+    assertSame(200, $lastJson['status'] ?? null, 'Admin deleteGateway succeeds for ' . (string)$existingGw['slug']);
+}
+
+assertSame(null, $service->resolveEffectiveMode(), '0 configured gateways resolves effective mode to null');
+assertSame(null, Setting::get('vpn_mode'), '0 configured gateways clears vpn_mode from system_settings');
+assertTrue(!is_file($tmpDir . '/config/vpn.php'), '0 configured gateways removes stale config/vpn.php mode override');
+
+$ctrlAdminPages->index();
+$indexPrereqsEmpty = $lastView['data']['prereqs'] ?? [];
+assertSame(true, $indexPrereqsEmpty['ok'] ?? null, '0 gateways /vpn has prereqs ok=true');
+assertSame('unconfigured', $indexPrereqsEmpty['mode'] ?? null, '0 gateways /vpn reports mode=unconfigured');
+assertSame([], $indexPrereqsEmpty['missing'] ?? null, '0 gateways /vpn emits zero local wg/walkabout-vpn warnings');
+
+$ctrlAdminPages->admin();
+$adminPrereqsEmpty = $lastView['data']['prereqs'] ?? [];
+assertSame(true, $adminPrereqsEmpty['ok'] ?? null, '0 gateways /admin/vpn has prereqs ok=true');
+assertSame([], $adminPrereqsEmpty['missing'] ?? null, '0 gateways /admin/vpn emits zero local warnings');
+
+$ctrlAdminPages->settings();
+$settingsPrereqsEmpty = $lastView['data']['prereqs'] ?? [];
+assertSame(true, $settingsPrereqsEmpty['ok'] ?? null, '0 gateways /admin/vpn/settings has prereqs ok=true');
+assertSame([], $settingsPrereqsEmpty['missing'] ?? null, '0 gateways /admin/vpn/settings emits zero local warnings');
+
+// Even if a stale config/vpn.php with mode=local exists on disk while 0 gateways are configured,
+// VpnController must never surface local wg/walkabout-vpn warnings.
+file_put_contents($tmpDir . '/config/vpn.php', "<?php\nreturn ['mode' => 'local'];\n");
+$ctrlAdminPages->index();
+$stalePrereqsEmpty = $lastView['data']['prereqs'] ?? [];
+assertSame(true, $stalePrereqsEmpty['ok'] ?? null, '0 gateways ignores stale local config override');
+assertSame([], $stalePrereqsEmpty['missing'] ?? null, '0 gateways with stale config emits zero local warnings');
+
+// 13c. Configure remote-only gateway -> vpn_mode = remote, zero local prerequisite warnings.
+$remoteOnlyGw = $service->saveGateway([
+    'slug' => 'remote-only',
+    'name' => 'Remote Only Gateway',
+    'role' => 'primary',
+    'mode' => 'remote',
+    'transport_target' => 'https://remote-only.example.test:8443',
+    'bearer_token' => 'unit-test-remote-only-token',
+    'endpoint_host' => 'remote-only.example.test',
+    'listen_port' => 51820,
+    'subnet_cidr' => '10.66.70.0/24',
+    'is_enabled' => 1,
+]);
+assertSame('remote', $service->resolveEffectiveMode(), 'Remote-only gateway resolves effective mode to remote');
+assertSame('remote', Setting::get('vpn_mode'), 'Remote-only gateway persists vpn_mode=remote in system_settings');
+$remoteCfgLoaded = require $tmpDir . '/config/vpn.php';
+assertSame('remote', $remoteCfgLoaded['mode'] ?? null, 'Remote-only gateway persists mode=remote in config/vpn.php');
+
+$ctrlAdminPages->index();
+$remotePrereqs = $lastView['data']['prereqs'] ?? [];
+assertSame(true, $remotePrereqs['ok'] ?? null, 'Remote-only gateway has prereqs ok=true');
+assertSame('remote', $remotePrereqs['mode'] ?? null, 'Remote-only gateway reports mode=remote');
+assertSame([], $remotePrereqs['missing'] ?? null, 'Remote-only gateway emits zero local wg/walkabout-vpn warnings');
+
+// 13d. Configure a local gateway -> vpn_mode = local, checks local prerequisites properly.
+$localGw = $service->saveGateway([
+    'slug' => 'local-primary',
+    'name' => 'Local Primary Gateway',
+    'role' => 'primary',
+    'mode' => 'local',
+    'transport_target' => 'unix:///run/walkabout-vpn/control.sock',
+    'endpoint_host' => 'local.example.test',
+    'listen_port' => 51820,
+    'subnet_cidr' => '10.66.71.0/24',
+    'is_enabled' => 1,
+]);
+assertSame('local', $service->resolveEffectiveMode(), 'Local gateway resolves effective mode to local');
+assertSame('local', Setting::get('vpn_mode'), 'Local gateway persists vpn_mode=local in system_settings');
+$localCfgLoaded = require $tmpDir . '/config/vpn.php';
+assertSame('local', $localCfgLoaded['mode'] ?? null, 'Local gateway persists mode=local in config/vpn.php');
+
+$vpnManifest = json_decode((string)file_get_contents($moduleRoot . '/manifest.json'), true);
+assertTrue(is_array($vpnManifest), 'Loaded modules/vpn/manifest.json for prerequisite check');
+$expectedLocalPrereqs = ExtensionLoader::checkPrerequisites($vpnManifest, 'local');
+$ctrlAdminPages->settings();
+$localPrereqs = $lastView['data']['prereqs'] ?? [];
+assertSame('local', $localPrereqs['mode'] ?? null, 'Local gateway reports mode=local');
+assertSame($expectedLocalPrereqs['ok'], $localPrereqs['ok'] ?? null, 'Local gateway ok matches ExtensionLoader local check');
+assertSame($expectedLocalPrereqs['missing'], $localPrereqs['missing'] ?? null, 'Local gateway missing list matches ExtensionLoader local check');
+
+// Verify local mode strictly checks local bins & services using a guaranteed-missing binary/service manifest.
+$syntheticManifest = $vpnManifest;
+$syntheticManifest['requires']['bins'] = ['local' => ['walkabout-nonexistent-wg-bin'], 'remote' => []];
+$syntheticManifest['requires']['services'] = ['local' => ['walkabout-nonexistent-vpn-svc'], 'remote' => []];
+$syntheticLocal = ExtensionLoader::checkPrerequisites($syntheticManifest, 'local');
+assertSame(false, $syntheticLocal['ok'], 'Local mode fails prerequisites when local bin/service is missing');
+assertTrue(in_array('bin:walkabout-nonexistent-wg-bin', $syntheticLocal['missing'], true), 'Local mode flags missing local binary');
+assertTrue(in_array('service:walkabout-nonexistent-vpn-svc', $syntheticLocal['missing'], true), 'Local mode flags missing local service');
+$syntheticRemote = ExtensionLoader::checkPrerequisites($syntheticManifest, 'remote');
+assertSame(true, $syntheticRemote['ok'], 'Remote mode passes prerequisites when remote bins/services are empty');
+assertSame([], $syntheticRemote['missing'], 'Remote mode ignores local-only bin/service requirements');
+
+// 13e. Delete local gateway -> transitions cleanly back to remote; delete remote -> clears to unconfigured.
+assertTrue($service->deleteGateway((int)$localGw['id']), 'deleteGateway removes local gateway');
+assertSame('remote', Setting::get('vpn_mode'), 'Deleting local gateway restores vpn_mode=remote');
+$afterLocalDelCfg = require $tmpDir . '/config/vpn.php';
+assertSame('remote', $afterLocalDelCfg['mode'] ?? null, 'Deleting local gateway updates config/vpn.php to remote');
+
+assertTrue($service->deleteGateway((int)$remoteOnlyGw['id']), 'deleteGateway removes last remote gateway');
+assertSame(null, Setting::get('vpn_mode'), 'Deleting last gateway clears vpn_mode from system_settings');
+assertTrue(!is_file($tmpDir . '/config/vpn.php'), 'Deleting last gateway clears config/vpn.php');
+
+// -------------------------------------------------------------------------
+// 14. Cleanup & Summary
 // -------------------------------------------------------------------------
 
 Database::disconnect();

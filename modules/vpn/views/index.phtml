@@ -68,30 +68,6 @@ $enabledGatewayCount = count($enabledGateways);
 $peerCount = count($peers);
 $atDeviceCap = !$isAdmin && !$canAdmin && ($peerCount >= $maxDevices);
 
-// Header gateway status meta chip.
-if ($enabledGatewayCount === 0) {
-    $headerMetaChip = Chip::render('No gateway', [
-        'variant' => 'outline',
-        'size' => 'sm',
-        'dot' => 'gray',
-    ]);
-} elseif ($onlineGatewayCount > 0) {
-    $gwLabel = $enabledGatewayCount === 1
-        ? 'Gateway online'
-        : $onlineGatewayCount . '/' . $enabledGatewayCount . ' gateways online';
-    $headerMetaChip = Chip::render($gwLabel, [
-        'variant' => 'success',
-        'size' => 'sm',
-        'dot' => 'success',
-    ]);
-} else {
-    $headerMetaChip = Chip::render('Gateway offline', [
-        'variant' => 'warning',
-        'size' => 'sm',
-        'dot' => 'warning',
-    ]);
-}
-
 $deviceLabels = [
     'android' => 'Android',
     'ios' => 'iOS / iPadOS',
@@ -182,7 +158,6 @@ $tunnelOptions = [
     'flush' => true,
     'module' => 'vpn',
     'settings_href' => '/admin/vpn/settings',
-    'meta' => $headerMetaChip,
 ]) ?>
 
 <div id="vpn-self-root"
@@ -238,9 +213,15 @@ $tunnelOptions = [
       <span data-vpn-device-count class="text-text-secondary font-medium tabular-nums">
         <?= $peerCount ?> of <?= $maxDevices ?> <?= $maxDevices === 1 ? 'device' : 'devices' ?>
       </span>
-      <?php if ($enabledGatewayCount > 1): ?>
+      <?php if ($enabledGatewayCount > 0): ?>
         <span aria-hidden="true" class="hidden sm:inline">·</span>
-        <span class="hidden sm:inline text-text-muted"><?= $enabledGatewayCount ?> HA gateways synced</span>
+        <span class="hidden sm:inline text-text-muted tabular-nums">
+          <?php if ($enabledGatewayCount === 1): ?>
+            <?= $onlineGatewayCount > 0 ? 'Gateway online' : 'Gateway offline' ?>
+          <?php else: ?>
+            <?= $onlineGatewayCount ?> of <?= $enabledGatewayCount ?> gateways online
+          <?php endif; ?>
+        </span>
       <?php endif; ?>
       <span aria-hidden="true" class="hidden sm:inline">·</span>
       <span data-vpn-status-note class="hidden sm:inline text-text-muted transition-colors">Private keys are never stored on the server</span>

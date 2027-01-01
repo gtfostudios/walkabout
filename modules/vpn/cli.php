@@ -50,28 +50,6 @@ return static function (array $args): int {
         return '';
     };
 
-    /**
-     * Write `config/vpn.php` atomically with non-secret mode metadata only.
-     *
-     * @param array<string, mixed> $data
-     */
-    $writeConfigAtomic = static function (string $cfgFile, array $data): void {
-        $dir = dirname($cfgFile);
-        if (!is_dir($dir)) {
-            mkdir($dir, 0750, true);
-        }
-        $export = "<?php\ndeclare(strict_types=1);\nreturn " . var_export($data, true) . ";\n";
-        $tmpFile = $dir . DIRECTORY_SEPARATOR . '.vpn.php.tmp.' . bin2hex(random_bytes(6));
-        if (file_put_contents($tmpFile, $export, LOCK_EX) === false) {
-            throw new RuntimeException("Failed to write temporary config file: {$tmpFile}");
-        }
-        @chmod($tmpFile, 0640);
-        if (!rename($tmpFile, $cfgFile)) {
-            @unlink($tmpFile);
-            throw new RuntimeException("Failed to atomically replace config file: {$cfgFile}");
-        }
-    };
-
     $sub = isset($args[0]) ? strtolower(trim((string)$args[0])) : 'status';
     $cfgFile = Config::configPath('vpn.php');
 
@@ -98,7 +76,10 @@ return static function (array $args): int {
 
         $wg = $findBin('wg');
         $cfg = is_file($cfgFile) ? (require $cfgFile) : null;
-        $mode = is_array($cfg) ? (string)($cfg['mode'] ?? 'local') : 'unconfigured';
+        $cfgMode = is_array($cfg) && is_string($cfg['mode'] ?? null)
+            ? strtolower(trim((string)$cfg['mode']))
+            : '';
+        $mode = in_array($cfgMode, ['local', 'remote'], true) ? $cfgMode : 'unconfigured';
 
         $gateways = [];
         $peerTotal = 0;
@@ -109,6 +90,8 @@ return static function (array $args): int {
         try {
             $svc = new VpnService();
             $gateways = $svc->getGatewaysWithStatus(false);
+            $effectiveMode = $svc->resolveEffectiveMode($gateways);
+            $mode = $effectiveMode ?? 'unconfigured';
             $peers = $svc->repository()->listAllPeers();
             $enriched = $svc->enrichPeersWithTelemetry($peers);
             $peerTotal = count($enriched);
@@ -352,13 +335,8 @@ return static function (array $args): int {
                 VpnService::validateEndpointHost($endpointHost);
             }
 
-            // 1. Atomically write non-secret mode metadata to `config/vpn.php`.
-            $writeConfigAtomic($cfgFile, [
-                'mode' => $mode,
-                'updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
-            ]);
-
-            // 2. Upsert gateway row in DB (encrypting bearer token inside vpn_gateways.token_encrypted).
+            // 1. Upsert gateway row in DB (encrypting bearer token inside vpn_gateways.token_encrypted)
+            //    and synchronize effective mode metadata to system_settings + config/vpn.php.
             $svc = new VpnService();
             $gw = $svc->saveGateway([
                 'slug' => $slug,

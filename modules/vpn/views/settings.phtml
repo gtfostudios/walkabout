@@ -71,29 +71,6 @@ foreach ($gateways as $gw) {
     ];
 }
 
-if ($enabledGatewayCount === 0) {
-    $headerMetaChip = Chip::render('No gateway', [
-        'variant' => 'outline',
-        'size' => 'sm',
-        'dot' => 'gray',
-    ]);
-} elseif ($onlineGatewayCount > 0) {
-    $gwLabel = $enabledGatewayCount === 1
-        ? 'Gateway online'
-        : $onlineGatewayCount . '/' . $enabledGatewayCount . ' gateways online';
-    $headerMetaChip = Chip::render($gwLabel, [
-        'variant' => 'success',
-        'size' => 'sm',
-        'dot' => 'success',
-    ]);
-} else {
-    $headerMetaChip = Chip::render('Gateway offline', [
-        'variant' => 'warning',
-        'size' => 'sm',
-        'dot' => 'warning',
-    ]);
-}
-
 $defaultDns = (string)($settings['default_dns'] ?? '');
 $defaultSplitCidrs = (string)($settings['default_split_cidrs'] ?? '192.168.0.0/16');
 $maxDevicesPerUser = (string)($settings['max_devices_per_user'] ?? '5');
@@ -117,7 +94,6 @@ $clientPayload = [
     'module' => 'vpn',
     'settings_href' => '/admin/vpn/settings',
     'settings_active' => true,
-    'meta' => $headerMetaChip,
 ]) ?>
 
 <div id="vpn-settings-root"
@@ -171,6 +147,10 @@ $clientPayload = [
         <div class="flex items-center gap-2">
           <?= Icon::render('server', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
           <h2 class="text-sm font-bold text-text-primary tracking-tight">WireGuard Gateways</h2>
+          <?php if ($enabledGatewayCount > 0): ?>
+            <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+            <span class="text-xs text-text-muted tabular-nums"><?= $onlineGatewayCount ?> of <?= $enabledGatewayCount ?> enabled online</span>
+          <?php endif; ?>
         </div>
         <p class="text-xs text-text-secondary">Connect a primary local or remote walkabout-vpn daemon, plus an optional secondary HA gateway.</p>
       </div>

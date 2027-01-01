@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace WalkaboutExt\Vpn;
 
+use App\Core\Config;
 use App\Core\Database;
 use App\Core\Database\DinkyConnection;
 use App\Core\EventBus;
+use App\Core\Setting;
 use Closure;
 use InvalidArgumentException;
 use PDO;
@@ -742,7 +744,62 @@ final class VpnService
         $input['listen_port'] = $listenPort;
 
         $saved = $this->repo->saveGateway($input);
+        $this->syncEffectiveMode();
         return VpnRepository::sanitizeGatewayForView($saved);
+    }
+
+    /**
+     * Delete a gateway record and synchronize the effective module mode metadata.
+     */
+    public function deleteGateway(int $gatewayId): bool
+    {
+        $deleted = $this->repo->deleteGateway($gatewayId);
+        if ($deleted) {
+            $this->syncEffectiveMode();
+        }
+        return $deleted;
+    }
+
+    /**
+     * Determine the effective VPN execution mode from currently enabled gateways:
+     * - 'local' if any enabled gateway runs in local mode
+     * - 'remote' if enabled gateways exist and all run in remote mode
+     * - null when zero enabled gateways exist (unconfigured)
+     *
+     * @param list<array<string, mixed>>|null $gateways
+     */
+    public function resolveEffectiveMode(?array $gateways = null): ?string
+    {
+        $rows = $gateways ?? $this->repo->listGateways(true);
+        $hasEnabled = false;
+        foreach ($rows as $gw) {
+            if (!is_array($gw)) {
+                continue;
+            }
+            if (array_key_exists('is_enabled', $gw) && empty($gw['is_enabled'])) {
+                continue;
+            }
+            $hasEnabled = true;
+            if (strtolower(trim((string)($gw['mode'] ?? 'local'))) === 'local') {
+                return 'local';
+            }
+        }
+        return $hasEnabled ? 'remote' : null;
+    }
+
+    /**
+     * Synchronize the effective VPN mode to Core `system_settings` (`vpn_mode`)
+     * and non-secret `config/vpn.php` so ExtensionLoader and CLI status reflect
+     * currently enabled gateways.
+     *
+     * @return ?string 'local', 'remote', or null when unconfigured
+     */
+    public function syncEffectiveMode(): ?string
+    {
+        $mode = $this->resolveEffectiveMode();
+        $this->syncSystemSettingMode($mode);
+        $this->syncConfigFileMode($mode);
+        return $mode;
     }
 
     /**
@@ -1220,6 +1277,104 @@ final class VpnService
     // -------------------------------------------------------------------------
     // Internal Helpers
     // -------------------------------------------------------------------------
+
+    /**
+     * Persist or clear `vpn_mode` inside Core `system_settings` when that table exists.
+     */
+    private function syncSystemSettingMode(?string $mode): void
+    {
+        $conn = $this->repo->db();
+        try {
+            if ($mode === null) {
+                $del = $conn->prepare('DELETE FROM system_settings WHERE setting_key = :k');
+                foreach (['vpn_mode', 'vpn.mode', 'module.vpn.mode'] as $staleKey) {
+                    $del->execute([':k' => $staleKey]);
+                }
+            } else {
+                $now = VpnRepository::utcNow();
+                $check = $conn->prepare('SELECT 1 FROM system_settings WHERE setting_key = :k LIMIT 1');
+                $check->execute([':k' => 'vpn_mode']);
+                if ($check->fetchColumn() !== false) {
+                    $upd = $conn->prepare(
+                        'UPDATE system_settings SET setting_value = :v, updated_at = :u WHERE setting_key = :k'
+                    );
+                    $upd->execute([':v' => $mode, ':u' => $now, ':k' => 'vpn_mode']);
+                } else {
+                    $ins = $conn->prepare(
+                        'INSERT INTO system_settings (setting_key, setting_value, updated_at) VALUES (:k, :v, :u)'
+                    );
+                    $ins->execute([':k' => 'vpn_mode', ':v' => $mode, ':u' => $now]);
+                }
+            }
+            if (class_exists(Setting::class)) {
+                Setting::reset();
+            }
+        } catch (\Throwable) {
+            // Ignore cleanly when Core system_settings table is absent in isolated contexts.
+        }
+    }
+
+    /**
+     * Atomically persist or clear non-secret `mode` metadata inside `config/vpn.php`.
+     */
+    private function syncConfigFileMode(?string $mode): void
+    {
+        try {
+            $cfgFile = Config::configPath('vpn.php');
+        } catch (\Throwable) {
+            return;
+        }
+        if ($cfgFile === '') {
+            return;
+        }
+
+        $existing = [];
+        if (is_file($cfgFile)) {
+            try {
+                $loaded = require $cfgFile;
+                if (is_array($loaded)) {
+                    $existing = $loaded;
+                }
+            } catch (\Throwable) {
+                $existing = [];
+            }
+        }
+
+        if ($mode === null) {
+            unset($existing['mode']);
+            if ($existing === [] || array_keys($existing) === ['updated_at']) {
+                if (is_file($cfgFile)) {
+                    @unlink($cfgFile);
+                }
+                if (function_exists('opcache_invalidate')) {
+                    @opcache_invalidate($cfgFile, true);
+                }
+                return;
+            }
+            $existing['updated_at'] = gmdate('Y-m-d\TH:i:s\Z');
+        } else {
+            $existing['mode'] = $mode;
+            $existing['updated_at'] = gmdate('Y-m-d\TH:i:s\Z');
+        }
+
+        $dir = dirname($cfgFile);
+        if (!is_dir($dir) && !@mkdir($dir, 0750, true) && !is_dir($dir)) {
+            return;
+        }
+        $export = "<?php\ndeclare(strict_types=1);\nreturn " . var_export($existing, true) . ";\n";
+        $tmpFile = $dir . DIRECTORY_SEPARATOR . '.vpn.php.tmp.' . bin2hex(random_bytes(6));
+        if (@file_put_contents($tmpFile, $export, LOCK_EX) === false) {
+            return;
+        }
+        @chmod($tmpFile, 0640);
+        if (!@rename($tmpFile, $cfgFile)) {
+            @unlink($tmpFile);
+            return;
+        }
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate($cfgFile, true);
+        }
+    }
 
     /**
      * Enforce strict anti-IDOR ownership check on peer operations.

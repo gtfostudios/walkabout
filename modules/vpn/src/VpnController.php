@@ -128,7 +128,7 @@ final class VpnController extends Controller
             'peers' => $peers,
             'settings' => $settings,
             'csrfToken' => CSRF::token(),
-            'prereqs' => $this->loadPrereqs(),
+            'prereqs' => $this->loadPrereqs($gateways),
             'flash' => $this->consumeFlashMessage(),
             'error' => $error,
         ]);
@@ -183,7 +183,7 @@ final class VpnController extends Controller
             'users' => $users,
             'settings' => $settings,
             'csrfToken' => CSRF::token(),
-            'prereqs' => $this->loadPrereqs(),
+            'prereqs' => $this->loadPrereqs($gateways),
             'flash' => $this->consumeFlashMessage(),
             'error' => $error,
         ]);
@@ -229,7 +229,7 @@ final class VpnController extends Controller
             'gateways' => $gateways,
             'settings' => $settings,
             'csrfToken' => CSRF::token(),
-            'prereqs' => $this->loadPrereqs(),
+            'prereqs' => $this->loadPrereqs($gateways),
             'flash' => $this->consumeFlashMessage(),
             'error' => $error,
         ]);
@@ -511,7 +511,7 @@ final class VpnController extends Controller
         }
 
         try {
-            $deleted = $this->service->repository()->deleteGateway($gwId);
+            $deleted = $this->service->deleteGateway($gwId);
             if (!$deleted) {
                 $this->emitJsonError('VPN gateway not found.', 404);
                 return;
@@ -862,15 +862,47 @@ final class VpnController extends Controller
     }
 
     /**
+     * Evaluate VPN prerequisites against the active gateway mode:
+     * - 'local' when any enabled gateway runs locally (strictly checks local bins/services)
+     * - 'remote' when enabled gateways exist and all run remotely (skips local bins/services)
+     * - null / 'unconfigured' when 0 enabled gateways exist (checks only base PHP/module deps)
+     *
+     * @param list<array<string, mixed>>|null $gateways
      * @return array<string, mixed>
      */
-    private function loadPrereqs(): array
+    private function loadPrereqs(?array $gateways = null): array
     {
+        $effectiveMode = $this->service->resolveEffectiveMode($gateways);
         $manifest = ExtensionLoader::get('vpn');
         if (!is_array($manifest)) {
-            return ['ok' => true, 'missing_bins' => [], 'missing_services' => []];
+            $manifestFile = dirname(__DIR__) . '/manifest.json';
+            $raw = is_file($manifestFile) ? @file_get_contents($manifestFile) : false;
+            $decoded = is_string($raw) ? Json::tryDecode($raw, null, true) : null;
+            if (!is_array($decoded)) {
+                return [
+                    'ok' => true,
+                    'mode' => $effectiveMode ?? 'unconfigured',
+                    'missing' => [],
+                ];
+            }
+            $manifest = $decoded;
         }
-        return ExtensionLoader::checkPrerequisites($manifest);
+
+        $prereqs = ExtensionLoader::checkPrerequisites($manifest, $effectiveMode);
+        if ($effectiveMode === null) {
+            // When zero gateways are enabled, only base PHP/module requirements may warn;
+            // never surface local-only bin/service warnings before a local gateway is configured.
+            $baseMissing = array_values(array_filter(
+                (array)($prereqs['missing'] ?? []),
+                static fn (mixed $item): bool => is_string($item)
+                    && (str_starts_with($item, 'php-ext:') || str_starts_with($item, 'extension:'))
+            ));
+            $prereqs['mode'] = 'unconfigured';
+            $prereqs['missing'] = $baseMissing;
+            $prereqs['ok'] = empty($baseMissing);
+        }
+
+        return $prereqs;
     }
 
     private function consumeFlashMessage(): ?string

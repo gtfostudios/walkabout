@@ -56,29 +56,6 @@ foreach ($gateways as $gw) {
     }
 }
 
-if ($enabledGatewayCount === 0) {
-    $headerMetaChip = Chip::render('No gateway', [
-        'variant' => 'outline',
-        'size' => 'sm',
-        'dot' => 'gray',
-    ]);
-} elseif ($onlineGatewayCount > 0) {
-    $gwLabel = $enabledGatewayCount === 1
-        ? 'Gateway online'
-        : $onlineGatewayCount . '/' . $enabledGatewayCount . ' gateways online';
-    $headerMetaChip = Chip::render($gwLabel, [
-        'variant' => 'success',
-        'size' => 'sm',
-        'dot' => 'success',
-    ]);
-} else {
-    $headerMetaChip = Chip::render('Gateway offline', [
-        'variant' => 'warning',
-        'size' => 'sm',
-        'dot' => 'warning',
-    ]);
-}
-
 $totalPeers = count($peers);
 $onlinePeers = 0;
 $unassignedPeers = 0;
@@ -184,7 +161,6 @@ $clientPayload = [
     'flush' => true,
     'module' => 'vpn',
     'settings_href' => '/admin/vpn/settings',
-    'meta' => $headerMetaChip,
 ]) ?>
 
 <div id="vpn-admin-root"
