@@ -1,0 +1,1239 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Core\Components\Alert;
+use App\Core\Components\Button;
+use App\Core\Components\ButtonGroup;
+use App\Core\Components\Chip;
+use App\Core\Components\CopyButton;
+use App\Core\Components\Dialog;
+use App\Core\Components\Drawer;
+use App\Core\Components\EmptyState;
+use App\Core\Components\Icon;
+use App\Core\Components\Input;
+use App\Core\Components\ModuleHeader;
+use App\Core\Components\NativeSelect;
+use App\Core\Components\SearchField;
+use App\Core\Components\StatusDot;
+use App\Core\Components\SwitchControl;
+use App\Core\Components\Tabs;
+
+/**
+ * Admin VPN fleet & peers workspace (/admin/vpn).
+ * Multi-gateway HA strip + searchable flat hairline stream of all peers + assign/add/rotate drawers.
+ *
+ * @var array<string, mixed> $user
+ * @var list<array<string, mixed>> $gateways
+ * @var list<array<string, mixed>> $peers
+ * @var list<array<string, mixed>> $users
+ * @var array<string, mixed> $settings
+ * @var string $csrfToken
+ * @var array{ok?: bool, missing?: list<string>} $prereqs
+ * @var string $flash
+ * @var string $error
+ */
+$gateways = is_array($gateways ?? null) ? $gateways : [];
+$peers = is_array($peers ?? null) ? $peers : [];
+$users = is_array($users ?? null) ? $users : [];
+$settings = is_array($settings ?? null) ? $settings : [];
+$csrfToken = (string)($csrfToken ?? csrf_token());
+$prereqs = is_array($prereqs ?? null) ? $prereqs : ['ok' => true, 'missing' => []];
+$flash = (string)($flash ?? '');
+$error = (string)($error ?? '');
+$homeWifiSsid = trim((string)($settings['home_wifi_ssid'] ?? ''));
+
+$enabledGatewayCount = 0;
+$onlineGatewayCount = 0;
+foreach ($gateways as $gw) {
+    if (!is_array($gw) || empty($gw['is_enabled'])) {
+        continue;
+    }
+    $enabledGatewayCount++;
+    $gwOnline = !empty($gw['online']) || (($gw['status'] ?? '') === 'online') || (($gw['health']['ok'] ?? false) === true);
+    if ($gwOnline) {
+        $onlineGatewayCount++;
+    }
+}
+
+if ($enabledGatewayCount === 0) {
+    $headerMetaChip = Chip::render('No gateway', [
+        'variant' => 'outline',
+        'size' => 'sm',
+        'dot' => 'gray',
+    ]);
+} elseif ($onlineGatewayCount > 0) {
+    $gwLabel = $enabledGatewayCount === 1
+        ? 'Gateway online'
+        : $onlineGatewayCount . '/' . $enabledGatewayCount . ' gateways online';
+    $headerMetaChip = Chip::render($gwLabel, [
+        'variant' => 'success',
+        'size' => 'sm',
+        'dot' => 'success',
+    ]);
+} else {
+    $headerMetaChip = Chip::render('Gateway offline', [
+        'variant' => 'warning',
+        'size' => 'sm',
+        'dot' => 'warning',
+    ]);
+}
+
+$totalPeers = count($peers);
+$onlinePeers = 0;
+$unassignedPeers = 0;
+foreach ($peers as $p) {
+    if (!is_array($p)) {
+        continue;
+    }
+    if (empty($p['is_paused']) && !empty($p['online'])) {
+        $onlinePeers++;
+    }
+    if (empty($p['user_id'])) {
+        $unassignedPeers++;
+    }
+}
+
+$deviceLabels = [
+    'android' => 'Android',
+    'ios' => 'iOS / iPadOS',
+    'windows' => 'Windows',
+    'macos' => 'macOS',
+    'linux' => 'Linux',
+    'generic' => 'Generic / Router',
+];
+
+$userPickerOptions = [];
+$assignPickerOptions = ['0' => 'Unassigned'];
+$currentUserId = (int)($user['id'] ?? 0);
+foreach ($users as $u) {
+    if (!is_array($u)) {
+        continue;
+    }
+    $uid = (int)($u['id'] ?? 0);
+    if ($uid <= 0) {
+        continue;
+    }
+    $uName = trim((string)($u['display_name'] ?? ''));
+    $uHandle = trim((string)($u['username'] ?? ''));
+    $label = $uName !== '' ? $uName . ' (@' . $uHandle . ')' : '@' . $uHandle;
+    $userPickerOptions[(string)$uid] = $label;
+    $assignPickerOptions[(string)$uid] = $label;
+}
+
+$formatHandshake = static function (mixed $ts): string {
+    if ($ts === null || $ts === '' || $ts === 0 || $ts === '0') {
+        return 'Never connected';
+    }
+    if (is_numeric($ts)) {
+        $epoch = (int)$ts;
+        if ($epoch <= 0) {
+            return 'Never connected';
+        }
+        $diff = max(0, time() - $epoch);
+        if ($diff < 60) {
+            return 'Handshake ' . $diff . 's ago';
+        }
+        if ($diff < 3600) {
+            return 'Handshake ' . (int)floor($diff / 60) . 'm ago';
+        }
+        if ($diff < 86400) {
+            return 'Handshake ' . (int)floor($diff / 3600) . 'h ago';
+        }
+        return 'Handshake ' . (int)floor($diff / 86400) . 'd ago';
+    }
+    return 'Handshake ' . format_human_date((string)$ts);
+};
+
+$formatTransfer = static function (int $rx, int $tx): string {
+    if ($rx <= 0 && $tx <= 0) {
+        return 'No traffic yet';
+    }
+    return 'RX ' . format_bytes($rx) . ' / TX ' . format_bytes($tx);
+};
+
+$clientPeers = [];
+foreach ($peers as $p) {
+    if (!is_array($p)) {
+        continue;
+    }
+    $clientPeers[] = [
+        'id' => (int)($p['id'] ?? 0),
+        'user_id' => !empty($p['user_id']) ? (int)$p['user_id'] : 0,
+        'peer_name' => (string)($p['peer_name'] ?? ''),
+        'display_label' => (string)($p['display_label'] ?? $p['peer_name'] ?? ''),
+        'device_type' => (string)($p['device_type'] ?? 'generic'),
+        'assigned_ip' => (string)($p['assigned_ip'] ?? ''),
+        'tunnel_mode' => (string)($p['tunnel_mode'] ?? 'split'),
+        'exclude_android_auto' => !empty($p['exclude_android_auto']),
+        'is_paused' => !empty($p['is_paused']),
+    ];
+}
+
+$clientPayload = [
+    'csrfToken' => $csrfToken,
+    'currentUserId' => $currentUserId,
+    'peers' => $clientPeers,
+];
+?>
+
+<?= ModuleHeader::render([
+    'title' => 'VPN',
+    'subtitle' => 'Fleet gateways and WireGuard peers',
+    'icon' => 'shield',
+    'flush' => true,
+    'module' => 'vpn',
+    'settings_href' => '/admin/vpn/settings',
+    'meta' => $headerMetaChip,
+]) ?>
+
+<div id="vpn-admin-root"
+     class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-6"
+     data-vpn-admin-state="<?= e(json_encode($clientPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}') ?>">
+
+  <?= Tabs::render([
+      [
+          'value' => 'my-devices',
+          'label' => 'My Devices',
+          'href' => '/vpn',
+          'icon' => Icon::render('shield', ['size' => 'sm']),
+      ],
+      [
+          'value' => 'admin',
+          'label' => 'All Peers & Gateways',
+          'href' => '/admin/vpn',
+          'icon' => Icon::render('server', ['size' => 'sm']),
+          'badge' => $totalPeers > 0 ? $totalPeers : null,
+      ],
+      [
+          'value' => 'settings',
+          'label' => 'Settings',
+          'href' => '/admin/vpn/settings',
+          'icon' => Icon::render('settings', ['size' => 'sm']),
+      ],
+  ], 'admin', ['variant' => 'line', 'compact' => true]) ?>
+
+  <?php if ($flash !== ''): ?>
+    <?= Alert::render(['variant' => 'success', 'compact' => true, 'dismissible' => true, 'description' => $flash]) ?>
+  <?php endif; ?>
+  <?php if ($error !== ''): ?>
+    <?= Alert::render(['variant' => 'destructive', 'compact' => true, 'dismissible' => true, 'description' => $error]) ?>
+  <?php endif; ?>
+
+  <?php if (!($prereqs['ok'] ?? true)):
+      $missingList = array_values(array_filter(array_map('strval', (array)($prereqs['missing'] ?? []))));
+      $missingDetail = $missingList !== [] ? 'Missing: ' . implode(', ', $missingList) . '. ' : '';
+  ?>
+    <?= Alert::render([
+        'variant' => 'warning',
+        'compact' => true,
+        'title' => 'Host Prerequisites Missing',
+        'description' => $missingDetail . 'Run walkabout module provision vpn for a local gateway or add a remote HTTPS gateway in Settings.',
+    ]) ?>
+  <?php endif; ?>
+
+  <!-- Compact Multi-Gateway HA Strip -->
+  <section class="flex flex-col gap-3" aria-label="Configured WireGuard gateways">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2 text-xs text-text-muted">
+        <?= Icon::render('server', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+        <span class="text-sm font-semibold text-text-primary">Gateways</span>
+        <span aria-hidden="true">·</span>
+        <span class="tabular-nums"><?= $onlineGatewayCount ?> of <?= $enabledGatewayCount ?> enabled online</span>
+      </div>
+      <?= Button::render('Manage Gateways', [
+          'href' => '/admin/vpn/settings',
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('settings', ['size' => 'xs']),
+      ]) ?>
+    </div>
+
+    <?php if ($gateways === []): ?>
+      <?= EmptyState::render([
+          'icon' => 'server',
+          'title' => 'No Gateways Configured',
+          'description' => 'Add a primary local or remote walkabout-vpn daemon in Settings to start managing peers.',
+          'actions' => [
+              Button::render('Configure Gateway', [
+                  'href' => '/admin/vpn/settings',
+                  'variant' => 'primary',
+                  'size' => 'sm',
+                  'pill' => true,
+                  'icon' => Icon::render('plus', ['size' => 'sm']),
+              ]),
+          ],
+      ]) ?>
+    <?php else: ?>
+      <div id="vpn-admin-gateways-stream" class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+        <?php foreach ($gateways as $gw):
+            $gwId = (int)($gw['id'] ?? 0);
+            $gwName = trim((string)($gw['name'] ?? $gw['slug'] ?? 'Gateway'));
+            $gwRole = strtolower((string)($gw['role'] ?? 'primary'));
+            $gwMode = strtolower((string)($gw['mode'] ?? 'local'));
+            $gwEnabled = !empty($gw['is_enabled']);
+            $gwOnline = $gwEnabled && (!empty($gw['online']) || (($gw['status'] ?? '') === 'online') || (($gw['health']['ok'] ?? false) === true));
+            $gwDot = !$gwEnabled ? 'away' : ($gwOnline ? 'online' : 'offline');
+            $gwEndpoint = trim((string)($gw['endpoint_host'] ?? ''));
+            $gwPort = (int)($gw['listen_port'] ?? 51820);
+            $gwEndpointText = $gwEndpoint !== '' ? $gwEndpoint . ':' . $gwPort : (string)($gw['transport_target'] ?? 'Not configured');
+            $gwSubnet = (string)($gw['subnet_cidr'] ?? '');
+            $gwIface = (string)($gw['interface_name'] ?? 'wg0');
+            $gwActivePeers = (int)($gw['active_peers'] ?? $gw['online_peers'] ?? 0);
+            $gwTotalPeers = (int)($gw['total_peers'] ?? $gw['peer_count'] ?? 0);
+
+            $gwButtons = [
+                Button::render('Test', [
+                    'variant' => 'secondary',
+                    'size' => 'sm',
+                    'icon' => Icon::render('shield-check', ['size' => 'xs']),
+                    'tooltip' => "Test Gateway\nCheck daemon reachability and health",
+                    'attributes' => 'data-gw-test="' . $gwId . '"',
+                ]),
+                Button::render('Adopt Live Peers', [
+                    'variant' => 'secondary',
+                    'size' => 'sm',
+                    'icon' => Icon::render('refresh-cw', ['size' => 'xs']),
+                    'tooltip' => "Adopt Live Peers\nImport unknown live WireGuard peers non-destructively",
+                    'attributes' => 'data-gw-adopt="' . $gwId . '"',
+                ]),
+            ];
+        ?>
+          <div class="py-3.5 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 transition-colors hover:bg-surface-raised/40"
+               data-gateway-row="<?= $gwId ?>">
+            <div class="flex items-start gap-3 min-w-0 flex-1">
+              <div class="mt-1.5 shrink-0" data-gw-dot>
+                <?= StatusDot::render($gwDot, ['size' => 'sm', 'srLabel' => $gwOnline ? 'Online' : ($gwEnabled ? 'Offline' : 'Disabled')]) ?>
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-semibold text-text-primary truncate"><?= e($gwName) ?></span>
+                  <?= Chip::render($gwRole === 'secondary' ? 'Secondary' : 'Primary', [
+                      'variant' => $gwRole === 'secondary' ? 'secondary' : 'tonal',
+                      'size' => 'sm',
+                  ]) ?>
+                  <?= Chip::render($gwMode === 'remote' ? 'Remote' : 'Local', [
+                      'variant' => $gwMode === 'remote' ? 'info' : 'outline',
+                      'size' => 'sm',
+                  ]) ?>
+                  <?php if (!$gwEnabled): ?>
+                    <?= Chip::render('Disabled', ['variant' => 'warning', 'size' => 'sm']) ?>
+                  <?php endif; ?>
+                </div>
+                <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted">
+                  <span class="font-mono text-text-secondary"><?= e($gwEndpointText) ?></span>
+                  <?php if ($gwSubnet !== ''): ?>
+                    <span aria-hidden="true">·</span>
+                    <span class="font-mono"><?= e($gwSubnet) ?></span>
+                  <?php endif; ?>
+                  <span aria-hidden="true">·</span>
+                  <span class="font-mono"><?= e($gwIface) ?></span>
+                  <span aria-hidden="true">·</span>
+                  <span class="tabular-nums" data-gw-peer-summary><?= $gwActivePeers ?>/<?= $gwTotalPeers ?> peers active</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0 ml-auto">
+              <?= ButtonGroup::render($gwButtons, ['variant' => 'joined', 'size' => 'sm']) ?>
+            </div>
+          </div>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+  </section>
+
+  <!-- All Peers Toolbar -->
+  <section class="flex flex-col gap-3" aria-label="All VPN peers">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted min-w-0">
+        <?= Icon::render('users', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+        <span class="text-text-secondary font-medium tabular-nums">
+          <?= $totalPeers === 1 ? '1 peer' : $totalPeers . ' peers' ?> · <?= $onlinePeers ?> online
+          <?php if ($unassignedPeers > 0): ?>
+            · <?= $unassignedPeers ?> unassigned
+          <?php endif; ?>
+        </span>
+        <span aria-hidden="true" class="hidden sm:inline">·</span>
+        <span data-admin-status-note class="hidden sm:inline text-text-muted transition-colors">Pause switches apply immediately</span>
+      </div>
+
+      <div class="flex items-center gap-2.5 w-full sm:w-auto justify-end">
+        <?= SearchField::render('peer_filter', [
+            'id' => 'vpn-admin-peer-search',
+            'placeholder' => 'Filter label, owner, IP, key...',
+            'size' => 'sm',
+            'class' => 'flex-1 sm:flex-none sm:w-64',
+        ]) ?>
+        <?= Button::render('Add Peer', [
+            'id' => 'vpn-admin-add-peer-btn',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'pill' => true,
+            'disabled' => $enabledGatewayCount === 0,
+            'icon' => Icon::render('plus', ['size' => 'sm']),
+            'tooltip' => $enabledGatewayCount === 0 ? "No enabled gateway\nEnable a gateway in Settings first" : '',
+            'attributes' => 'data-admin-open-create="true"',
+        ]) ?>
+      </div>
+    </div>
+
+    <?php if ($peers === []): ?>
+      <?= EmptyState::render([
+          'icon' => 'shield',
+          'title' => 'No WireGuard Peers Yet',
+          'description' => 'Provision a new peer for any Walkabout user or click Adopt Live Peers on an online gateway to import existing tunnels.',
+      ]) ?>
+    <?php else: ?>
+      <div id="vpn-admin-peers-stream" class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+        <?php foreach ($peers as $peer):
+            $peerId = (int)($peer['id'] ?? 0);
+            $peerName = (string)($peer['peer_name'] ?? '');
+            $displayLabel = trim((string)($peer['display_label'] ?? '')) !== '' ? (string)$peer['display_label'] : $peerName;
+            $ownerId = !empty($peer['user_id']) ? (int)$peer['user_id'] : 0;
+            $ownerUsername = trim((string)($peer['owner_username'] ?? ''));
+            $ownerDisplay = trim((string)($peer['owner_display_name'] ?? ''));
+            $ownerLabel = $ownerDisplay !== '' ? $ownerDisplay : ($ownerUsername !== '' ? '@' . $ownerUsername : '');
+            $deviceType = strtolower((string)($peer['device_type'] ?? 'generic'));
+            $deviceText = $deviceLabels[$deviceType] ?? ucfirst($deviceType);
+            $tunnelMode = strtolower((string)($peer['tunnel_mode'] ?? 'split'));
+            $isFull = $tunnelMode === 'full';
+            $isPaused = !empty($peer['is_paused']);
+            $isOnline = !$isPaused && !empty($peer['online']);
+            $dotStatus = $isPaused ? 'away' : ($isOnline ? 'online' : 'offline');
+            $pubKey = (string)($peer['public_key'] ?? '');
+            $pubKeyShort = strlen($pubKey) > 12 ? substr($pubKey, 0, 12) . '...' : $pubKey;
+
+            $assignedIps = [];
+            $primaryIp = trim((string)($peer['assigned_ip'] ?? ''));
+            if ($primaryIp !== '') {
+                $assignedIps[] = $primaryIp;
+            }
+            foreach ((array)($peer['gateway_ips'] ?? []) as $gwIp) {
+                $gwIpStr = is_array($gwIp) ? trim((string)($gwIp['ip'] ?? $gwIp['assigned_ip'] ?? '')) : trim((string)$gwIp);
+                if ($gwIpStr !== '' && !in_array($gwIpStr, $assignedIps, true)) {
+                    $assignedIps[] = $gwIpStr;
+                }
+            }
+
+            $handshakeText = $formatHandshake($peer['latest_handshake'] ?? null);
+            $transferText = $formatTransfer((int)($peer['rx_bytes'] ?? 0), (int)($peer['tx_bytes'] ?? 0));
+            $searchHaystack = strtolower(
+                $displayLabel . ' ' . $peerName . ' ' . $ownerLabel . ' @' . $ownerUsername . ' '
+                . implode(' ', $assignedIps) . ' ' . $pubKey . ' ' . $tunnelMode . ' ' . $deviceType
+                . ($ownerId === 0 ? ' unassigned' : '')
+            );
+
+            $rowActions = [
+                Button::render('', [
+                    'variant' => 'secondary',
+                    'size' => 'icon-sm',
+                    'icon' => Icon::render('user-plus', ['size' => 'sm']),
+                    'tooltip' => "Assign Owner\nLink or reassign this peer to a Walkabout user",
+                    'attributes' => 'data-admin-open-assign="' . $peerId . '"',
+                ]),
+                Button::render('', [
+                    'variant' => 'secondary',
+                    'size' => 'icon-sm',
+                    'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+                    'tooltip' => "Rotate & Edit Peer\nUpdate settings and generate fresh keys",
+                    'attributes' => 'data-admin-open-rotate="' . $peerId . '"',
+                ]),
+                Button::delete([
+                    'tooltip' => "Revoke Peer\nPermanently remove peer access from all gateways",
+                    'attributes' => 'data-admin-revoke-peer="' . $peerId . '" data-peer-label="' . e($displayLabel) . '"',
+                ]),
+            ];
+        ?>
+          <div class="py-4 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors hover:bg-surface-raised/40"
+               data-admin-peer-row="true"
+               data-peer-id="<?= $peerId ?>"
+               data-search-text="<?= e($searchHaystack) ?>">
+
+            <div class="flex items-start gap-3 min-w-0 flex-1">
+              <div class="mt-1.5 shrink-0">
+                <?= StatusDot::render($dotStatus, ['size' => 'sm', 'srLabel' => $isPaused ? 'Paused' : ($isOnline ? 'Online' : 'Offline')]) ?>
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-semibold text-text-primary truncate"><?= e($displayLabel) ?></span>
+                  <?php if ($ownerId > 0 && $ownerLabel !== ''): ?>
+                    <?= Chip::render($ownerLabel, [
+                        'variant' => 'default',
+                        'size' => 'sm',
+                        'icon' => Icon::render('user', ['size' => 'xs']),
+                    ]) ?>
+                  <?php else: ?>
+                    <?= Chip::render('Unassigned', [
+                        'variant' => 'warning',
+                        'size' => 'sm',
+                        'icon' => Icon::render('user-plus', ['size' => 'xs']),
+                    ]) ?>
+                  <?php endif; ?>
+                  <?= Chip::render($isFull ? 'Full' : 'Split', [
+                      'variant' => $isFull ? 'tonal' : 'info',
+                      'size' => 'sm',
+                  ]) ?>
+                  <?= Chip::render($deviceText, [
+                      'variant' => 'secondary',
+                      'size' => 'sm',
+                  ]) ?>
+                  <span data-peer-paused-chip class="<?= $isPaused ? '' : 'hidden' ?>">
+                    <?= Chip::render('Paused', ['variant' => 'warning', 'size' => 'sm']) ?>
+                  </span>
+                </div>
+
+                <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted">
+                  <span class="font-mono text-text-secondary"><?= e($peerName) ?></span>
+                  <?php if ($assignedIps !== []): ?>
+                    <span aria-hidden="true">·</span>
+                    <span class="font-mono tabular-nums"><?= e(implode(', ', $assignedIps)) ?></span>
+                  <?php endif; ?>
+                  <?php if ($pubKeyShort !== ''): ?>
+                    <span aria-hidden="true" class="hidden md:inline">·</span>
+                    <span class="hidden md:inline font-mono" data-tooltip="<?= e($pubKey) ?>"><?= e($pubKeyShort) ?></span>
+                  <?php endif; ?>
+                  <span aria-hidden="true">·</span>
+                  <span><?= e($handshakeText) ?></span>
+                  <span aria-hidden="true" class="hidden sm:inline">·</span>
+                  <span class="hidden sm:inline tabular-nums"><?= e($transferText) ?></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-3 shrink-0 ml-auto">
+              <div class="inline-flex items-center gap-2"
+                   data-peer-switch-wrap="true"
+                   data-tooltip="<?= e($isPaused ? "Peer paused\nToggle on to resume tunnel access" : "Peer active\nToggle off to pause tunnel access") ?>">
+                <?= SwitchControl::render('admin_peer_active_' . $peerId, [
+                    'id' => 'vpn-admin-peer-toggle-' . $peerId,
+                    'checked' => !$isPaused,
+                    'aria-label' => 'Toggle tunnel access for ' . $displayLabel,
+                ]) ?>
+              </div>
+
+              <?= ButtonGroup::render($rowActions, ['variant' => 'joined', 'size' => 'sm']) ?>
+            </div>
+          </div>
+        <?php endforeach; ?>
+      </div>
+
+      <div id="vpn-admin-filter-empty" class="hidden">
+        <?= EmptyState::render([
+            'icon' => 'search',
+            'title' => 'No matching peers',
+            'description' => 'Try a different label, owner handle, IP address, or public key prefix.',
+        ]) ?>
+      </div>
+    <?php endif; ?>
+  </section>
+
+  <?php
+  // Slide-over Drawer: Add / Rotate Peer (with user picker).
+  $peerDrawerContent = '<form id="vpn-admin-peer-form" class="flex flex-col gap-4">'
+      . '<input type="hidden" id="vpn-admin-peer-id" name="peer_id" value="">'
+      . '<div id="vpn-admin-rotate-notice" class="hidden">'
+      . Alert::render([
+          'variant' => 'info',
+          'compact' => true,
+          'description' => 'Saving generates a fresh WireGuard keypair and replaces the previous configuration on all gateways.',
+      ])
+      . '</div>'
+      . '<div id="vpn-admin-user-wrap">'
+      . NativeSelect::render('user_id', [
+          'id' => 'vpn-admin-peer-user',
+          'label' => 'Owner',
+          'value' => (string)$currentUserId,
+          'options' => $userPickerOptions,
+      ])
+      . '</div>'
+      . Input::render('display_label', [
+          'id' => 'vpn-admin-peer-label',
+          'label' => 'Device Name',
+          'placeholder' => 'e.g. Tablet or Work Laptop',
+          'required' => true,
+      ])
+      . NativeSelect::render('device_type', [
+          'id' => 'vpn-admin-peer-type',
+          'label' => 'Device Type',
+          'value' => 'android',
+          'options' => $deviceLabels,
+      ])
+      . NativeSelect::render('tunnel_mode', [
+          'id' => 'vpn-admin-peer-mode',
+          'label' => 'Tunnel Mode',
+          'value' => 'split',
+          'options' => [
+              'split' => 'Split Tunnel (LAN & private DNS)',
+              'full' => 'Full Tunnel (All internet traffic)',
+          ],
+      ])
+      . '<div id="vpn-admin-android-wrap" class="border-t border-b border-border-subtle py-3">'
+      . SwitchControl::render('exclude_android_auto', [
+          'id' => 'vpn-admin-peer-android',
+          'checked' => true,
+          'align' => 'between',
+          'label' => 'Bypass Android Auto',
+          'description' => 'Exclude Android Auto from the tunnel for wireless head units',
+      ])
+      . '</div>'
+      . '<p id="vpn-admin-peer-error" class="hidden text-xs font-medium text-status-danger" role="alert"></p>'
+      . '</form>';
+
+  $peerDrawerFooter = Button::render('Cancel', [
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'pill' => true,
+          'attributes' => 'data-dialog-close="true"',
+      ])
+      . Button::render('Create & Show QR', [
+          'id' => 'vpn-admin-peer-submit',
+          'variant' => 'primary',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('check', ['size' => 'xs']),
+      ]);
+
+  echo Drawer::render([
+      'id' => 'vpn-admin-peer-drawer',
+      'side' => 'right',
+      'title' => 'Add Peer',
+      'description' => 'Provision a WireGuard peer for a Walkabout user',
+      'divided' => true,
+      'class' => 'sm:w-[440px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+      'content' => $peerDrawerContent,
+      'footer' => $peerDrawerFooter,
+  ]);
+
+  // Slide-over Drawer: Assign Owner.
+  $assignDrawerContent = '<form id="vpn-assign-form" class="flex flex-col gap-4">'
+      . '<input type="hidden" id="vpn-assign-peer-id" name="peer_id" value="">'
+      . '<div class="p-3 rounded-xl bg-surface-sunken border border-border-subtle flex flex-col gap-1">'
+      . '<span id="vpn-assign-peer-title" class="text-sm font-semibold text-text-primary"></span>'
+      . '<span id="vpn-assign-peer-meta" class="text-xs font-mono text-text-muted"></span>'
+      . '</div>'
+      . NativeSelect::render('assign_user_id', [
+          'id' => 'vpn-assign-user-select',
+          'label' => 'Assigned User',
+          'value' => '0',
+          'options' => $assignPickerOptions,
+      ])
+      . '<p id="vpn-assign-error" class="hidden text-xs font-medium text-status-danger" role="alert"></p>'
+      . '</form>';
+
+  $assignDrawerFooter = Button::render('Cancel', [
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'pill' => true,
+          'attributes' => 'data-dialog-close="true"',
+      ])
+      . Button::render('Save Owner', [
+          'id' => 'vpn-assign-submit',
+          'variant' => 'primary',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('check', ['size' => 'xs']),
+      ]);
+
+  echo Drawer::render([
+      'id' => 'vpn-assign-drawer',
+      'side' => 'right',
+      'title' => 'Assign Peer Owner',
+      'description' => 'Link an adopted or existing peer to a Walkabout account',
+      'divided' => true,
+      'class' => 'sm:w-[440px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+      'content' => $assignDrawerContent,
+      'footer' => $assignDrawerFooter,
+  ]);
+
+  // Shared One-Time QR & .conf Modal (Dialog).
+  $haToggleButtons = ButtonGroup::render([
+      Button::render('Primary Gateway', [
+          'id' => 'vpn-qr-tab-primary',
+          'variant' => 'tonal',
+          'size' => 'sm',
+          'attributes' => 'data-qr-slot="primary"',
+      ]),
+      Button::render('Secondary Gateway (HA)', [
+          'id' => 'vpn-qr-tab-secondary',
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'attributes' => 'data-qr-slot="secondary"',
+      ]),
+  ], ['variant' => 'joined', 'size' => 'sm']);
+
+  $wifiHintText = $homeWifiSsid !== ''
+      ? 'Activate the tunnel. Add "' . $homeWifiSsid . '" to trusted Wi-Fi SSIDs in WG Tunnel or WireGuard On-Demand for automatic home bypass.'
+      : 'Activate the tunnel and verify connectivity.';
+
+  $qrDialogContent = '<div class="flex flex-col gap-4 pt-2">'
+      . Alert::render([
+          'variant' => 'warning',
+          'compact' => true,
+          'description' => 'Private key is generated in memory and never stored. Scan the QR code or download the .conf file before closing.',
+      ])
+      . '<div id="vpn-qr-warnings" class="hidden rounded-xl border border-status-warning-border bg-status-warning-bg px-3.5 py-2 text-xs text-status-warning"></div>'
+      . '<div id="vpn-qr-ha-switcher" class="hidden flex items-center justify-center">' . $haToggleButtons . '</div>'
+      . '<div class="flex flex-col items-center gap-3">'
+      . '<div id="vpn-qr-svg-wrap" class="rounded-xl bg-white p-3 border border-border-subtle shadow-sm w-60 max-w-full flex items-center justify-center"></div>'
+      . '<div class="flex flex-wrap items-center justify-center gap-2">'
+      . Button::render('Download .conf', [
+          'id' => 'vpn-qr-download-btn',
+          'variant' => 'primary',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('file-text', ['size' => 'xs']),
+      ])
+      . CopyButton::render([
+          'value' => '',
+          'id' => 'vpn-qr-copy-btn',
+          'label' => 'Copy Config',
+          'successLabel' => 'Copied',
+          'size' => 'sm',
+          'pill' => true,
+          'toastMessage' => 'WireGuard configuration copied to clipboard.',
+      ])
+      . '</div>'
+      . '</div>'
+      . '<div class="border-t border-border-subtle pt-3 flex flex-col gap-2">'
+      . '<span class="text-xs font-semibold text-text-primary">Quick Setup Guide</span>'
+      . '<ol class="list-decimal list-inside space-y-1 text-xs text-text-secondary leading-relaxed">'
+      . '<li>Install the official WireGuard app (or WG Tunnel on Android).</li>'
+      . '<li>Scan the QR code on mobile or import the .conf file on desktop.</li>'
+      . '<li>' . e($wifiHintText) . '</li>'
+      . '</ol>'
+      . '</div>'
+      . '</div>';
+
+  echo Dialog::render([
+      'id' => 'vpn-qr-dialog',
+      'size' => 'lg',
+      'title' => 'Peer Configuration Ready',
+      'description' => 'One-time WireGuard credentials generated in memory',
+      'divided' => true,
+      'content' => $qrDialogContent,
+  ]);
+
+  // Revoke Peer Confirmation Dialog.
+  $revokeFooter = Button::render('Cancel', [
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'pill' => true,
+          'attributes' => 'data-dialog-close="true"',
+      ])
+      . Button::render('Revoke Peer', [
+          'id' => 'vpn-admin-revoke-confirm',
+          'variant' => 'destructive',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('trash-2', ['size' => 'xs']),
+      ]);
+
+  echo Dialog::render([
+      'id' => 'vpn-admin-revoke-dialog',
+      'size' => 'sm',
+      'title' => 'Revoke WireGuard Peer',
+      'description' => 'This removes the peer key from all gateways immediately.',
+      'divided' => true,
+      'content' => '<p id="vpn-admin-revoke-msg" class="text-sm text-text-secondary py-2">Are you sure you want to revoke this peer?</p>',
+      'footer' => $revokeFooter,
+  ]);
+  ?>
+</div>
+
+<script nonce="<?= e(csp_nonce()) ?>">
+(function () {
+  'use strict';
+
+  const root = document.getElementById('vpn-admin-root');
+  if (!root) return;
+
+  let state = {};
+  try {
+    state = JSON.parse(root.getAttribute('data-vpn-admin-state') || '{}');
+  } catch (_err) {
+    return;
+  }
+
+  const csrfToken = String(state.csrfToken || '');
+  const peersById = new Map();
+  (Array.isArray(state.peers) ? state.peers : []).forEach(function (peer) {
+    peersById.set(Number(peer.id), peer);
+  });
+
+  const searchInput = document.getElementById('vpn-admin-peer-search');
+  const peerStreamEl = document.getElementById('vpn-admin-peers-stream');
+  const filterEmptyEl = document.getElementById('vpn-admin-filter-empty');
+  const statusNoteEl = root.querySelector('[data-admin-status-note]');
+
+  const peerDrawer = document.getElementById('vpn-admin-peer-drawer');
+  const peerDrawerTitle = document.getElementById('vpn-admin-peer-drawer-title');
+  const peerIdInput = document.getElementById('vpn-admin-peer-id');
+  const peerUserWrap = document.getElementById('vpn-admin-user-wrap');
+  const peerUserSelect = document.getElementById('vpn-admin-peer-user');
+  const peerLabelInput = document.getElementById('vpn-admin-peer-label');
+  const peerTypeSelect = document.getElementById('vpn-admin-peer-type');
+  const peerModeSelect = document.getElementById('vpn-admin-peer-mode');
+  const peerAndroidWrap = document.getElementById('vpn-admin-android-wrap');
+  const peerAndroidSwitch = document.getElementById('vpn-admin-peer-android');
+  const peerRotateNotice = document.getElementById('vpn-admin-rotate-notice');
+  const peerErrorEl = document.getElementById('vpn-admin-peer-error');
+  const peerSubmitBtn = document.getElementById('vpn-admin-peer-submit');
+
+  const assignDrawer = document.getElementById('vpn-assign-drawer');
+  const assignPeerIdInput = document.getElementById('vpn-assign-peer-id');
+  const assignPeerTitle = document.getElementById('vpn-assign-peer-title');
+  const assignPeerMeta = document.getElementById('vpn-assign-peer-meta');
+  const assignUserSelect = document.getElementById('vpn-assign-user-select');
+  const assignErrorEl = document.getElementById('vpn-assign-error');
+  const assignSubmitBtn = document.getElementById('vpn-assign-submit');
+
+  const qrDialog = document.getElementById('vpn-qr-dialog');
+  const qrWarningsEl = document.getElementById('vpn-qr-warnings');
+  const qrHaSwitcher = document.getElementById('vpn-qr-ha-switcher');
+  const qrTabPrimary = document.getElementById('vpn-qr-tab-primary');
+  const qrTabSecondary = document.getElementById('vpn-qr-tab-secondary');
+  const qrSvgWrap = document.getElementById('vpn-qr-svg-wrap');
+  const qrDownloadBtn = document.getElementById('vpn-qr-download-btn');
+  const qrCopyBtn = document.getElementById('vpn-qr-copy-btn');
+
+  const revokeDialog = document.getElementById('vpn-admin-revoke-dialog');
+  const revokeMsgEl = document.getElementById('vpn-admin-revoke-msg');
+  const revokeConfirmBtn = document.getElementById('vpn-admin-revoke-confirm');
+
+  let activeQrPayload = null;
+  let activeQrSlot = 'primary';
+  let pendingRevokePeerId = 0;
+  let shouldReloadAfterQrClose = false;
+
+  function notify(message, type) {
+    if (typeof window.showToast === 'function' && message) {
+      window.showToast(message, type || 'success', { duration: type === 'error' ? 4 : 2.5 });
+    }
+  }
+
+  function setStatusNote(text, tone) {
+    if (!statusNoteEl) return;
+    statusNoteEl.textContent = text;
+    statusNoteEl.classList.remove('text-text-muted', 'text-status-success', 'text-status-danger');
+    if (tone === 'success') statusNoteEl.classList.add('text-status-success');
+    else if (tone === 'error') statusNoteEl.classList.add('text-status-danger');
+    else statusNoteEl.classList.add('text-text-muted');
+  }
+
+  async function apiPost(url, payload) {
+    const body = Object.assign({ csrf_token: csrfToken }, payload || {});
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify(body),
+      credentials: 'same-origin',
+    });
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_err) {
+      data = {};
+    }
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || 'Request failed (' + resp.status + ')');
+    }
+    return data;
+  }
+
+  function applyFilter() {
+    if (!peerStreamEl) return;
+    const query = searchInput ? searchInput.value.trim().toLowerCase() : '';
+    const rows = Array.from(peerStreamEl.querySelectorAll('[data-admin-peer-row]'));
+    let visible = 0;
+    rows.forEach(function (row) {
+      const hay = (row.getAttribute('data-search-text') || '').toLowerCase();
+      const match = query === '' || hay.includes(query);
+      row.classList.toggle('hidden', !match);
+      if (match) visible++;
+    });
+    if (filterEmptyEl) {
+      filterEmptyEl.classList.toggle('hidden', rows.length === 0 || visible > 0);
+    }
+    peerStreamEl.classList.toggle('hidden', rows.length > 0 && visible === 0);
+  }
+
+  function syncAndroidVisibility() {
+    if (!peerAndroidWrap || !peerTypeSelect) return;
+    peerAndroidWrap.classList.toggle('hidden', peerTypeSelect.value !== 'android');
+  }
+
+  function openPeerDrawer(peerId) {
+    if (!peerDrawer) return;
+    if (peerErrorEl) {
+      peerErrorEl.textContent = '';
+      peerErrorEl.classList.add('hidden');
+    }
+    const existing = peerId ? peersById.get(Number(peerId)) : null;
+
+    if (existing) {
+      if (peerDrawerTitle) peerDrawerTitle.textContent = 'Rotate & Edit Peer';
+      if (peerIdInput) peerIdInput.value = String(existing.id);
+      if (peerUserWrap) peerUserWrap.classList.add('hidden');
+      if (peerLabelInput) peerLabelInput.value = existing.display_label || existing.peer_name || '';
+      if (peerTypeSelect) peerTypeSelect.value = existing.device_type || 'generic';
+      if (peerModeSelect) peerModeSelect.value = existing.tunnel_mode || 'split';
+      if (peerAndroidSwitch) {
+        peerAndroidSwitch.checked = Boolean(existing.exclude_android_auto);
+        peerAndroidSwitch.setAttribute('aria-checked', existing.exclude_android_auto ? 'true' : 'false');
+      }
+      if (peerRotateNotice) peerRotateNotice.classList.remove('hidden');
+      if (peerSubmitBtn) {
+        const tn = Array.from(peerSubmitBtn.childNodes).find(function (n) {
+          return n.nodeType === Node.TEXT_NODE && n.textContent.trim() !== '';
+        });
+        if (tn) tn.textContent = 'Rotate & Show QR';
+      }
+    } else {
+      if (peerDrawerTitle) peerDrawerTitle.textContent = 'Add Peer';
+      if (peerIdInput) peerIdInput.value = '';
+      if (peerUserWrap) peerUserWrap.classList.remove('hidden');
+      if (peerUserSelect && state.currentUserId) peerUserSelect.value = String(state.currentUserId);
+      if (peerLabelInput) peerLabelInput.value = '';
+      if (peerTypeSelect) peerTypeSelect.value = 'android';
+      if (peerModeSelect) peerModeSelect.value = 'split';
+      if (peerAndroidSwitch) {
+        peerAndroidSwitch.checked = true;
+        peerAndroidSwitch.setAttribute('aria-checked', 'true');
+      }
+      if (peerRotateNotice) peerRotateNotice.classList.add('hidden');
+      if (peerSubmitBtn) {
+        const tn = Array.from(peerSubmitBtn.childNodes).find(function (n) {
+          return n.nodeType === Node.TEXT_NODE && n.textContent.trim() !== '';
+        });
+        if (tn) tn.textContent = 'Create & Show QR';
+      }
+    }
+
+    syncAndroidVisibility();
+    peerDrawer.showModal();
+    if (peerLabelInput) peerLabelInput.focus();
+  }
+
+  function openAssignDrawer(peerId) {
+    const peer = peersById.get(Number(peerId));
+    if (!peer || !assignDrawer) return;
+    if (assignErrorEl) {
+      assignErrorEl.textContent = '';
+      assignErrorEl.classList.add('hidden');
+    }
+    if (assignPeerIdInput) assignPeerIdInput.value = String(peer.id);
+    if (assignPeerTitle) assignPeerTitle.textContent = peer.display_label || peer.peer_name;
+    if (assignPeerMeta) assignPeerMeta.textContent = peer.peer_name + (peer.assigned_ip ? ' · ' + peer.assigned_ip : '');
+    if (assignUserSelect) assignUserSelect.value = String(peer.user_id || 0);
+    assignDrawer.showModal();
+  }
+
+  function renderQrSlot(slot) {
+    if (!activeQrPayload || !qrSvgWrap) return;
+    activeQrSlot = slot === 'secondary' && activeQrPayload.qr_svg_secondary ? 'secondary' : 'primary';
+
+    const svgMarkup = activeQrSlot === 'secondary'
+      ? (activeQrPayload.qr_svg_secondary || '')
+      : (activeQrPayload.qr_svg_primary || '');
+    const configText = activeQrSlot === 'secondary'
+      ? (activeQrPayload.config_secondary || '')
+      : (activeQrPayload.config_primary || '');
+
+    qrSvgWrap.innerHTML = svgMarkup;
+    const svgEl = qrSvgWrap.querySelector('svg');
+    if (svgEl) svgEl.classList.add('w-full', 'h-auto', 'block');
+    if (qrCopyBtn) qrCopyBtn.setAttribute('data-copy-value', configText);
+
+    if (qrTabPrimary && qrTabSecondary) {
+      const isPrimary = activeQrSlot === 'primary';
+      qrTabPrimary.classList.toggle('bg-accent-container', isPrimary);
+      qrTabPrimary.classList.toggle('border-accent-border', isPrimary);
+      qrTabSecondary.classList.toggle('bg-accent-container', !isPrimary);
+      qrTabSecondary.classList.toggle('border-accent-border', !isPrimary);
+    }
+  }
+
+  function showQrDialog(data) {
+    if (!qrDialog) return;
+    activeQrPayload = data;
+    shouldReloadAfterQrClose = true;
+    const hasSecondary = Boolean(data.qr_svg_secondary && data.config_secondary);
+    if (qrHaSwitcher) qrHaSwitcher.classList.toggle('hidden', !hasSecondary);
+    const warnings = Array.isArray(data.gateway_warnings) ? data.gateway_warnings.filter(Boolean) : [];
+    if (qrWarningsEl) {
+      qrWarningsEl.textContent = warnings.join(' ');
+      qrWarningsEl.classList.toggle('hidden', warnings.length === 0);
+    }
+    renderQrSlot('primary');
+    qrDialog.showModal();
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener('input', applyFilter);
+    const searchRoot = searchInput.closest('[data-search-field-root]');
+    const clearBtn = searchRoot ? searchRoot.querySelector('[data-search-clear]') : null;
+    if (clearBtn) clearBtn.addEventListener('click', function () { setTimeout(applyFilter, 0); });
+  }
+
+  if (peerTypeSelect) {
+    peerTypeSelect.addEventListener('change', syncAndroidVisibility);
+  }
+
+  root.addEventListener('click', async function (event) {
+    const testBtn = event.target.closest('[data-gw-test]');
+    if (testBtn) {
+      const gwId = Number(testBtn.getAttribute('data-gw-test') || 0);
+      if (gwId <= 0) return;
+      testBtn.disabled = true;
+      try {
+        const res = await apiPost('/admin/vpn/gateways/' + gwId + '/test', {});
+        const ms = typeof res.latency_ms === 'number' ? ' (' + res.latency_ms + ' ms)' : '';
+        notify('Gateway online' + ms + '.', 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Gateway health check failed.', 'error');
+      } finally {
+        testBtn.disabled = false;
+      }
+      return;
+    }
+
+    const adoptBtn = event.target.closest('[data-gw-adopt]');
+    if (adoptBtn) {
+      const gwId = Number(adoptBtn.getAttribute('data-gw-adopt') || 0);
+      if (gwId <= 0) return;
+      adoptBtn.disabled = true;
+      try {
+        const res = await apiPost('/admin/vpn/gateways/' + gwId + '/adopt', {});
+        const imported = Number(res.imported_count || 0);
+        const existing = Number(res.existing_count || 0);
+        notify('Adopted gateway: ' + imported + ' new, ' + existing + ' existing.', 'success');
+        if (imported > 0) window.location.reload();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Gateway adoption failed.', 'error');
+      } finally {
+        adoptBtn.disabled = false;
+      }
+      return;
+    }
+
+    const createBtn = event.target.closest('[data-admin-open-create]');
+    if (createBtn && !createBtn.disabled) {
+      openPeerDrawer(0);
+      return;
+    }
+
+    const rotateBtn = event.target.closest('[data-admin-open-rotate]');
+    if (rotateBtn) {
+      const pid = Number(rotateBtn.getAttribute('data-admin-open-rotate') || 0);
+      if (pid > 0) openPeerDrawer(pid);
+      return;
+    }
+
+    const assignBtn = event.target.closest('[data-admin-open-assign]');
+    if (assignBtn) {
+      const pid = Number(assignBtn.getAttribute('data-admin-open-assign') || 0);
+      if (pid > 0) openAssignDrawer(pid);
+      return;
+    }
+
+    const revokeBtn = event.target.closest('[data-admin-revoke-peer]');
+    if (revokeBtn) {
+      pendingRevokePeerId = Number(revokeBtn.getAttribute('data-admin-revoke-peer') || 0);
+      const label = revokeBtn.getAttribute('data-peer-label') || 'this peer';
+      if (revokeMsgEl) {
+        revokeMsgEl.textContent = 'Revoke "' + label + '"? Its WireGuard key will stop working immediately.';
+      }
+      if (revokeDialog && pendingRevokePeerId > 0) revokeDialog.showModal();
+      return;
+    }
+
+    const qrSlotBtn = event.target.closest('[data-qr-slot]');
+    if (qrSlotBtn) {
+      renderQrSlot(qrSlotBtn.getAttribute('data-qr-slot') || 'primary');
+    }
+  });
+
+  if (peerSubmitBtn) {
+    const peerForm = document.getElementById('vpn-admin-peer-form');
+    if (peerForm) {
+      peerForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        peerSubmitBtn.click();
+      });
+    }
+    peerSubmitBtn.addEventListener('click', async function () {
+      const peerId = Number(peerIdInput ? peerIdInput.value : 0);
+      const displayLabel = peerLabelInput ? peerLabelInput.value.trim() : '';
+      const deviceType = peerTypeSelect ? peerTypeSelect.value : 'generic';
+      const tunnelMode = peerModeSelect ? peerModeSelect.value : 'split';
+      const excludeAndroidAuto = deviceType === 'android' && peerAndroidSwitch ? Boolean(peerAndroidSwitch.checked) : false;
+      const targetUserId = peerUserSelect ? Number(peerUserSelect.value || 0) : 0;
+
+      if (!displayLabel) {
+        if (peerErrorEl) {
+          peerErrorEl.textContent = 'Please enter a device name.';
+          peerErrorEl.classList.remove('hidden');
+        }
+        return;
+      }
+
+      peerSubmitBtn.disabled = true;
+      try {
+        const url = peerId > 0 ? '/vpn/peers/' + peerId + '/rotate' : '/vpn/peers';
+        const payload = {
+          display_label: displayLabel,
+          device_type: deviceType,
+          tunnel_mode: tunnelMode,
+          exclude_android_auto: excludeAndroidAuto,
+        };
+        if (peerId === 0 && targetUserId > 0) {
+          payload.user_id = targetUserId;
+        }
+        const data = await apiPost(url, payload);
+        if (peerDrawer) peerDrawer.close();
+        notify(peerId > 0 ? 'Peer keys rotated.' : 'Peer created.', 'success');
+        showQrDialog(data);
+      } catch (err) {
+        if (peerErrorEl) {
+          peerErrorEl.textContent = err instanceof Error ? err.message : 'Unable to save peer.';
+          peerErrorEl.classList.remove('hidden');
+        }
+      } finally {
+        peerSubmitBtn.disabled = false;
+      }
+    });
+  }
+
+  if (assignSubmitBtn) {
+    const assignForm = document.getElementById('vpn-assign-form');
+    if (assignForm) {
+      assignForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        assignSubmitBtn.click();
+      });
+    }
+    assignSubmitBtn.addEventListener('click', async function () {
+      const peerId = Number(assignPeerIdInput ? assignPeerIdInput.value : 0);
+      if (peerId <= 0) return;
+      const userIdVal = assignUserSelect ? Number(assignUserSelect.value || 0) : 0;
+      assignSubmitBtn.disabled = true;
+      try {
+        await apiPost('/admin/vpn/peers/' + peerId + '/assign', {
+          user_id: userIdVal > 0 ? userIdVal : null,
+        });
+        if (assignDrawer) assignDrawer.close();
+        notify('Peer owner updated.', 'success');
+        window.location.reload();
+      } catch (err) {
+        if (assignErrorEl) {
+          assignErrorEl.textContent = err instanceof Error ? err.message : 'Unable to update peer owner.';
+          assignErrorEl.classList.remove('hidden');
+        }
+      } finally {
+        assignSubmitBtn.disabled = false;
+      }
+    });
+  }
+
+  if (qrDownloadBtn) {
+    qrDownloadBtn.addEventListener('click', function () {
+      if (!activeQrPayload) return;
+      const cfg = activeQrSlot === 'secondary'
+        ? (activeQrPayload.config_secondary || '')
+        : (activeQrPayload.config_primary || '');
+      if (!cfg) return;
+      const peerObj = activeQrPayload.peer || {};
+      const baseName = String(peerObj.peer_name || 'wireguard-peer').replace(/[^a-zA-Z0-9._-]/g, '-');
+      const fileName = activeQrSlot === 'secondary' ? baseName + '-secondary.conf' : baseName + '.conf';
+      const blob = new Blob([cfg], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    });
+  }
+
+  if (qrDialog) {
+    qrDialog.addEventListener('close', function () {
+      if (qrSvgWrap) qrSvgWrap.innerHTML = '';
+      if (qrCopyBtn) qrCopyBtn.setAttribute('data-copy-value', '');
+      activeQrPayload = null;
+      if (shouldReloadAfterQrClose) {
+        shouldReloadAfterQrClose = false;
+        window.location.reload();
+      }
+    });
+  }
+
+  if (revokeConfirmBtn) {
+    revokeConfirmBtn.addEventListener('click', async function () {
+      if (pendingRevokePeerId <= 0) return;
+      revokeConfirmBtn.disabled = true;
+      try {
+        await apiPost('/vpn/peers/' + pendingRevokePeerId + '/delete', {});
+        if (revokeDialog) revokeDialog.close();
+        notify('Peer revoked.', 'success');
+        window.location.reload();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Unable to revoke peer.', 'error');
+      } finally {
+        revokeConfirmBtn.disabled = false;
+      }
+    });
+  }
+
+  if (peerStreamEl) {
+    peerStreamEl.addEventListener('change', async function (event) {
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement) || input.getAttribute('role') !== 'switch') {
+        return;
+      }
+      const row = input.closest('[data-admin-peer-row]');
+      if (!row) return;
+      const peerId = Number(row.getAttribute('data-peer-id') || 0);
+      if (peerId <= 0) return;
+
+      const wantActive = input.checked;
+      const endpoint = wantActive ? '/vpn/peers/' + peerId + '/resume' : '/vpn/peers/' + peerId + '/pause';
+      input.disabled = true;
+      input.setAttribute('aria-checked', wantActive ? 'true' : 'false');
+      setStatusNote(wantActive ? 'Resuming peer...' : 'Pausing peer...', 'neutral');
+
+      try {
+        await apiPost(endpoint, {});
+        const pausedChip = row.querySelector('[data-peer-paused-chip]');
+        if (pausedChip) pausedChip.classList.toggle('hidden', wantActive);
+        const switchWrap = row.querySelector('[data-peer-switch-wrap]');
+        if (switchWrap) {
+          switchWrap.setAttribute(
+            'data-tooltip',
+            wantActive
+              ? 'Peer active\nToggle off to pause tunnel access'
+              : 'Peer paused\nToggle on to resume tunnel access'
+          );
+        }
+        setStatusNote(wantActive ? 'Peer resumed' : 'Peer paused', 'success');
+        notify(wantActive ? 'Peer resumed.' : 'Peer paused.', 'success');
+      } catch (err) {
+        input.checked = !wantActive;
+        input.setAttribute('aria-checked', !wantActive ? 'true' : 'false');
+        setStatusNote('Error updating peer', 'error');
+        notify(err instanceof Error ? err.message : 'Unable to update peer state.', 'error');
+      } finally {
+        input.disabled = false;
+      }
+    });
+  }
+})();
+</script>

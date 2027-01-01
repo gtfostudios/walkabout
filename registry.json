@@ -57,7 +57,7 @@
       "license": "MIT",
       "path": "modules/vpn",
       "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.0/walkabout-module-vpn-0.2.0.tar.gz",
-      "sha256": "6c138c242b06326dae29e2e1336eb90177681c1244d7ad3d8d6aca2d2fd26747",
+      "sha256": "dfa7c70df11ce0997818fb7d4546b7cf51307478674dc6c8ef94c1345d2ec8f4",
       "requires": "bins(local): wg; services(local): walkabout-vpn; php: pdo, sodium",
       "setup_command": "walkabout vpn setup",
       "description": "Self-service WireGuard VPN peer provisioning with QR codes (requires companion VPN daemon)."

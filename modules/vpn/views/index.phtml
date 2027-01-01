@@ -4,72 +4,942 @@ declare(strict_types=1);
 
 use App\Core\Auth;
 use App\Core\Components\Alert;
-use App\Core\Components\Card;
+use App\Core\Components\Button;
+use App\Core\Components\ButtonGroup;
 use App\Core\Components\Chip;
+use App\Core\Components\CopyButton;
+use App\Core\Components\Dialog;
+use App\Core\Components\Drawer;
+use App\Core\Components\EmptyState;
 use App\Core\Components\Icon;
+use App\Core\Components\Input;
 use App\Core\Components\ModuleHeader;
+use App\Core\Components\NativeSelect;
+use App\Core\Components\StatusDot;
+use App\Core\Components\SwitchControl;
+use App\Core\Components\Tabs;
 
 /**
- * @var array{ok: bool, missing: list<string>} $prereqs
- * @var array<string, mixed>|null $vpnConfig
- * @var bool $canFull
+ * Self-service VPN workspace (/vpn).
+ * Flat hairline device stream + slide-over Add/Rotate Drawer + one-time QR/.conf Dialog.
+ *
+ * @var array<string, mixed> $user
+ * @var bool $isAdmin
  * @var bool $canSplit
+ * @var bool $canFull
  * @var bool $canAdmin
+ * @var list<array<string, mixed>> $gateways
+ * @var list<array<string, mixed>> $peers
+ * @var array<string, mixed> $settings
+ * @var string $csrfToken
+ * @var array{ok?: bool, missing?: list<string>} $prereqs
+ * @var string $flash
+ * @var string $error
  */
-$isAdmin = Auth::isAdmin();
-$accessChips = [];
-if ($isAdmin) {
-    $accessChips[] = Chip::render('Admin · Full Access', [
-        'variant' => 'tonal',
-        'size' => 'sm',
-        'icon' => Icon::render('shield-check', ['size' => 'xs']),
-    ]);
-} else {
-    if (!empty($canSplit)) {
-        $accessChips[] = Chip::render('Split-Tunnel VPN', ['variant' => 'info', 'size' => 'sm']);
+$isAdmin = isset($isAdmin) ? (bool)$isAdmin : Auth::isAdmin();
+$canSplit = !empty($canSplit) || $isAdmin || !empty($canAdmin);
+$canFull = !empty($canFull) || $isAdmin || !empty($canAdmin);
+$canAdmin = !empty($canAdmin);
+$showAdminTabs = $isAdmin || $canAdmin;
+$gateways = is_array($gateways ?? null) ? $gateways : [];
+$peers = is_array($peers ?? null) ? $peers : [];
+$settings = is_array($settings ?? null) ? $settings : [];
+$csrfToken = (string)($csrfToken ?? csrf_token());
+$prereqs = is_array($prereqs ?? null) ? $prereqs : ['ok' => true, 'missing' => []];
+$flash = (string)($flash ?? '');
+$error = (string)($error ?? '');
+
+$maxDevices = max(1, (int)($settings['max_devices_per_user'] ?? 5));
+$homeWifiSsid = trim((string)($settings['home_wifi_ssid'] ?? ''));
+
+$enabledGateways = [];
+$onlineGatewayCount = 0;
+foreach ($gateways as $gw) {
+    if (!is_array($gw) || empty($gw['is_enabled'])) {
+        continue;
     }
-    if (!empty($canFull)) {
-        $accessChips[] = Chip::render('Full-Tunnel VPN', ['variant' => 'success', 'size' => 'sm']);
-    }
-    if (!empty($canAdmin)) {
-        $accessChips[] = Chip::render('VPN Admin', ['variant' => 'tonal', 'size' => 'sm']);
+    $enabledGateways[] = $gw;
+    $gwOnline = !empty($gw['online']) || (($gw['status'] ?? '') === 'online') || (($gw['health']['ok'] ?? false) === true);
+    if ($gwOnline) {
+        $onlineGatewayCount++;
     }
 }
+$enabledGatewayCount = count($enabledGateways);
+$peerCount = count($peers);
+$atDeviceCap = !$isAdmin && !$canAdmin && ($peerCount >= $maxDevices);
+
+// Header gateway status meta chip.
+if ($enabledGatewayCount === 0) {
+    $headerMetaChip = Chip::render('No gateway', [
+        'variant' => 'outline',
+        'size' => 'sm',
+        'dot' => 'gray',
+    ]);
+} elseif ($onlineGatewayCount > 0) {
+    $gwLabel = $enabledGatewayCount === 1
+        ? 'Gateway online'
+        : $onlineGatewayCount . '/' . $enabledGatewayCount . ' gateways online';
+    $headerMetaChip = Chip::render($gwLabel, [
+        'variant' => 'success',
+        'size' => 'sm',
+        'dot' => 'success',
+    ]);
+} else {
+    $headerMetaChip = Chip::render('Gateway offline', [
+        'variant' => 'warning',
+        'size' => 'sm',
+        'dot' => 'warning',
+    ]);
+}
+
+$deviceLabels = [
+    'android' => 'Android',
+    'ios' => 'iOS / iPadOS',
+    'windows' => 'Windows',
+    'macos' => 'macOS',
+    'linux' => 'Linux',
+    'generic' => 'Generic / Router',
+];
+
+$formatHandshake = static function (mixed $ts): string {
+    if ($ts === null || $ts === '' || $ts === 0 || $ts === '0') {
+        return 'Never connected';
+    }
+    if (is_numeric($ts)) {
+        $epoch = (int)$ts;
+        if ($epoch <= 0) {
+            return 'Never connected';
+        }
+        $diff = max(0, time() - $epoch);
+        if ($diff < 60) {
+            return 'Handshake ' . $diff . 's ago';
+        }
+        if ($diff < 3600) {
+            return 'Handshake ' . (int)floor($diff / 60) . 'm ago';
+        }
+        if ($diff < 86400) {
+            return 'Handshake ' . (int)floor($diff / 3600) . 'h ago';
+        }
+        return 'Handshake ' . (int)floor($diff / 86400) . 'd ago';
+    }
+    return 'Handshake ' . format_human_date((string)$ts);
+};
+
+$formatTransfer = static function (int $rx, int $tx): string {
+    if ($rx <= 0 && $tx <= 0) {
+        return 'No traffic yet';
+    }
+    return 'RX ' . format_bytes($rx) . ' / TX ' . format_bytes($tx);
+};
+
+$clientPeers = [];
+foreach ($peers as $p) {
+    if (!is_array($p)) {
+        continue;
+    }
+    $clientPeers[] = [
+        'id' => (int)($p['id'] ?? 0),
+        'peer_name' => (string)($p['peer_name'] ?? ''),
+        'display_label' => (string)($p['display_label'] ?? $p['peer_name'] ?? ''),
+        'device_type' => (string)($p['device_type'] ?? 'generic'),
+        'assigned_ip' => (string)($p['assigned_ip'] ?? ''),
+        'tunnel_mode' => (string)($p['tunnel_mode'] ?? 'split'),
+        'exclude_android_auto' => !empty($p['exclude_android_auto']),
+        'is_paused' => !empty($p['is_paused']),
+        'online' => !empty($p['online']),
+    ];
+}
+
+$clientPayload = [
+    'csrfToken' => $csrfToken,
+    'canSplit' => $canSplit,
+    'canFull' => $canFull,
+    'maxDevices' => $maxDevices,
+    'isAdmin' => $isAdmin || $canAdmin,
+    'homeWifiSsid' => $homeWifiSsid,
+    'peers' => $clientPeers,
+];
+
+$defaultTunnelMode = $canSplit ? 'split' : 'full';
+$tunnelOptions = [
+    [
+        'value' => 'split',
+        'label' => 'Split Tunnel (LAN & private DNS)',
+        'disabled' => !$canSplit,
+    ],
+    [
+        'value' => 'full',
+        'label' => 'Full Tunnel (All internet traffic)',
+        'disabled' => !$canFull,
+    ],
+];
 ?>
 
 <?= ModuleHeader::render([
     'title' => 'VPN',
-    'subtitle' => 'WireGuard Virtual Private Network',
+    'subtitle' => 'Self-service WireGuard virtual private network',
     'icon' => 'shield',
+    'flush' => true,
     'module' => 'vpn',
     'settings_href' => '/admin/vpn/settings',
-    'meta' => implode(' ', $accessChips),
+    'meta' => $headerMetaChip,
 ]) ?>
 
-<div class="w-full max-w-5xl mx-auto px-4 sm:px-6 pb-10 space-y-5">
-  <?php if (!empty($prereqs['missing'])): ?>
+<div id="vpn-self-root"
+     class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-5"
+     data-vpn-state="<?= e(json_encode($clientPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}') ?>">
+
+  <?php if ($showAdminTabs): ?>
+    <?= Tabs::render([
+        [
+            'value' => 'my-devices',
+            'label' => 'My Devices',
+            'href' => '/vpn',
+            'icon' => Icon::render('shield', ['size' => 'sm']),
+        ],
+        [
+            'value' => 'admin',
+            'label' => 'All Peers & Gateways',
+            'href' => '/admin/vpn',
+            'icon' => Icon::render('server', ['size' => 'sm']),
+        ],
+        [
+            'value' => 'settings',
+            'label' => 'Settings',
+            'href' => '/admin/vpn/settings',
+            'icon' => Icon::render('settings', ['size' => 'sm']),
+        ],
+    ], 'my-devices', ['variant' => 'line', 'compact' => true]) ?>
+  <?php endif; ?>
+
+  <?php if ($flash !== ''): ?>
+    <?= Alert::render(['variant' => 'success', 'compact' => true, 'dismissible' => true, 'description' => $flash]) ?>
+  <?php endif; ?>
+  <?php if ($error !== ''): ?>
+    <?= Alert::render(['variant' => 'destructive', 'compact' => true, 'dismissible' => true, 'description' => $error]) ?>
+  <?php endif; ?>
+
+  <?php if (!($prereqs['ok'] ?? true)):
+      $missingList = array_values(array_filter(array_map('strval', (array)($prereqs['missing'] ?? []))));
+      $missingDetail = $missingList !== [] ? 'Missing: ' . implode(', ', $missingList) . '. ' : '';
+  ?>
     <?= Alert::render([
         'variant' => 'warning',
-        'title' => 'Missing Host Prerequisites',
-        'description' => 'Required dependencies not detected on this host: ' . implode(', ', $prereqs['missing']) . '. Run walkabout module provision vpn to install them.',
+        'compact' => true,
+        'title' => 'Gateway Prerequisites Needed',
+        'description' => $missingDetail . 'Run walkabout module provision vpn on this host or configure a remote gateway in VPN Settings.',
     ]) ?>
   <?php endif; ?>
 
-  <?php
-  if (is_array($vpnConfig)) {
-      $summary = '<dl class="grid grid-cols-1 sm:grid-cols-3 gap-3">'
-          . '<div class="rounded-xl bg-surface-sunken border border-border-subtle p-3.5"><dt class="text-xs text-text-muted uppercase tracking-wider font-semibold">Mode</dt><dd class="mt-1 text-sm font-mono text-text-primary">' . e((string)($vpnConfig['mode'] ?? 'local')) . '</dd></div>'
-          . '<div class="rounded-xl bg-surface-sunken border border-border-subtle p-3.5"><dt class="text-xs text-text-muted uppercase tracking-wider font-semibold">Interface</dt><dd class="mt-1 text-sm font-mono text-text-primary">' . e((string)($vpnConfig['interface'] ?? 'wg0')) . '</dd></div>'
-          . '<div class="rounded-xl bg-surface-sunken border border-border-subtle p-3.5"><dt class="text-xs text-text-muted uppercase tracking-wider font-semibold">Endpoint</dt><dd class="mt-1 text-sm font-mono text-text-primary">' . e((string)($vpnConfig['endpoint'] ?? 'Not set')) . '</dd></div>'
-          . '</dl>';
-  } else {
-      $summary = '<p class="text-sm text-text-secondary">Self-service WireGuard VPN peer provisioning with one-time QR codes. Configure a gateway with <code class="px-1.5 py-0.5 rounded bg-surface-sunken border border-border-subtle font-mono text-xs text-text-primary">walkabout module provision vpn</code> followed by <code class="px-1.5 py-0.5 rounded bg-surface-sunken border border-border-subtle font-mono text-xs text-text-primary">walkabout vpn setup</code>.</p>';
-  }
+  <!-- Compact Toolbar -->
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted min-w-0">
+      <?= Icon::render('shield', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+      <span data-vpn-device-count class="text-text-secondary font-medium tabular-nums">
+        <?= $peerCount ?> of <?= $maxDevices ?> <?= $maxDevices === 1 ? 'device' : 'devices' ?>
+      </span>
+      <?php if ($enabledGatewayCount > 1): ?>
+        <span aria-hidden="true" class="hidden sm:inline">·</span>
+        <span class="hidden sm:inline text-text-muted"><?= $enabledGatewayCount ?> HA gateways synced</span>
+      <?php endif; ?>
+      <span aria-hidden="true" class="hidden sm:inline">·</span>
+      <span data-vpn-status-note class="hidden sm:inline text-text-muted transition-colors">Private keys are never stored on the server</span>
+    </div>
 
-  echo Card::render([
-      'title' => 'Gateway Status',
-      'description' => 'Default-deny access active: only administrators and explicitly granted users can view or provision VPN peers.',
-      'content' => $summary,
+    <div class="flex items-center gap-2.5 ml-auto">
+      <?= Button::render('Add Device', [
+          'id' => 'vpn-add-device-btn',
+          'variant' => 'primary',
+          'size' => 'sm',
+          'pill' => true,
+          'disabled' => $enabledGatewayCount === 0 || $atDeviceCap,
+          'icon' => Icon::render('plus', ['size' => 'sm']),
+          'tooltip' => $enabledGatewayCount === 0
+              ? "No enabled gateway\nConfigure a gateway in VPN Settings first"
+              : ($atDeviceCap ? "Device limit reached\nRevoke an unused device to add another" : ''),
+          'attributes' => 'data-vpn-open-create="true"',
+      ]) ?>
+    </div>
+  </div>
+
+  <?php if ($enabledGatewayCount === 0): ?>
+    <?= EmptyState::render([
+        'icon' => 'shield',
+        'title' => 'No VPN Gateway Configured',
+        'description' => $showAdminTabs
+            ? 'Configure a local or remote walkabout-vpn companion daemon in VPN Settings before provisioning devices.'
+            : 'Your administrator has not enabled a WireGuard gateway yet. Check back once a gateway is online.',
+        'actions' => $showAdminTabs
+            ? [
+                Button::render('Open VPN Settings', [
+                    'href' => '/admin/vpn/settings',
+                    'variant' => 'primary',
+                    'size' => 'sm',
+                    'pill' => true,
+                    'icon' => Icon::render('settings', ['size' => 'sm']),
+                ]),
+            ]
+            : [],
+    ]) ?>
+  <?php elseif ($peers === []): ?>
+    <?= EmptyState::render([
+        'icon' => 'shield',
+        'title' => 'No VPN Devices Yet',
+        'description' => 'Add a phone, tablet, or laptop to generate a one-time WireGuard QR code and configuration file.',
+        'actions' => [
+            Button::render('Add Device', [
+                'variant' => 'primary',
+                'size' => 'sm',
+                'pill' => true,
+                'icon' => Icon::render('plus', ['size' => 'sm']),
+                'attributes' => 'data-vpn-open-create="true"',
+            ]),
+        ],
+    ]) ?>
+  <?php else: ?>
+    <!-- Flat Hairline Device Stream -->
+    <div id="vpn-peers-stream"
+         class="border-t border-b border-border-subtle divide-y divide-border-subtle"
+         aria-label="My VPN devices">
+      <?php foreach ($peers as $peer):
+          $peerId = (int)($peer['id'] ?? 0);
+          $peerName = (string)($peer['peer_name'] ?? '');
+          $displayLabel = trim((string)($peer['display_label'] ?? '')) !== '' ? (string)$peer['display_label'] : $peerName;
+          $deviceType = strtolower((string)($peer['device_type'] ?? 'generic'));
+          $deviceText = $deviceLabels[$deviceType] ?? ucfirst($deviceType);
+          $tunnelMode = strtolower((string)($peer['tunnel_mode'] ?? 'split'));
+          $isFull = $tunnelMode === 'full';
+          $isPaused = !empty($peer['is_paused']);
+          $isOnline = !$isPaused && !empty($peer['online']);
+          $dotStatus = $isPaused ? 'away' : ($isOnline ? 'online' : 'offline');
+          $dotLabel = $isPaused ? 'Paused' : ($isOnline ? 'Connected' : 'Offline');
+
+          $assignedIps = [];
+          $primaryIp = trim((string)($peer['assigned_ip'] ?? ''));
+          if ($primaryIp !== '') {
+              $assignedIps[] = $primaryIp;
+          }
+          foreach ((array)($peer['gateway_ips'] ?? []) as $gwIp) {
+              $gwIpStr = is_array($gwIp) ? trim((string)($gwIp['ip'] ?? $gwIp['assigned_ip'] ?? '')) : trim((string)$gwIp);
+              if ($gwIpStr !== '' && !in_array($gwIpStr, $assignedIps, true)) {
+                  $assignedIps[] = $gwIpStr;
+              }
+          }
+          $handshakeText = $formatHandshake($peer['latest_handshake'] ?? null);
+          $transferText = $formatTransfer((int)($peer['rx_bytes'] ?? 0), (int)($peer['tx_bytes'] ?? 0));
+
+          $rowButtons = [
+              Button::render('', [
+                  'variant' => 'secondary',
+                  'size' => 'icon-sm',
+                  'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+                  'tooltip' => "Rotate & Edit Device\nUpdate tunnel settings and generate fresh keys",
+                  'attributes' => 'data-vpn-open-rotate="' . $peerId . '"',
+              ]),
+              Button::delete([
+                  'tooltip' => "Revoke Device\nPermanently remove tunnel access from all gateways",
+                  'attributes' => 'data-vpn-revoke-peer="' . $peerId . '" data-peer-label="' . e($displayLabel) . '"',
+              ]),
+          ];
+      ?>
+        <div class="py-4 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors hover:bg-surface-raised/40"
+             data-vpn-peer-row="true"
+             data-peer-id="<?= $peerId ?>"
+             data-peer-paused="<?= $isPaused ? '1' : '0' ?>">
+
+          <div class="flex items-start gap-3 min-w-0 flex-1">
+            <div class="mt-1.5 shrink-0" data-peer-status-dot>
+              <?= StatusDot::render($dotStatus, ['size' => 'sm', 'srLabel' => $dotLabel]) ?>
+            </div>
+
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-semibold text-text-primary truncate"><?= e($displayLabel) ?></span>
+                <?= Chip::render($isFull ? 'Full' : 'Split', [
+                    'variant' => $isFull ? 'tonal' : 'info',
+                    'size' => 'sm',
+                ]) ?>
+                <?= Chip::render($deviceText, [
+                    'variant' => 'secondary',
+                    'size' => 'sm',
+                ]) ?>
+                <span data-peer-paused-chip class="<?= $isPaused ? '' : 'hidden' ?>">
+                  <?= Chip::render('Paused', [
+                      'variant' => 'warning',
+                      'size' => 'sm',
+                  ]) ?>
+                </span>
+              </div>
+
+              <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted">
+                <span class="font-mono text-text-secondary"><?= e($peerName) ?></span>
+                <?php if ($assignedIps !== []): ?>
+                  <span aria-hidden="true">·</span>
+                  <span class="font-mono tabular-nums"><?= e(implode(', ', $assignedIps)) ?></span>
+                <?php endif; ?>
+                <span aria-hidden="true">·</span>
+                <span><?= e($handshakeText) ?></span>
+                <span aria-hidden="true" class="hidden sm:inline">·</span>
+                <span class="hidden sm:inline tabular-nums"><?= e($transferText) ?></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-3 shrink-0 ml-auto">
+            <div class="inline-flex items-center gap-2"
+                 data-peer-switch-wrap="true"
+                 data-tooltip="<?= e($isPaused ? "Device paused\nToggle on to resume tunnel access" : "Device active\nToggle off to pause tunnel access") ?>">
+              <?= SwitchControl::render('peer_active_' . $peerId, [
+                  'id' => 'vpn-peer-toggle-' . $peerId,
+                  'checked' => !$isPaused,
+                  'aria-label' => 'Toggle tunnel access for ' . $displayLabel,
+              ]) ?>
+            </div>
+
+            <?= ButtonGroup::render($rowButtons, ['variant' => 'joined', 'size' => 'sm']) ?>
+          </div>
+        </div>
+      <?php endforeach; ?>
+    </div>
+  <?php endif; ?>
+
+  <?php
+  // Slide-over Right Drawer: Add Device / Rotate & Update Device.
+  $deviceDrawerContent = '<form id="vpn-device-form" class="flex flex-col gap-4">'
+      . '<input type="hidden" id="vpn-device-id" name="peer_id" value="">'
+      . '<div id="vpn-rotate-notice" class="hidden">'
+      . Alert::render([
+          'variant' => 'info',
+          'compact' => true,
+          'description' => 'Saving generates a fresh WireGuard keypair and replaces the previous configuration on all gateways.',
+      ])
+      . '</div>'
+      . Input::render('display_label', [
+          'id' => 'vpn-device-label',
+          'label' => 'Device Name',
+          'placeholder' => 'e.g. Personal Phone or Work Laptop',
+          'required' => true,
+      ])
+      . NativeSelect::render('device_type', [
+          'id' => 'vpn-device-type',
+          'label' => 'Device Type',
+          'value' => 'android',
+          'options' => $deviceLabels,
+      ])
+      . NativeSelect::render('tunnel_mode', [
+          'id' => 'vpn-device-mode',
+          'label' => 'Tunnel Mode',
+          'value' => $defaultTunnelMode,
+          'options' => $tunnelOptions,
+      ])
+      . '<div id="vpn-android-auto-wrap" class="border-t border-b border-border-subtle py-3">'
+      . SwitchControl::render('exclude_android_auto', [
+          'id' => 'vpn-device-android-auto',
+          'checked' => true,
+          'align' => 'between',
+          'label' => 'Bypass Android Auto',
+          'description' => 'Exclude Android Auto from the tunnel so wireless head units connect reliably',
+      ])
+      . '</div>'
+      . '<p id="vpn-device-form-error" class="hidden text-xs font-medium text-status-danger" role="alert"></p>'
+      . '</form>';
+
+  $deviceDrawerFooter = Button::render('Cancel', [
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'pill' => true,
+          'attributes' => 'data-dialog-close="true"',
+      ])
+      . Button::render('Create & Show QR', [
+          'id' => 'vpn-device-submit-btn',
+          'variant' => 'primary',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('check', ['size' => 'xs']),
+      ]);
+
+  echo Drawer::render([
+      'id' => 'vpn-device-drawer',
+      'side' => 'right',
+      'title' => 'Add Device',
+      'description' => 'Provision a new WireGuard peer with an in-memory keypair',
+      'divided' => true,
+      'class' => 'sm:w-[440px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+      'content' => $deviceDrawerContent,
+      'footer' => $deviceDrawerFooter,
+  ]);
+
+  // One-time QR Code & .conf Modal (Dialog).
+  $haToggleButtons = ButtonGroup::render([
+      Button::render('Primary Gateway', [
+          'id' => 'vpn-qr-tab-primary',
+          'variant' => 'tonal',
+          'size' => 'sm',
+          'attributes' => 'data-qr-slot="primary"',
+      ]),
+      Button::render('Secondary Gateway (HA)', [
+          'id' => 'vpn-qr-tab-secondary',
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'attributes' => 'data-qr-slot="secondary"',
+      ]),
+  ], ['variant' => 'joined', 'size' => 'sm']);
+
+  $wifiHintText = $homeWifiSsid !== ''
+      ? 'Activate the tunnel. For automatic bypass at home, add "' . $homeWifiSsid . '" to trusted Wi-Fi SSIDs in WG Tunnel or WireGuard On-Demand.'
+      : 'Activate the tunnel and verify connectivity to your private network.';
+
+  $qrDialogContent = '<div class="flex flex-col gap-4 pt-2">'
+      . Alert::render([
+          'variant' => 'warning',
+          'compact' => true,
+          'description' => 'Private key is generated in memory and never stored. Scan this QR code or download the .conf file now.',
+      ])
+      . '<div id="vpn-qr-warnings" class="hidden rounded-xl border border-status-warning-border bg-status-warning-bg px-3.5 py-2 text-xs text-status-warning"></div>'
+      . '<div id="vpn-qr-ha-switcher" class="hidden flex items-center justify-center">' . $haToggleButtons . '</div>'
+      . '<div class="flex flex-col items-center gap-3">'
+      . '<div id="vpn-qr-svg-wrap" class="rounded-xl bg-white p-3 border border-border-subtle shadow-sm w-60 max-w-full flex items-center justify-center"></div>'
+      . '<div class="flex flex-wrap items-center justify-center gap-2">'
+      . Button::render('Download .conf', [
+          'id' => 'vpn-qr-download-btn',
+          'variant' => 'primary',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('file-text', ['size' => 'xs']),
+      ])
+      . CopyButton::render([
+          'value' => '',
+          'id' => 'vpn-qr-copy-btn',
+          'label' => 'Copy Config',
+          'successLabel' => 'Copied',
+          'size' => 'sm',
+          'pill' => true,
+          'toastMessage' => 'WireGuard configuration copied to clipboard.',
+      ])
+      . '</div>'
+      . '</div>'
+      . '<div class="border-t border-border-subtle pt-3 flex flex-col gap-2">'
+      . '<span class="text-xs font-semibold text-text-primary">Quick Setup Guide</span>'
+      . '<ol class="list-decimal list-inside space-y-1 text-xs text-text-secondary leading-relaxed">'
+      . '<li>Install the official WireGuard app (or WG Tunnel on Android for Wi-Fi auto-tunneling).</li>'
+      . '<li>Tap + and choose Scan from QR code on mobile, or Import tunnel from file on desktop.</li>'
+      . '<li>' . e($wifiHintText) . '</li>'
+      . '</ol>'
+      . '</div>'
+      . '</div>';
+
+  echo Dialog::render([
+      'id' => 'vpn-qr-dialog',
+      'size' => 'lg',
+      'title' => 'Device Configuration Ready',
+      'description' => 'One-time WireGuard credentials generated in memory',
+      'divided' => true,
+      'content' => $qrDialogContent,
+  ]);
+
+  // Revoke Peer Confirmation Dialog.
+  $revokeFooter = Button::render('Cancel', [
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'pill' => true,
+          'attributes' => 'data-dialog-close="true"',
+      ])
+      . Button::render('Revoke Device', [
+          'id' => 'vpn-revoke-confirm-btn',
+          'variant' => 'destructive',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('trash-2', ['size' => 'xs']),
+      ]);
+
+  echo Dialog::render([
+      'id' => 'vpn-revoke-dialog',
+      'size' => 'sm',
+      'title' => 'Revoke VPN Device',
+      'description' => 'This removes the peer key from every configured gateway immediately.',
+      'divided' => true,
+      'content' => '<p id="vpn-revoke-message" class="text-sm text-text-secondary py-2">Are you sure you want to revoke this device?</p>',
+      'footer' => $revokeFooter,
   ]);
   ?>
 </div>
+
+<script nonce="<?= e(csp_nonce()) ?>">
+(function () {
+  'use strict';
+
+  const root = document.getElementById('vpn-self-root');
+  if (!root) return;
+
+  let state = {};
+  try {
+    state = JSON.parse(root.getAttribute('data-vpn-state') || '{}');
+  } catch (_err) {
+    return;
+  }
+
+  const csrfToken = String(state.csrfToken || '');
+  const peersById = new Map();
+  (Array.isArray(state.peers) ? state.peers : []).forEach(function (peer) {
+    peersById.set(Number(peer.id), peer);
+  });
+
+  const streamEl = document.getElementById('vpn-peers-stream');
+  const statusNoteEl = root.querySelector('[data-vpn-status-note]');
+  const deviceDrawer = document.getElementById('vpn-device-drawer');
+  const deviceDrawerTitle = document.getElementById('vpn-device-drawer-title');
+  const deviceIdInput = document.getElementById('vpn-device-id');
+  const deviceLabelInput = document.getElementById('vpn-device-label');
+  const deviceTypeSelect = document.getElementById('vpn-device-type');
+  const deviceModeSelect = document.getElementById('vpn-device-mode');
+  const androidAutoWrap = document.getElementById('vpn-android-auto-wrap');
+  const androidAutoSwitch = document.getElementById('vpn-device-android-auto');
+  const rotateNotice = document.getElementById('vpn-rotate-notice');
+  const formErrorEl = document.getElementById('vpn-device-form-error');
+  const deviceSubmitBtn = document.getElementById('vpn-device-submit-btn');
+
+  const qrDialog = document.getElementById('vpn-qr-dialog');
+  const qrWarningsEl = document.getElementById('vpn-qr-warnings');
+  const qrHaSwitcher = document.getElementById('vpn-qr-ha-switcher');
+  const qrTabPrimary = document.getElementById('vpn-qr-tab-primary');
+  const qrTabSecondary = document.getElementById('vpn-qr-tab-secondary');
+  const qrSvgWrap = document.getElementById('vpn-qr-svg-wrap');
+  const qrDownloadBtn = document.getElementById('vpn-qr-download-btn');
+  const qrCopyBtn = document.getElementById('vpn-qr-copy-btn');
+
+  const revokeDialog = document.getElementById('vpn-revoke-dialog');
+  const revokeMessageEl = document.getElementById('vpn-revoke-message');
+  const revokeConfirmBtn = document.getElementById('vpn-revoke-confirm-btn');
+
+  let activeQrPayload = null;
+  let activeQrSlot = 'primary';
+  let pendingRevokePeerId = 0;
+  let shouldReloadAfterQrClose = false;
+
+  function notify(message, type) {
+    if (typeof window.showToast === 'function' && message) {
+      window.showToast(message, type || 'success', { duration: type === 'error' ? 4 : 2.5 });
+    }
+  }
+
+  function setStatusNote(text, tone) {
+    if (!statusNoteEl) return;
+    statusNoteEl.textContent = text;
+    statusNoteEl.classList.remove('text-text-muted', 'text-status-success', 'text-status-danger');
+    if (tone === 'success') statusNoteEl.classList.add('text-status-success');
+    else if (tone === 'error') statusNoteEl.classList.add('text-status-danger');
+    else statusNoteEl.classList.add('text-text-muted');
+  }
+
+  function syncAndroidAutoVisibility() {
+    if (!androidAutoWrap || !deviceTypeSelect) return;
+    androidAutoWrap.classList.toggle('hidden', deviceTypeSelect.value !== 'android');
+  }
+
+  function showFormError(msg) {
+    if (!formErrorEl) return;
+    formErrorEl.textContent = msg || '';
+    formErrorEl.classList.toggle('hidden', !msg);
+  }
+
+  function openDeviceDrawer(peerId) {
+    if (!deviceDrawer) return;
+    showFormError('');
+    const existing = peerId ? peersById.get(Number(peerId)) : null;
+
+    if (existing) {
+      if (deviceDrawerTitle) deviceDrawerTitle.textContent = 'Rotate & Update Device';
+      if (deviceIdInput) deviceIdInput.value = String(existing.id);
+      if (deviceLabelInput) deviceLabelInput.value = existing.display_label || existing.peer_name || '';
+      if (deviceTypeSelect) deviceTypeSelect.value = existing.device_type || 'generic';
+      if (deviceModeSelect) deviceModeSelect.value = existing.tunnel_mode || 'split';
+      if (androidAutoSwitch) {
+        androidAutoSwitch.checked = Boolean(existing.exclude_android_auto);
+        androidAutoSwitch.setAttribute('aria-checked', existing.exclude_android_auto ? 'true' : 'false');
+      }
+      if (rotateNotice) rotateNotice.classList.remove('hidden');
+      if (deviceSubmitBtn) {
+        const textNode = Array.from(deviceSubmitBtn.childNodes).find(function (n) {
+          return n.nodeType === Node.TEXT_NODE && n.textContent.trim() !== '';
+        });
+        if (textNode) textNode.textContent = 'Rotate & Show QR';
+      }
+    } else {
+      if (deviceDrawerTitle) deviceDrawerTitle.textContent = 'Add Device';
+      if (deviceIdInput) deviceIdInput.value = '';
+      if (deviceLabelInput) deviceLabelInput.value = '';
+      if (deviceTypeSelect) deviceTypeSelect.value = 'android';
+      if (deviceModeSelect) deviceModeSelect.value = state.canSplit ? 'split' : 'full';
+      if (androidAutoSwitch) {
+        androidAutoSwitch.checked = true;
+        androidAutoSwitch.setAttribute('aria-checked', 'true');
+      }
+      if (rotateNotice) rotateNotice.classList.add('hidden');
+      if (deviceSubmitBtn) {
+        const textNode = Array.from(deviceSubmitBtn.childNodes).find(function (n) {
+          return n.nodeType === Node.TEXT_NODE && n.textContent.trim() !== '';
+        });
+        if (textNode) textNode.textContent = 'Create & Show QR';
+      }
+    }
+
+    syncAndroidAutoVisibility();
+    deviceDrawer.showModal();
+    if (deviceLabelInput) deviceLabelInput.focus();
+  }
+
+  function renderQrSlot(slot) {
+    if (!activeQrPayload || !qrSvgWrap) return;
+    activeQrSlot = slot === 'secondary' && activeQrPayload.qr_svg_secondary ? 'secondary' : 'primary';
+
+    const svgMarkup = activeQrSlot === 'secondary'
+      ? (activeQrPayload.qr_svg_secondary || '')
+      : (activeQrPayload.qr_svg_primary || '');
+    const configText = activeQrSlot === 'secondary'
+      ? (activeQrPayload.config_secondary || '')
+      : (activeQrPayload.config_primary || '');
+
+    qrSvgWrap.innerHTML = svgMarkup;
+    const svgEl = qrSvgWrap.querySelector('svg');
+    if (svgEl) {
+      svgEl.classList.add('w-full', 'h-auto', 'block');
+    }
+
+    if (qrCopyBtn) {
+      qrCopyBtn.setAttribute('data-copy-value', configText);
+    }
+
+    if (qrTabPrimary && qrTabSecondary) {
+      const isPrimary = activeQrSlot === 'primary';
+      qrTabPrimary.classList.toggle('bg-accent-container', isPrimary);
+      qrTabPrimary.classList.toggle('border-accent-border', isPrimary);
+      qrTabSecondary.classList.toggle('bg-accent-container', !isPrimary);
+      qrTabSecondary.classList.toggle('border-accent-border', !isPrimary);
+    }
+  }
+
+  function showQrDialog(data) {
+    if (!qrDialog) return;
+    activeQrPayload = data;
+    shouldReloadAfterQrClose = true;
+
+    const hasSecondary = Boolean(data.qr_svg_secondary && data.config_secondary);
+    if (qrHaSwitcher) {
+      qrHaSwitcher.classList.toggle('hidden', !hasSecondary);
+    }
+
+    const warnings = Array.isArray(data.gateway_warnings) ? data.gateway_warnings.filter(Boolean) : [];
+    if (qrWarningsEl) {
+      qrWarningsEl.textContent = warnings.join(' ');
+      qrWarningsEl.classList.toggle('hidden', warnings.length === 0);
+    }
+
+    renderQrSlot('primary');
+    qrDialog.showModal();
+  }
+
+  async function apiPost(url, payload) {
+    const body = Object.assign({ csrf_token: csrfToken }, payload || {});
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify(body),
+      credentials: 'same-origin',
+    });
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_err) {
+      data = {};
+    }
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || 'Request failed (' + resp.status + ')');
+    }
+    return data;
+  }
+
+  // Event bindings.
+  if (deviceTypeSelect) {
+    deviceTypeSelect.addEventListener('change', syncAndroidAutoVisibility);
+  }
+
+  root.addEventListener('click', function (event) {
+    const createBtn = event.target.closest('[data-vpn-open-create]');
+    if (createBtn && !createBtn.disabled) {
+      openDeviceDrawer(0);
+      return;
+    }
+
+    const rotateBtn = event.target.closest('[data-vpn-open-rotate]');
+    if (rotateBtn) {
+      const pid = Number(rotateBtn.getAttribute('data-vpn-open-rotate') || 0);
+      if (pid > 0) openDeviceDrawer(pid);
+      return;
+    }
+
+    const revokeBtn = event.target.closest('[data-vpn-revoke-peer]');
+    if (revokeBtn) {
+      pendingRevokePeerId = Number(revokeBtn.getAttribute('data-vpn-revoke-peer') || 0);
+      const label = revokeBtn.getAttribute('data-peer-label') || 'this device';
+      if (revokeMessageEl) {
+        revokeMessageEl.textContent = 'Revoke "' + label + '"? Its WireGuard key will stop working immediately.';
+      }
+      if (revokeDialog && pendingRevokePeerId > 0) {
+        revokeDialog.showModal();
+      }
+      return;
+    }
+
+    const qrSlotBtn = event.target.closest('[data-qr-slot]');
+    if (qrSlotBtn) {
+      renderQrSlot(qrSlotBtn.getAttribute('data-qr-slot') || 'primary');
+    }
+  });
+
+  if (deviceSubmitBtn) {
+    const deviceForm = document.getElementById('vpn-device-form');
+    if (deviceForm) {
+      deviceForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        deviceSubmitBtn.click();
+      });
+    }
+    deviceSubmitBtn.addEventListener('click', async function () {
+      const peerId = Number(deviceIdInput ? deviceIdInput.value : 0);
+      const displayLabel = deviceLabelInput ? deviceLabelInput.value.trim() : '';
+      const deviceType = deviceTypeSelect ? deviceTypeSelect.value : 'generic';
+      const tunnelMode = deviceModeSelect ? deviceModeSelect.value : 'split';
+      const excludeAndroidAuto = deviceType === 'android' && androidAutoSwitch ? Boolean(androidAutoSwitch.checked) : false;
+
+      if (!displayLabel) {
+        showFormError('Please enter a device name.');
+        if (deviceLabelInput) deviceLabelInput.focus();
+        return;
+      }
+
+      showFormError('');
+      deviceSubmitBtn.disabled = true;
+
+      try {
+        const url = peerId > 0 ? '/vpn/peers/' + peerId + '/rotate' : '/vpn/peers';
+        const data = await apiPost(url, {
+          display_label: displayLabel,
+          device_type: deviceType,
+          tunnel_mode: tunnelMode,
+          exclude_android_auto: excludeAndroidAuto,
+        });
+        if (deviceDrawer) deviceDrawer.close();
+        notify(peerId > 0 ? 'Device keys rotated.' : 'Device created.', 'success');
+        showQrDialog(data);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to save device.';
+        showFormError(msg);
+      } finally {
+        deviceSubmitBtn.disabled = false;
+      }
+    });
+  }
+
+  if (qrDownloadBtn) {
+    qrDownloadBtn.addEventListener('click', function () {
+      if (!activeQrPayload) return;
+      const cfg = activeQrSlot === 'secondary'
+        ? (activeQrPayload.config_secondary || '')
+        : (activeQrPayload.config_primary || '');
+      if (!cfg) return;
+      const peerObj = activeQrPayload.peer || {};
+      const baseName = String(peerObj.peer_name || 'wireguard-peer').replace(/[^a-zA-Z0-9._-]/g, '-');
+      const fileName = activeQrSlot === 'secondary' ? baseName + '-secondary.conf' : baseName + '.conf';
+      const blob = new Blob([cfg], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    });
+  }
+
+  if (qrDialog) {
+    qrDialog.addEventListener('close', function () {
+      if (qrSvgWrap) qrSvgWrap.innerHTML = '';
+      if (qrCopyBtn) qrCopyBtn.setAttribute('data-copy-value', '');
+      activeQrPayload = null;
+      if (shouldReloadAfterQrClose) {
+        shouldReloadAfterQrClose = false;
+        window.location.reload();
+      }
+    });
+  }
+
+  if (revokeConfirmBtn) {
+    revokeConfirmBtn.addEventListener('click', async function () {
+      if (pendingRevokePeerId <= 0) return;
+      revokeConfirmBtn.disabled = true;
+      try {
+        await apiPost('/vpn/peers/' + pendingRevokePeerId + '/delete', {});
+        if (revokeDialog) revokeDialog.close();
+        notify('Device revoked.', 'success');
+        window.location.reload();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to revoke device.';
+        notify(msg, 'error');
+      } finally {
+        revokeConfirmBtn.disabled = false;
+      }
+    });
+  }
+
+  if (streamEl) {
+    streamEl.addEventListener('change', async function (event) {
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement) || input.getAttribute('role') !== 'switch') {
+        return;
+      }
+      const row = input.closest('[data-vpn-peer-row]');
+      if (!row) return;
+      const peerId = Number(row.getAttribute('data-peer-id') || 0);
+      if (peerId <= 0) return;
+
+      const wantActive = input.checked;
+      const endpoint = wantActive ? '/vpn/peers/' + peerId + '/resume' : '/vpn/peers/' + peerId + '/pause';
+      input.disabled = true;
+      input.setAttribute('aria-checked', wantActive ? 'true' : 'false');
+      setStatusNote(wantActive ? 'Resuming peer...' : 'Pausing peer...', 'neutral');
+
+      try {
+        await apiPost(endpoint, {});
+        row.setAttribute('data-peer-paused', wantActive ? '0' : '1');
+        const pausedChip = row.querySelector('[data-peer-paused-chip]');
+        if (pausedChip) pausedChip.classList.toggle('hidden', wantActive);
+        const switchWrap = row.querySelector('[data-peer-switch-wrap]');
+        if (switchWrap) {
+          switchWrap.setAttribute(
+            'data-tooltip',
+            wantActive
+              ? 'Device active\nToggle off to pause tunnel access'
+              : 'Device paused\nToggle on to resume tunnel access'
+          );
+        }
+        setStatusNote(wantActive ? 'Peer resumed' : 'Peer paused', 'success');
+        notify(wantActive ? 'Device resumed.' : 'Device paused.', 'success');
+      } catch (err) {
+        input.checked = !wantActive;
+        input.setAttribute('aria-checked', !wantActive ? 'true' : 'false');
+        const msg = err instanceof Error ? err.message : 'Unable to update peer state.';
+        setStatusNote('Error updating peer', 'error');
+        notify(msg, 'error');
+      } finally {
+        input.disabled = false;
+      }
+    });
+  }
+})();
+</script>

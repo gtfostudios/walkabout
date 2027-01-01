@@ -2,34 +2,24 @@
 
 declare(strict_types=1);
 
-use App\Core\Auth;
-use App\Core\Config;
-use App\Core\ExtensionLoader;
 use App\Core\Router;
-use App\Core\View;
+use WalkaboutExt\Vpn\VpnController;
 
-Router::get('/vpn', static function (): void {
-    $manifest = ExtensionLoader::get('vpn') ?? [];
-    $prereqs = ExtensionLoader::checkPrerequisites($manifest);
-    $cfgFile = Config::configPath('vpn.php');
-    $cfg = is_file($cfgFile) ? (require $cfgFile) : null;
-    View::render('@ext:vpn/index', [
-        'title' => 'VPN',
-        'fullBleed' => true,
-        'prereqs' => $prereqs,
-        'vpnConfig' => is_array($cfg) ? $cfg : null,
-        'canFull' => Auth::hasPrivilege('vpn_full'),
-        'canSplit' => Auth::hasPrivilege('vpn_split'),
-        'canAdmin' => Auth::hasPrivilege('vpn_admin'),
-    ]);
-}, ['priv:vpn_split|vpn_full|vpn_admin']);
+// All VPN routes require authentication; fine-grained privilege checks
+// (`vpn_split`, `vpn_full`, `vpn_admin`, or admin) are enforced in VpnController.
+Router::get('/vpn', [VpnController::class, 'index'], ['auth']);
+Router::get('/admin/vpn', [VpnController::class, 'admin'], ['auth']);
+Router::get('/admin/vpn/settings', [VpnController::class, 'settings'], ['auth']);
 
-Router::get('/admin/vpn/settings', static function (): void {
-    $cfgFile = Config::configPath('vpn.php');
-    $cfg = is_file($cfgFile) ? (require $cfgFile) : null;
-    View::render('@ext:vpn/settings', [
-        'title' => 'VPN Settings',
-        'fullBleed' => true,
-        'vpnConfig' => is_array($cfg) ? $cfg : null,
-    ]);
-}, ['admin']);
+Router::post('/vpn/peers', [VpnController::class, 'createPeer'], ['auth']);
+Router::post('/vpn/peers/{id}/rotate', [VpnController::class, 'rotatePeer'], ['auth']);
+Router::post('/vpn/peers/{id}/pause', [VpnController::class, 'pausePeer'], ['auth']);
+Router::post('/vpn/peers/{id}/resume', [VpnController::class, 'resumePeer'], ['auth']);
+Router::post('/vpn/peers/{id}/delete', [VpnController::class, 'deletePeer'], ['auth']);
+
+Router::post('/admin/vpn/peers/{id}/assign', [VpnController::class, 'assignPeerOwner'], ['auth']);
+Router::post('/admin/vpn/gateways', [VpnController::class, 'saveGateway'], ['auth']);
+Router::post('/admin/vpn/gateways/{id}/delete', [VpnController::class, 'deleteGateway'], ['auth']);
+Router::post('/admin/vpn/gateways/{id}/test', [VpnController::class, 'testGateway'], ['auth']);
+Router::post('/admin/vpn/gateways/{id}/adopt', [VpnController::class, 'adoptGateway'], ['auth']);
+Router::post('/admin/vpn/settings', [VpnController::class, 'saveSettings'], ['auth']);
