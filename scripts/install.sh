@@ -211,12 +211,16 @@ EOF
         RewriteRule ^ /index.php [L]
     </Directory>
 
+    <FilesMatch "^\.">
+        Require all denied
+    </FilesMatch>
+
     <FilesMatch "\.php$">
         SetHandler "proxy:unix:${FPM_SOCK}|fcgi://localhost"
     </FilesMatch>
 
     Header always set X-Content-Type-Options "nosniff"
-    Header always set X-Frame-Options "SAMEORIGIN"
+    # X-Frame-Options is emitted by Core SecurityHeaders so embed routes can override it cleanly.
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
 </VirtualHost>
 EOF
