@@ -182,6 +182,46 @@ final class AnalyticsPresenter
     }
 
     /**
+     * Build Walkabout Combobox options for configured zones, prepending "All Zones"
+     * aggregate mode whenever more than one zone is configured.
+     *
+     * @param list<array{id: string, name: string}> $zones
+     * @return list<array{value: string, label: string}>
+     */
+    public static function buildZoneOptions(array $zones): array
+    {
+        $options = [];
+        $validZones = [];
+        foreach ($zones as $zone) {
+            $id = trim((string)($zone['id'] ?? ''));
+            if ($id === '') {
+                continue;
+            }
+            $name = trim((string)($zone['name'] ?? ''));
+            $validZones[] = [
+                'id' => $id,
+                'name' => $name !== '' ? $name : $id,
+            ];
+        }
+
+        if (count($validZones) > 1) {
+            $options[] = [
+                'value' => CloudflareAnalyticsClient::ALL_ZONES,
+                'label' => sprintf('All Zones (%d)', count($validZones)),
+            ];
+        }
+
+        foreach ($validZones as $zone) {
+            $options[] = [
+                'value' => $zone['id'],
+                'label' => $zone['name'],
+            ];
+        }
+
+        return $options;
+    }
+
+    /**
      * Build chronological data points for Walkabout Core `Chart::render()`.
      *
      * @param array<int, array<string, mixed>> $series

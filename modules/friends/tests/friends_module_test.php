@@ -181,7 +181,10 @@ function bootstrapMemoryDb(string $moduleRoot, bool $withFriendsTables = true): 
                 updated_at TEXT NOT NULL
             ) STRICT;
         ";
-        $migrationFile = $moduleRoot . '/migrations/0001_friends.sqlite.sql';
+        $migrationFiles = [
+            $moduleRoot . '/migrations/0001_friends.sqlite.sql',
+            $moduleRoot . '/migrations/0002_friend_privacy_overrides.sqlite.sql',
+        ];
     } else {
         $tmpDir = sys_get_temp_dir() . '/walkabout-friends-test-' . bin2hex(random_bytes(6));
         mkdir($tmpDir, 0750, true);
@@ -207,15 +210,20 @@ function bootstrapMemoryDb(string $moduleRoot, bool $withFriendsTables = true): 
                 updated_at TEXT NOT NULL
             );
         ";
-        $migrationFile = $moduleRoot . '/migrations/0001_friends.dinky.sql';
+        $migrationFiles = [
+            $moduleRoot . '/migrations/0001_friends.dinky.sql',
+            $moduleRoot . '/migrations/0002_friend_privacy_overrides.dinky.sql',
+        ];
     }
 
     execSqlStatements($conn, $usersSql);
 
     if ($withFriendsTables) {
-        $migrationSql = file_get_contents($migrationFile);
-        assertTrue(is_string($migrationSql) && $migrationSql !== '', 'Loaded ' . basename($migrationFile));
-        execSqlStatements($conn, (string)$migrationSql);
+        foreach ($migrationFiles as $migrationFile) {
+            $migrationSql = file_get_contents($migrationFile);
+            assertTrue(is_string($migrationSql) && $migrationSql !== '', 'Loaded ' . basename($migrationFile));
+            execSqlStatements($conn, (string)$migrationSql);
+        }
     }
 
     $now = gmdate('Y-m-d H:i:s');
@@ -695,13 +703,14 @@ $baseVars = [
     'friends' => $allFriendsWithSess,
     'incomingRequests' => $svc2->listIncomingRequests(1),
     'outgoingRequests' => $svc2->listOutgoingRequests(1),
+    'suggestions' => $svc2->listPeopleYouMayKnow(1),
     'candidates' => $svc2->searchEligibleUsers(1, ''),
     'blockedUsers' => $blockedRows,
     'csrfToken' => $validCsrf,
     'error' => '',
 ];
 
-foreach (['friends', 'requests', 'find', 'blocked'] as $tab) {
+foreach (['friends', 'requests', 'suggestions', 'find', 'blocked'] as $tab) {
     $html = $renderView(array_merge($baseVars, ['activeTab' => $tab]));
     assertTrue($html !== '' && str_contains($html, 'friends-workspace-root'), "View renders tab={$tab} cleanly");
     if ($tab === 'friends') {
@@ -712,6 +721,7 @@ foreach (['friends', 'requests', 'find', 'blocked'] as $tab) {
         assertTrue(str_contains($html, 'friends-presence-filter'), 'Friends tab renders All/Online presence filter');
         assertTrue(str_contains($html, 'whitespace-normal max-w-md min-w-0'), 'Friends table wraps wide text cells cleanly');
         assertTrue(str_contains($html, 'pop-remove-d-3') && str_contains($html, 'pop-remove-m-3') && str_contains($html, 'pop-remove-c-3'), 'Friends tab uses distinct desktop/mobile/card Popconfirm IDs');
+        assertTrue(str_contains($html, 'friend-privacy-drawer') && str_contains($html, 'data-privacy-trigger="true"'), 'Friends tab renders per-friend privacy drawer and trigger');
     }
     if ($tab === 'blocked') {
         assertTrue(str_contains($html, '/api/friends/unblock'), 'Blocked tab renders unblock form');
@@ -721,12 +731,339 @@ foreach (['friends', 'requests', 'find', 'blocked'] as $tab) {
 $emptyHtml = $renderView(array_merge($baseVars, [
     'activeTab' => 'friends',
     'friends' => [],
-    'counts' => ['friends' => 0, 'incoming' => 0, 'outgoing' => 0, 'blocked' => 0],
+    'counts' => ['friends' => 0, 'incoming' => 0, 'outgoing' => 0, 'suggestions' => 0, 'blocked' => 0],
 ]));
 assertTrue(str_contains($emptyHtml, 'No friends yet'), 'Empty friends tab renders EmptyState');
 
 // -------------------------------------------------------------------------
-// 7. Summary
+// 7. Test: Phase 2 Parity — Mutual Friends, PYMK Ranking/Exclusions, Privacy Overrides
+// -------------------------------------------------------------------------
+
+$pdo3 = bootstrapMemoryDb($moduleRoot, true);
+$svc3 = new FriendsService($pdo3);
+
+// Seed extra users for 2nd-degree PYMK graph tests:
+// 1=Alice, 2=Bob, 3=Carol, 4=Dave, 5=Inactive
+// 6=Eve (2 mutuals: Bob, Carol -> rank #1)
+// 7=Frank (1 mutual: Bob -> rank #2)
+// 8=Grace (1 mutual: Bob, pending outgoing from Alice -> EXCLUDED)
+// 9=Heidi (1 mutual: Bob, pending incoming to Alice -> EXCLUDED)
+// 10=Ivan (1 mutual: Bob, blocked by Alice -> EXCLUDED)
+// 11=Judy (1 mutual: Bob, blocked Alice -> EXCLUDED)
+$now3 = gmdate('Y-m-d H:i:s');
+$insExtra = $pdo3->prepare(
+    'INSERT INTO users (id, username, email, display_name, is_active, is_admin, created_at, updated_at)
+     VALUES (:id, :u, :e, :d, 1, 0, :c, :upd)'
+);
+foreach ([
+    [6, 'eve', 'eve@example.test', 'Eve Parker'],
+    [7, 'frank', 'frank@example.test', 'Frank Stone'],
+    [8, 'grace', 'grace@example.test', 'Grace Liu'],
+    [9, 'heidi', 'heidi@example.test', 'Heidi Brooks'],
+    [10, 'ivan', 'ivan@example.test', 'Ivan Petrov'],
+    [11, 'judy', 'judy@example.test', 'Judy Chen'],
+] as [$uid, $uname, $uemail, $udisp]) {
+    $insExtra->execute([
+        ':id' => $uid,
+        ':u' => $uname,
+        ':e' => $uemail,
+        ':d' => $udisp,
+        ':c' => $now3,
+        ':upd' => $now3,
+    ]);
+}
+
+// Alice's friends: Bob (2), Carol (3), Dave (4)
+$svc3->sendRequest(1, 2);
+$svc3->acceptRequest(2, 1);
+$svc3->sendRequest(1, 3);
+$svc3->acceptRequest(3, 1);
+$svc3->sendRequest(1, 4);
+$svc3->acceptRequest(4, 1);
+
+// Triangle: Bob (2) and Carol (3) are friends with each other
+$svc3->sendRequest(2, 3);
+$svc3->acceptRequest(3, 2);
+
+// 2nd-degree connections:
+// Eve (6) friends with Bob (2), Carol (3), and Dave (4) -> 3 mutuals with Alice
+$svc3->sendRequest(2, 6);
+$svc3->acceptRequest(6, 2);
+$svc3->sendRequest(3, 6);
+$svc3->acceptRequest(6, 3);
+$svc3->sendRequest(4, 6);
+$svc3->acceptRequest(6, 4);
+
+// Frank (7) friends with Bob (2) -> 1 mutual with Alice
+$svc3->sendRequest(2, 7);
+$svc3->acceptRequest(7, 2);
+
+// Grace (8) friends with Bob (2), but Alice sent pending outgoing request to Grace
+$svc3->sendRequest(2, 8);
+$svc3->acceptRequest(8, 2);
+$svc3->sendRequest(1, 8);
+
+// Heidi (9) friends with Bob (2), but Heidi sent pending incoming request to Alice
+$svc3->sendRequest(2, 9);
+$svc3->acceptRequest(9, 2);
+$svc3->sendRequest(9, 1);
+
+// Ivan (10) friends with Bob (2), but Alice blocked Ivan
+$svc3->sendRequest(2, 10);
+$svc3->acceptRequest(10, 2);
+$svc3->blockUser(1, 10);
+
+// Judy (11) friends with Bob (2), but Judy blocked Alice (reverse direction)
+$svc3->sendRequest(2, 11);
+$svc3->acceptRequest(11, 2);
+$svc3->blockUser(11, 1);
+
+// Inactive user (5) manually connected to Bob in DB -> must still be excluded from PYMK
+$pdo3->prepare(
+    "INSERT INTO user_friends (user_id, friend_user_id, status, created_at, updated_at)
+     VALUES (2, 5, 'accepted', :c, :u)"
+)->execute([':c' => $now3, ':u' => $now3]);
+
+// 7a. Mutual friends calculation on friends, requests, and search
+$aliceBobMutuals = $svc3->getMutualFriends(1, 2);
+assertSame(1, $aliceBobMutuals['count'], 'Alice and Bob share 1 mutual friend (Carol)');
+assertSame('carol', $aliceBobMutuals['friends'][0]['username'] ?? null, 'Alice-Bob mutual friend is Carol');
+
+$aliceEveMutuals = $svc3->getMutualFriends(1, 6, 2);
+assertSame(3, $aliceEveMutuals['count'], 'Alice and Eve share 3 mutual friends (Bob, Carol, Dave)');
+assertSame(2, count($aliceEveMutuals['friends']), 'getMutualFriends respects previewLimit=2 while preserving total count=3');
+
+$aliceFriendsPhase2 = $svc3->listFriends(1);
+$friendsByUsername = [];
+foreach ($aliceFriendsPhase2 as $fr) {
+    $friendsByUsername[(string)$fr['username']] = $fr;
+}
+assertSame(1, $friendsByUsername['bob']['mutual_count'] ?? null, 'listFriends annotates Bob with 1 mutual friend');
+assertSame(1, $friendsByUsername['carol']['mutual_count'] ?? null, 'listFriends annotates Carol with 1 mutual friend');
+assertSame(0, $friendsByUsername['dave']['mutual_count'] ?? null, 'listFriends annotates Dave with 0 mutual friends');
+
+$aliceIncomingPhase2 = $svc3->listIncomingRequests(1);
+assertSame(1, count($aliceIncomingPhase2), 'Alice sees 1 incoming request (Heidi)');
+assertSame(1, $aliceIncomingPhase2[0]['mutual_count'] ?? null, 'Incoming request from Heidi includes 1 mutual friend (Bob)');
+
+// 7b. PYMK ranking & strict exclusions
+$pymk = $svc3->listPeopleYouMayKnow(1, 20);
+$pymkIds = array_column($pymk, 'id');
+assertSame([6, 7], $pymkIds, 'PYMK ranks Eve (3 mutuals) before Frank (1 mutual) and excludes self, friends, pending, blocked (both dirs), and inactive');
+assertSame(3, $pymk[0]['mutual_count'] ?? null, 'PYMK #1 Eve has mutual_count=3');
+assertSame(3, count($pymk[0]['mutual_friends'] ?? []), 'PYMK #1 Eve includes 3 mutual friend profiles');
+assertSame(1, $pymk[1]['mutual_count'] ?? null, 'PYMK #2 Frank has mutual_count=1');
+assertSame(2, $svc3->getCounts(1)['suggestions'] ?? null, 'getCounts reports 2 PYMK suggestions for Alice');
+
+// Render PYMK view tab and verify AvatarGroup + mutual count + 1-click Add Friend
+$pymkHtml = $renderView(array_merge($baseVars, [
+    'activeTab' => 'suggestions',
+    'counts' => $svc3->getCounts(1),
+    'suggestions' => $pymk,
+]));
+assertTrue(str_contains($pymkHtml, 'friends-pymk-grid'), 'PYMK tab renders suggestions grid');
+assertTrue(str_contains($pymkHtml, '3 mutual friends') && str_contains($pymkHtml, '1 mutual friend'), 'PYMK tab renders mutual friend counts');
+assertTrue(str_contains($pymkHtml, '/api/friends/request') && str_contains($pymkHtml, 'Add Friend'), 'PYMK tab renders CSRF-protected 1-click Add Friend button');
+
+// 7c. Per-Friend Privacy Overrides CRUD, Presence Masking, Cleanup & EventBus
+$defaultPriv = $svc3->getFriendPrivacy(1, 2);
+assertSame(true, $defaultPriv['privacy']['show_online_status'] ?? null, 'Default show_online_status is true');
+assertSame(true, $defaultPriv['privacy']['allow_direct_messages'] ?? null, 'Default allow_direct_messages is true');
+assertSame(true, $defaultPriv['privacy']['show_activity'] ?? null, 'Default show_activity is true');
+assertSame(false, $defaultPriv['privacy']['muted'] ?? null, 'Default muted is false');
+assertSame(false, $defaultPriv['privacy']['has_custom'] ?? null, 'Default has_custom is false');
+
+// Non-friend and self are rejected
+assertThrows(
+    static fn () => $svc3->getFriendPrivacy(1, 1),
+    InvalidArgumentException::class,
+    400,
+    'getFriendPrivacy rejects self with 400'
+);
+assertThrows(
+    static fn () => $svc3->getFriendPrivacy(1, 6),
+    RuntimeException::class,
+    404,
+    'getFriendPrivacy rejects non-friend Eve with 404'
+);
+assertThrows(
+    static fn () => $svc3->updateFriendPrivacy(1, 6, ['muted' => true]),
+    RuntimeException::class,
+    404,
+    'updateFriendPrivacy rejects non-friend Eve with 404'
+);
+
+// Update privacy overrides for Bob (partial update preserves omitted keys)
+$upd1 = $svc3->updateFriendPrivacy(1, 2, [
+    'show_online_status' => false,
+    'muted' => true,
+]);
+assertSame('updated', $upd1['status'], 'updateFriendPrivacy returns updated');
+assertSame(false, $upd1['privacy']['show_online_status'], 'show_online_status persisted as false');
+assertSame(true, $upd1['privacy']['allow_direct_messages'], 'Omitted allow_direct_messages stays true');
+assertSame(true, $upd1['privacy']['show_activity'], 'Omitted show_activity stays true');
+assertSame(true, $upd1['privacy']['muted'], 'muted persisted as true');
+assertSame(true, $upd1['privacy']['has_custom'], 'has_custom is true when overrides differ from defaults');
+
+// Second partial update preserves earlier changes
+$upd2 = $svc3->updateFriendPrivacy(1, 2, ['allow_direct_messages' => '0']);
+assertSame(false, $upd2['privacy']['show_online_status'], 'Partial update preserves prior show_online_status=false');
+assertSame(false, $upd2['privacy']['allow_direct_messages'], 'String "0" normalizes to false');
+assertSame(true, $upd2['privacy']['muted'], 'Partial update preserves prior muted=true');
+
+// Presence masking: Alice hid online status from Bob -> Bob sees Alice as offline even with active session
+$pdo3->exec("
+    CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER,
+        ip_address TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        payload TEXT NOT NULL DEFAULT '',
+        last_activity_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+    );
+");
+$pdo3->prepare(
+    'INSERT INTO sessions (id, user_id, payload, last_activity_at, created_at) VALUES (:id, :uid, :p, :act, :c)'
+)->execute([':id' => 'sess-alice', ':uid' => 1, ':p' => '{}', ':act' => time() - 10, ':c' => $now3]);
+
+$bobFriendsList = $svc3->listFriends(2);
+$aliceAsSeenByBob = null;
+foreach ($bobFriendsList as $bf) {
+    if ((int)$bf['id'] === 1) {
+        $aliceAsSeenByBob = $bf;
+    }
+}
+assertSame('offline', $aliceAsSeenByBob['presence'] ?? null, 'show_online_status=false masks Alice online presence from Bob');
+
+$carolFriendsList = $svc3->listFriends(3);
+$aliceAsSeenByCarol = null;
+foreach ($carolFriendsList as $cf) {
+    if ((int)$cf['id'] === 1) {
+        $aliceAsSeenByCarol = $cf;
+    }
+}
+assertSame('online', $aliceAsSeenByCarol['presence'] ?? null, 'Carol still sees Alice as online without override');
+
+// EventBus friends.privacy_check filter returns stored privacy overrides
+$ebPriv = EventBus::apply('friends.privacy_check', ['owner_user_id' => 1, 'viewer_user_id' => 2]);
+assertSame(false, $ebPriv['privacy']['allow_direct_messages'] ?? null, 'EventBus friends.privacy_check returns allow_direct_messages=false');
+assertSame(true, $ebPriv['privacy']['muted'] ?? null, 'EventBus friends.privacy_check returns muted=true');
+
+// Reset restores defaults
+$resetRes = $svc3->updateFriendPrivacy(1, 2, ['reset' => true]);
+assertSame('reset', $resetRes['status'], 'Privacy reset returns status=reset');
+assertSame(true, $resetRes['privacy']['show_online_status'], 'Privacy reset restores show_online_status=true');
+assertSame(false, $resetRes['privacy']['muted'], 'Privacy reset restores muted=false');
+assertSame(false, $resetRes['privacy']['has_custom'], 'Privacy reset restores has_custom=false');
+
+// 7d. Controller tests for suggestions & privacy endpoints (auth, CSRF, JSON, form redirect)
+$makeCtrl3 = static function (
+    ?array $user,
+    array $privs,
+    array $query = [],
+    array $body = [],
+    ?string $csrf = null,
+    bool $wantsJson = true
+) use ($svc3, &$lastJson, &$lastRedirect, &$lastFlash, &$lastView): FriendsController {
+    $lastJson = null;
+    $lastRedirect = null;
+    $lastFlash = null;
+    $lastView = null;
+
+    return new FriendsController(
+        service: $svc3,
+        jsonResponder: static function (int $status, array $payload) use (&$lastJson): void {
+            $lastJson = ['status' => $status, 'payload' => $payload];
+        },
+        viewResponder: static function (string $viewRef, array $data, int $status) use (&$lastView): void {
+            $lastView = ['view' => $viewRef, 'data' => $data, 'status' => $status];
+        },
+        redirectResponder: static function (string $url) use (&$lastRedirect): void {
+            $lastRedirect = $url;
+        },
+        userResolver: static fn (): ?array => $user,
+        privilegeChecker: static fn (string $slug): bool => in_array($slug, $privs, true),
+        bodyResolver: static fn (): array => $body,
+        queryResolver: static fn (): array => $query,
+        csrfResolver: static fn (): ?string => $csrf,
+        wantsJsonResolver: static fn (): bool => $wantsJson,
+        flashRecorder: static function (string $msg, string $type) use (&$lastFlash): void {
+            $lastFlash = ['message' => $msg, 'type' => $type];
+        },
+        chatActiveResolver: static fn (): bool => true,
+    );
+};
+
+// Unauthenticated suggestions rejected with 401
+$unauthSug = $makeCtrl3(null, [], [], [], null, true);
+$unauthSug->suggestions();
+assertSame(401, $lastJson['status'] ?? null, 'Unauthenticated GET /api/friends/suggestions returns 401');
+
+// Authenticated suggestions returns ranked PYMK list
+$authSug = $makeCtrl3(['id' => 1, 'username' => 'alice', 'is_admin' => 1], [], ['limit' => '10'], [], $validCsrf, true);
+$authSug->suggestions();
+assertSame(200, $lastJson['status'] ?? null, 'GET /api/friends/suggestions returns 200');
+assertSame(2, $lastJson['payload']['count'] ?? null, 'GET /api/friends/suggestions returns 2 suggestions');
+assertSame(6, $lastJson['payload']['suggestions'][0]['id'] ?? null, 'GET /api/friends/suggestions ranks Eve first');
+
+// Unprivileged user rejected on GET/POST privacy
+$unprivPriv = $makeCtrl3(['id' => 2, 'username' => 'bob', 'is_admin' => 0], [], [], [], $validCsrf, true);
+$unprivPriv->getPrivacy(['id' => '1']);
+assertSame(403, $lastJson['status'] ?? null, 'Unprivileged GET /api/friends/privacy/{id} returns 403');
+
+// Invalid CSRF rejected on POST /api/friends/privacy
+$badCsrfPriv = $makeCtrl3(
+    ['id' => 1, 'username' => 'alice', 'is_admin' => 1],
+    ['use_friends'],
+    [],
+    ['target_user_id' => 2, 'muted' => true],
+    'invalid-csrf',
+    true
+);
+$badCsrfPriv->updatePrivacy();
+assertSame(403, $lastJson['status'] ?? null, 'POST /api/friends/privacy rejects invalid CSRF with 403');
+
+// Valid JSON POST & GET privacy roundtrip
+$postPriv = $makeCtrl3(
+    ['id' => 1, 'username' => 'alice', 'is_admin' => 1],
+    ['use_friends'],
+    [],
+    ['target_user_id' => 2, 'show_activity' => false, 'muted' => true],
+    $validCsrf,
+    true
+);
+$postPriv->updatePrivacy();
+assertSame(200, $lastJson['status'] ?? null, 'Valid JSON POST /api/friends/privacy returns 200');
+assertSame(false, $lastJson['payload']['privacy']['show_activity'] ?? null, 'POST /api/friends/privacy updates show_activity');
+assertSame(true, $lastJson['payload']['privacy']['muted'] ?? null, 'POST /api/friends/privacy updates muted');
+
+$getPriv = $makeCtrl3(['id' => 1, 'username' => 'alice', 'is_admin' => 1], ['use_friends'], [], [], $validCsrf, true);
+$getPriv->getPrivacy(['id' => '2']);
+assertSame(200, $lastJson['status'] ?? null, 'GET /api/friends/privacy/{id} returns 200');
+assertSame(false, $lastJson['payload']['privacy']['show_activity'] ?? null, 'GET /api/friends/privacy/{id} reads persisted show_activity=false');
+
+// HTML form POST privacy flashes success and redirects safely
+$formPriv = $makeCtrl3(
+    ['id' => 1, 'username' => 'alice', 'is_admin' => 1],
+    ['use_friends'],
+    [],
+    ['target_user_id' => 2, 'show_online_status' => '1', 'allow_direct_messages' => '1', 'show_activity' => '1', 'muted' => '0', 'return_to' => '/friends?tab=friends'],
+    $validCsrf,
+    false
+);
+$formPriv->updatePrivacy();
+assertSame('success', $lastFlash['type'] ?? null, 'HTML form POST /api/friends/privacy records success flash');
+assertSame('/friends?tab=friends', $lastRedirect, 'HTML form POST /api/friends/privacy redirects safely');
+
+// Removing friend cleans up privacy override rows
+$svc3->updateFriendPrivacy(1, 2, ['muted' => true]);
+$svc3->removeFriend(1, 2);
+$remainingOverrides = (int)$pdo3->query('SELECT COUNT(*) FROM friend_privacy_overrides WHERE user_id = 1 AND friend_user_id = 2')->fetchColumn();
+assertSame(0, $remainingOverrides, 'removeFriend deletes per-friend privacy overrides');
+
+// -------------------------------------------------------------------------
+// 8. Summary
 // -------------------------------------------------------------------------
 
 echo "Friends module tests: {$testsPassed} passed, {$testsFailed} failed.\n";

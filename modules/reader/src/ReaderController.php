@@ -139,6 +139,7 @@ final class ReaderController extends Controller
         $counts = $this->service->getCounts($uid);
         $items = $this->service->listItems($uid, $filters);
         $tuckerBin = $this->service->fetcher()->findTuckerBinary();
+        $selectedItemId = max(0, (int)($query['item'] ?? 0));
 
         if ($this->wantsJson()) {
             $this->emitJsonOk([
@@ -156,6 +157,13 @@ final class ReaderController extends Controller
             return;
         }
 
+        $subscribedUrls = array_values(array_map(
+            static fn (array $feed): string => (string)($feed['feed_url'] ?? ''),
+            $feeds
+        ));
+        $discoverCategories = DiscoverCatalog::categories();
+        $discoverFeeds = DiscoverCatalog::filter('', '', $subscribedUrls);
+
         $this->renderPage('@ext:reader/index', [
             'title' => 'Reader',
             'fullBleed' => true,
@@ -170,7 +178,43 @@ final class ReaderController extends Controller
             'folders' => $folders,
             'feeds' => $feeds,
             'items' => $items,
+            'selectedItemId' => $selectedItemId,
+            'discoverCategories' => $discoverCategories,
+            'discoverFeeds' => $discoverFeeds,
             'tuckerAvailable' => $tuckerBin !== null,
+        ]);
+    }
+
+    /**
+     * GET /api/v1/reader/discover?category=<slug>&q=<search>
+     *
+     * @param array<string, string> $params
+     */
+    public function discover(array $params = []): void
+    {
+        $user = $this->requireReaderAccess();
+        if ($user === null) {
+            return;
+        }
+
+        $uid = (int)$user['id'];
+        $query = $this->requestQuery();
+        $category = trim((string)($query['category'] ?? ''));
+        $search = trim((string)($query['q'] ?? ''));
+
+        $feeds = $this->service->listFeeds($uid);
+        $subscribedUrls = array_values(array_map(
+            static fn (array $feed): string => (string)($feed['feed_url'] ?? ''),
+            $feeds
+        ));
+
+        $catalogFeeds = DiscoverCatalog::filter($category, $search, $subscribedUrls);
+        $this->emitJsonOk([
+            'category' => $category !== '' ? strtolower($category) : 'all',
+            'q' => $search,
+            'categories' => DiscoverCatalog::categories(),
+            'feeds' => $catalogFeeds,
+            'total' => count($catalogFeeds),
         ]);
     }
 
@@ -207,6 +251,7 @@ final class ReaderController extends Controller
                 : 'Subscribed to ' . ((string)$result['title'] !== '' ? (string)$result['title'] : $feedUrl) . '.';
             $this->recordFlash($msg, 'success');
             $this->redirectTo('/reader');
+            return;
         } catch (InvalidArgumentException $e) {
             $this->handleActionError($e->getMessage(), $e->getCode() >= 400 ? (int)$e->getCode() : 422);
         } catch (\Throwable $e) {
@@ -245,6 +290,7 @@ final class ReaderController extends Controller
         }
         $this->recordFlash('Unsubscribed from feed.', 'success');
         $this->redirectTo('/reader');
+        return;
     }
 
     /**
@@ -271,6 +317,7 @@ final class ReaderController extends Controller
                 return;
             }
             $this->redirectTo('/reader');
+            return;
         } catch (InvalidArgumentException $e) {
             $this->handleActionError($e->getMessage(), $e->getCode() >= 400 ? (int)$e->getCode() : 404);
         }
@@ -302,6 +349,7 @@ final class ReaderController extends Controller
                 return;
             }
             $this->redirectTo('/reader');
+            return;
         } catch (InvalidArgumentException $e) {
             $this->handleActionError($e->getMessage(), $e->getCode() >= 400 ? (int)$e->getCode() : 404);
         }
@@ -334,6 +382,7 @@ final class ReaderController extends Controller
         }
         $this->recordFlash("Marked {$marked} items as read.", 'success');
         $this->redirectTo('/reader');
+        return;
     }
 
     /**
@@ -366,6 +415,7 @@ final class ReaderController extends Controller
                 'success'
             );
             $this->redirectTo('/reader');
+            return;
         } catch (\Throwable $e) {
             $this->handleActionError($e->getMessage(), 500);
         }
@@ -419,6 +469,7 @@ final class ReaderController extends Controller
                 'success'
             );
             $this->redirectTo('/reader');
+            return;
         } catch (InvalidArgumentException $e) {
             $this->handleActionError($e->getMessage(), 422);
         } catch (\Throwable $e) {
@@ -471,10 +522,14 @@ final class ReaderController extends Controller
         if (!is_array($user) || (int)($user['id'] ?? 0) <= 0) {
             if ($this->wantsJson()) {
                 $this->emitJsonError('Authentication required.', 401);
-            } else {
-                $this->redirectTo('/login');
+                return null;
             }
-            return null;
+            if ($this->redirectResponder !== null) {
+                ($this->redirectResponder)('/login');
+                return null;
+            }
+            Router::redirectTo('/login', 302);
+            exit;
         }
 
         $isAdmin = !empty($user['is_admin']);
@@ -516,6 +571,7 @@ final class ReaderController extends Controller
         }
         $this->recordFlash($message, 'error');
         $this->redirectTo('/reader');
+        return;
     }
 
     /**

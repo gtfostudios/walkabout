@@ -9,6 +9,7 @@ use WalkaboutExt\Reader\ReaderController;
 // always allowed) and CSRF validation are enforced in ReaderController.
 Router::get('/reader', [ReaderController::class, 'index'], ['auth']);
 
+Router::get('/api/v1/reader/discover', [ReaderController::class, 'discover'], ['auth']);
 Router::post('/api/v1/reader/subscribe', [ReaderController::class, 'subscribe'], ['auth']);
 Router::post('/api/v1/reader/unsubscribe', [ReaderController::class, 'unsubscribe'], ['auth']);
 Router::post('/api/v1/reader/item/read', [ReaderController::class, 'markItemRead'], ['auth']);

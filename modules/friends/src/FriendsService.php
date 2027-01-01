@@ -21,6 +21,14 @@ final class FriendsService
     public const int PRESENCE_ONLINE_SECONDS = 300;
     public const int PRESENCE_AWAY_SECONDS = 1800;
 
+    /** @var array{show_online_status: bool, allow_direct_messages: bool, show_activity: bool, muted: bool} */
+    public const array DEFAULT_PRIVACY = [
+        'show_online_status' => true,
+        'allow_direct_messages' => true,
+        'show_activity' => true,
+        'muted' => false,
+    ];
+
     private PDO|DinkyConnection|null $db;
 
     public function __construct(PDO|DinkyConnection|null $db = null)
@@ -172,12 +180,12 @@ final class FriendsService
     /**
      * Returns badge/tab counts for a user without N+1 queries.
      *
-     * @return array{friends: int, incoming: int, outgoing: int, blocked: int}
+     * @return array{friends: int, incoming: int, outgoing: int, suggestions: int, blocked: int}
      */
     public function getCounts(int $userId): array
     {
         if ($userId <= 0) {
-            return ['friends' => 0, 'incoming' => 0, 'outgoing' => 0, 'blocked' => 0];
+            return ['friends' => 0, 'incoming' => 0, 'outgoing' => 0, 'suggestions' => 0, 'blocked' => 0];
         }
 
         $conn = $this->conn();
@@ -214,6 +222,7 @@ final class FriendsService
             'friends' => (int)($fRow['friends_count'] ?? 0),
             'incoming' => (int)($fRow['incoming_count'] ?? 0),
             'outgoing' => (int)($fRow['outgoing_count'] ?? 0),
+            'suggestions' => count($this->listPeopleYouMayKnow($userId, 50)),
             'blocked' => $blockedCount,
         ];
     }
@@ -263,16 +272,26 @@ final class FriendsService
         $rawRows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
         $userIds = array_map(static fn (array $r): int => (int)($r['id'] ?? 0), $rawRows);
         $presenceMap = $this->fetchPresenceByUserIds($userIds);
+        $hiddenPresence = $this->getUsersHidingOnlineStatusFrom($userIds, $userId);
+        $mutualMap = $this->getMutualFriendsMap($userId, $userIds);
+        $privacyMap = $this->getPrivacyOverridesMap($userId, $userIds);
 
         $rows = [];
         foreach ($rawRows as $row) {
             $uid = (int)($row['id'] ?? 0);
-            $pres = $presenceMap[$uid] ?? ['presence' => 'offline', 'last_active_at' => null];
+            $pres = !empty($hiddenPresence[$uid])
+                ? ['presence' => 'offline', 'last_active_at' => null]
+                : ($presenceMap[$uid] ?? ['presence' => 'offline', 'last_active_at' => null]);
+            $mutual = $mutualMap[$uid] ?? ['count' => 0, 'friends' => []];
+            $privacy = $privacyMap[$uid] ?? self::defaultPrivacyPayload();
             $rows[] = self::formatUserRow($row, [
                 'relation_id' => (int)($row['relation_id'] ?? 0),
                 'since' => (string)($row['since'] ?? ''),
                 'presence' => $pres['presence'],
                 'last_active_at' => $pres['last_active_at'],
+                'mutual_count' => $mutual['count'],
+                'mutual_friends' => $mutual['friends'],
+                'privacy' => $privacy,
             ]);
         }
 
@@ -307,12 +326,20 @@ final class FriendsService
         );
         $stmt->execute([':u1' => $userId]);
 
+        $rawRows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        $userIds = array_map(static fn (array $r): int => (int)($r['id'] ?? 0), $rawRows);
+        $mutualMap = $this->getMutualFriendsMap($userId, $userIds);
+
         $rows = [];
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+        foreach ($rawRows as $row) {
+            $uid = (int)($row['id'] ?? 0);
+            $mutual = $mutualMap[$uid] ?? ['count' => 0, 'friends' => []];
             $rows[] = self::formatUserRow($row, [
                 'relation_id' => (int)($row['relation_id'] ?? 0),
                 'direction' => 'incoming',
                 'requested_at' => (string)($row['requested_at'] ?? ''),
+                'mutual_count' => $mutual['count'],
+                'mutual_friends' => $mutual['friends'],
             ]);
         }
 
@@ -347,12 +374,20 @@ final class FriendsService
         );
         $stmt->execute([':u1' => $userId]);
 
+        $rawRows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        $userIds = array_map(static fn (array $r): int => (int)($r['id'] ?? 0), $rawRows);
+        $mutualMap = $this->getMutualFriendsMap($userId, $userIds);
+
         $rows = [];
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+        foreach ($rawRows as $row) {
+            $uid = (int)($row['id'] ?? 0);
+            $mutual = $mutualMap[$uid] ?? ['count' => 0, 'friends' => []];
             $rows[] = self::formatUserRow($row, [
                 'relation_id' => (int)($row['relation_id'] ?? 0),
                 'direction' => 'outgoing',
                 'requested_at' => (string)($row['requested_at'] ?? ''),
+                'mutual_count' => $mutual['count'],
+                'mutual_friends' => $mutual['friends'],
             ]);
         }
 
@@ -468,19 +503,428 @@ final class FriendsService
 
         $candidateIds = array_map(static fn (array $r): int => (int)($r['id'] ?? 0), $candidates);
         $presenceMap = $this->fetchPresenceByUserIds($candidateIds);
+        $hiddenPresence = $this->getUsersHidingOnlineStatusFrom($candidateIds, $userId);
+        $mutualMap = $this->getMutualFriendsMap($userId, $candidateIds);
 
         $results = [];
         foreach ($candidates as $row) {
             $cid = (int)($row['id'] ?? 0);
-            $pres = $presenceMap[$cid] ?? ['presence' => 'offline', 'last_active_at' => null];
+            $pres = !empty($hiddenPresence[$cid])
+                ? ['presence' => 'offline', 'last_active_at' => null]
+                : ($presenceMap[$cid] ?? ['presence' => 'offline', 'last_active_at' => null]);
+            $mutual = $mutualMap[$cid] ?? ['count' => 0, 'friends' => []];
             $results[] = self::formatUserRow($row, [
                 'relationship' => $relationMap[$cid] ?? 'none',
                 'presence' => $pres['presence'],
                 'last_active_at' => $pres['last_active_at'],
+                'mutual_count' => $mutual['count'],
+                'mutual_friends' => $mutual['friends'],
             ]);
         }
 
         return $results;
+    }
+
+    // -------------------------------------------------------------------------
+    // Mutual Friends & People You May Know (2nd-Degree Graph, Zero N+1)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Batch-computes mutual accepted friends between `$userId` and each user ID in `$targetUserIds`.
+     *
+     * @param list<int> $targetUserIds
+     * @return array<int, array{count: int, friends: list<array<string, mixed>>}>
+     */
+    public function getMutualFriendsMap(int $userId, array $targetUserIds, int $previewLimit = 4): array
+    {
+        $cleanTargets = [];
+        foreach ($targetUserIds as $tid) {
+            $id = (int)$tid;
+            if ($id > 0 && $id !== $userId) {
+                $cleanTargets[$id] = true;
+            }
+        }
+        if ($userId <= 0 || $cleanTargets === []) {
+            return [];
+        }
+
+        $result = [];
+        foreach (array_keys($cleanTargets) as $tid) {
+            $result[$tid] = ['count' => 0, 'friends' => []];
+        }
+
+        // 1. Load current user's accepted active friends (full display metadata in 1 query).
+        $myFriendsById = $this->fetchActiveFriendProfiles($userId);
+        if ($myFriendsById === []) {
+            return $result;
+        }
+
+        // 2. Fetch accepted edges touching any of `$userId`'s friends in 1 batched query.
+        $myFriendIds = array_keys($myFriendsById);
+        $edges = $this->fetchAcceptedEdgesTouching($myFriendIds);
+
+        // 3. Accumulate mutual friends for each requested target.
+        /** @var array<int, array<int, true>> $mutualSets */
+        $mutualSets = [];
+        foreach ($edges as [$a, $b]) {
+            if ($a <= 0 || $b <= 0 || $a === $b) {
+                continue;
+            }
+            if (isset($myFriendsById[$a]) && isset($cleanTargets[$b])) {
+                $mutualSets[$b][$a] = true;
+            }
+            if (isset($myFriendsById[$b]) && isset($cleanTargets[$a])) {
+                $mutualSets[$a][$b] = true;
+            }
+        }
+
+        $limit = max(0, min(25, $previewLimit));
+        foreach ($mutualSets as $tid => $mSet) {
+            $profiles = [];
+            foreach (array_keys($mSet) as $mId) {
+                if (isset($myFriendsById[$mId])) {
+                    $profiles[] = $myFriendsById[$mId];
+                }
+            }
+            usort($profiles, static function (array $x, array $y): int {
+                $cmp = strcmp(strtolower((string)$x['label']), strtolower((string)$y['label']));
+                return $cmp !== 0 ? $cmp : ((int)$x['id'] <=> (int)$y['id']);
+            });
+            $result[$tid] = [
+                'count' => count($profiles),
+                'friends' => $limit > 0 ? array_slice($profiles, 0, $limit) : [],
+            ];
+        }
+
+        return $result;
+    }
+
+    /**
+     * Returns mutual accepted friends between `$userId` and `$otherUserId`.
+     *
+     * @return array{count: int, friends: list<array<string, mixed>>}
+     */
+    public function getMutualFriends(int $userId, int $otherUserId, int $previewLimit = 10): array
+    {
+        if ($userId <= 0 || $otherUserId <= 0 || $userId === $otherUserId) {
+            return ['count' => 0, 'friends' => []];
+        }
+        $map = $this->getMutualFriendsMap($userId, [$otherUserId], $previewLimit);
+        return $map[$otherUserId] ?? ['count' => 0, 'friends' => []];
+    }
+
+    /**
+     * Recommends 2nd-degree People You May Know (PYMK) ranked by mutual friend count.
+     * Excludes self, existing accepted friends, pending requests (either direction),
+     * blocked users (either direction), and inactive accounts.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function listPeopleYouMayKnow(int $userId, int $limit = 20, int $previewLimit = 4): array
+    {
+        if ($userId <= 0) {
+            return [];
+        }
+
+        $limit = max(1, min(100, $limit));
+        $previewLimit = max(1, min(10, $previewLimit));
+        $conn = $this->conn();
+
+        // 1. Load active accepted friends of `$userId`.
+        $myFriendsById = $this->fetchActiveFriendProfiles($userId);
+        if ($myFriendsById === []) {
+            return [];
+        }
+
+        // 2. Build exclusion set: self + all existing relations (accepted/pending) + bidirectional blocks.
+        $excluded = [$userId => true];
+        $relStmt = $conn->prepare(
+            'SELECT user_id, friend_user_id FROM user_friends WHERE user_id = :u1 OR friend_user_id = :u2'
+        );
+        $relStmt->execute([':u1' => $userId, ':u2' => $userId]);
+        foreach ($relStmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+            $a = (int)($row['user_id'] ?? 0);
+            $b = (int)($row['friend_user_id'] ?? 0);
+            $other = $a === $userId ? $b : $a;
+            if ($other > 0) {
+                $excluded[$other] = true;
+            }
+        }
+
+        $blkStmt = $conn->prepare(
+            'SELECT user_id, blocked_user_id FROM user_blocks WHERE user_id = :u1 OR blocked_user_id = :u2'
+        );
+        $blkStmt->execute([':u1' => $userId, ':u2' => $userId]);
+        foreach ($blkStmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+            $a = (int)($row['user_id'] ?? 0);
+            $b = (int)($row['blocked_user_id'] ?? 0);
+            $other = $a === $userId ? $b : $a;
+            if ($other > 0) {
+                $excluded[$other] = true;
+            }
+        }
+
+        // 3. Traverse 2nd-degree accepted edges from `$myFriendsById`.
+        $edges = $this->fetchAcceptedEdgesTouching(array_keys($myFriendsById));
+        /** @var array<int, array<int, true>> $candidateMutuals */
+        $candidateMutuals = [];
+        foreach ($edges as [$a, $b]) {
+            if ($a <= 0 || $b <= 0 || $a === $b) {
+                continue;
+            }
+            if (isset($myFriendsById[$a]) && !isset($excluded[$b])) {
+                $candidateMutuals[$b][$a] = true;
+            }
+            if (isset($myFriendsById[$b]) && !isset($excluded[$a])) {
+                $candidateMutuals[$a][$b] = true;
+            }
+        }
+
+        if ($candidateMutuals === []) {
+            return [];
+        }
+
+        // 4. Batch-load active candidate user rows and presence.
+        $candidateIds = array_keys($candidateMutuals);
+        $placeholders = implode(', ', array_fill(0, count($candidateIds), '?'));
+        $uStmt = $conn->prepare(
+            "SELECT id, username, display_name, avatar_url
+             FROM users
+             WHERE is_active = 1 AND id IN ({$placeholders})"
+        );
+        $uStmt->execute($candidateIds);
+        $activeCandidates = $uStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        if ($activeCandidates === []) {
+            return [];
+        }
+
+        $activeIds = array_map(static fn (array $r): int => (int)($r['id'] ?? 0), $activeCandidates);
+        $presenceMap = $this->fetchPresenceByUserIds($activeIds);
+        $hiddenPresence = $this->getUsersHidingOnlineStatusFrom($activeIds, $userId);
+
+        // 5. Assemble and rank candidates by mutual_count DESC, label ASC, id ASC.
+        $suggestions = [];
+        foreach ($activeCandidates as $row) {
+            $cid = (int)($row['id'] ?? 0);
+            $mIds = array_keys($candidateMutuals[$cid] ?? []);
+            if ($mIds === []) {
+                continue;
+            }
+            $mutualProfiles = [];
+            foreach ($mIds as $mId) {
+                if (isset($myFriendsById[$mId])) {
+                    $mutualProfiles[] = $myFriendsById[$mId];
+                }
+            }
+            usort($mutualProfiles, static function (array $x, array $y): int {
+                $cmp = strcmp(strtolower((string)$x['label']), strtolower((string)$y['label']));
+                return $cmp !== 0 ? $cmp : ((int)$x['id'] <=> (int)$y['id']);
+            });
+
+            $pres = !empty($hiddenPresence[$cid])
+                ? ['presence' => 'offline', 'last_active_at' => null]
+                : ($presenceMap[$cid] ?? ['presence' => 'offline', 'last_active_at' => null]);
+
+            $suggestions[] = self::formatUserRow($row, [
+                'relationship' => 'none',
+                'presence' => $pres['presence'],
+                'last_active_at' => $pres['last_active_at'],
+                'mutual_count' => count($mutualProfiles),
+                'mutual_friends' => array_slice($mutualProfiles, 0, $previewLimit),
+            ]);
+        }
+
+        usort($suggestions, static function (array $x, array $y): int {
+            $countCmp = ((int)$y['mutual_count']) <=> ((int)$x['mutual_count']);
+            if ($countCmp !== 0) {
+                return $countCmp;
+            }
+            $nameCmp = strcmp(strtolower((string)$x['label']), strtolower((string)$y['label']));
+            return $nameCmp !== 0 ? $nameCmp : ((int)$x['id'] <=> (int)$y['id']);
+        });
+
+        return array_slice($suggestions, 0, $limit);
+    }
+
+    // -------------------------------------------------------------------------
+    // Per-Friend Privacy Overrides (Extension-Owned Sidecar Table)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Batch-loads per-friend privacy overrides owned by `$userId`.
+     * Gracefully falls back to defaults if the sidecar table has not been migrated yet.
+     *
+     * @param list<int> $friendUserIds
+     * @return array<int, array{show_online_status: bool, allow_direct_messages: bool, show_activity: bool, muted: bool, has_custom: bool, updated_at: ?string}>
+     */
+    public function getPrivacyOverridesMap(int $userId, array $friendUserIds): array
+    {
+        $cleanIds = [];
+        foreach ($friendUserIds as $id) {
+            $fid = (int)$id;
+            if ($fid > 0 && $fid !== $userId) {
+                $cleanIds[$fid] = $fid;
+            }
+        }
+        $cleanList = array_values($cleanIds);
+        if ($userId <= 0 || $cleanList === []) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($cleanList as $fid) {
+            $result[$fid] = self::defaultPrivacyPayload();
+        }
+
+        try {
+            $placeholders = implode(', ', array_fill(0, count($cleanList), '?'));
+            $stmt = $this->conn()->prepare(
+                "SELECT friend_user_id, show_online_status, allow_direct_messages, show_activity, muted, updated_at
+                 FROM friend_privacy_overrides
+                 WHERE user_id = ? AND friend_user_id IN ({$placeholders})"
+            );
+            $stmt->execute(array_merge([$userId], $cleanList));
+
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+                $fid = (int)($row['friend_user_id'] ?? 0);
+                if ($fid <= 0) {
+                    continue;
+                }
+                $result[$fid] = self::formatPrivacyRow($row);
+            }
+        } catch (\Throwable) {
+            // Safe fallback to defaults if migration 0002 has not been applied yet.
+        }
+
+        return $result;
+    }
+
+    /**
+     * Retrieves per-friend privacy settings for an accepted friend.
+     *
+     * @return array{friend_user_id: int, privacy: array{show_online_status: bool, allow_direct_messages: bool, show_activity: bool, muted: bool, has_custom: bool, updated_at: ?string}}
+     */
+    public function getFriendPrivacy(int $userId, int $friendUserId): array
+    {
+        if ($friendUserId <= 0 || $friendUserId === $userId) {
+            throw new InvalidArgumentException('A valid friend user is required.', 400);
+        }
+        if (!$this->areFriends($userId, $friendUserId)) {
+            throw new RuntimeException('Friendship not found.', 404);
+        }
+
+        $map = $this->getPrivacyOverridesMap($userId, [$friendUserId]);
+        return [
+            'friend_user_id' => $friendUserId,
+            'privacy' => $map[$friendUserId] ?? self::defaultPrivacyPayload(),
+        ];
+    }
+
+    /**
+     * Creates or updates per-friend privacy overrides for an accepted friend.
+     * Omitted keys retain their current stored value (or default when no row exists).
+     * Passing `reset => true` restores all defaults and removes the override row.
+     *
+     * @param array<string, mixed> $input
+     * @return array{status: string, message: string, target_user_id: int, privacy: array{show_online_status: bool, allow_direct_messages: bool, show_activity: bool, muted: bool, has_custom: bool, updated_at: ?string}}
+     */
+    public function updateFriendPrivacy(int $userId, int $friendUserId, array $input): array
+    {
+        if ($friendUserId <= 0 || $friendUserId === $userId) {
+            throw new InvalidArgumentException('A valid friend user is required.', 400);
+        }
+        if (!$this->areFriends($userId, $friendUserId)) {
+            throw new RuntimeException('Friendship not found.', 404);
+        }
+
+        $conn = $this->conn();
+        if (array_key_exists('reset', $input) && self::toBool($input['reset'], false)) {
+            $del = $conn->prepare(
+                'DELETE FROM friend_privacy_overrides WHERE user_id = :u AND friend_user_id = :f'
+            );
+            $del->execute([':u' => $userId, ':f' => $friendUserId]);
+
+            return [
+                'status' => 'reset',
+                'message' => 'Friend privacy reset to defaults.',
+                'target_user_id' => $friendUserId,
+                'privacy' => self::defaultPrivacyPayload(),
+            ];
+        }
+
+        $currentMap = $this->getPrivacyOverridesMap($userId, [$friendUserId]);
+        $current = $currentMap[$friendUserId] ?? self::defaultPrivacyPayload();
+
+        $next = [
+            'show_online_status' => array_key_exists('show_online_status', $input)
+                ? self::toBool($input['show_online_status'], $current['show_online_status'])
+                : $current['show_online_status'],
+            'allow_direct_messages' => array_key_exists('allow_direct_messages', $input)
+                ? self::toBool($input['allow_direct_messages'], $current['allow_direct_messages'])
+                : $current['allow_direct_messages'],
+            'show_activity' => array_key_exists('show_activity', $input)
+                ? self::toBool($input['show_activity'], $current['show_activity'])
+                : $current['show_activity'],
+            'muted' => array_key_exists('muted', $input)
+                ? self::toBool($input['muted'], $current['muted'])
+                : $current['muted'],
+        ];
+
+        $now = gmdate('Y-m-d H:i:s');
+        $existsStmt = $conn->prepare(
+            'SELECT 1 FROM friend_privacy_overrides WHERE user_id = :u AND friend_user_id = :f LIMIT 1'
+        );
+        $existsStmt->execute([':u' => $userId, ':f' => $friendUserId]);
+        $rowExists = $existsStmt->fetchColumn() !== false;
+
+        if ($rowExists) {
+            $upd = $conn->prepare(
+                'UPDATE friend_privacy_overrides
+                 SET show_online_status = :online,
+                     allow_direct_messages = :dm,
+                     show_activity = :act,
+                     muted = :muted,
+                     updated_at = :now
+                 WHERE user_id = :u AND friend_user_id = :f'
+            );
+            $upd->execute([
+                ':online' => $next['show_online_status'] ? 1 : 0,
+                ':dm' => $next['allow_direct_messages'] ? 1 : 0,
+                ':act' => $next['show_activity'] ? 1 : 0,
+                ':muted' => $next['muted'] ? 1 : 0,
+                ':now' => $now,
+                ':u' => $userId,
+                ':f' => $friendUserId,
+            ]);
+        } else {
+            $ins = $conn->prepare(
+                'INSERT INTO friend_privacy_overrides
+                    (user_id, friend_user_id, show_online_status, allow_direct_messages, show_activity, muted, updated_at)
+                 VALUES (:u, :f, :online, :dm, :act, :muted, :now)'
+            );
+            $ins->execute([
+                ':u' => $userId,
+                ':f' => $friendUserId,
+                ':online' => $next['show_online_status'] ? 1 : 0,
+                ':dm' => $next['allow_direct_messages'] ? 1 : 0,
+                ':act' => $next['show_activity'] ? 1 : 0,
+                ':muted' => $next['muted'] ? 1 : 0,
+                ':now' => $now,
+            ]);
+        }
+
+        return [
+            'status' => 'updated',
+            'message' => 'Friend privacy preferences saved.',
+            'target_user_id' => $friendUserId,
+            'privacy' => self::formatPrivacyRow([
+                'show_online_status' => $next['show_online_status'] ? 1 : 0,
+                'allow_direct_messages' => $next['allow_direct_messages'] ? 1 : 0,
+                'show_activity' => $next['show_activity'] ? 1 : 0,
+                'muted' => $next['muted'] ? 1 : 0,
+                'updated_at' => $now,
+            ]),
+        ];
     }
 
     // -------------------------------------------------------------------------
@@ -691,6 +1135,8 @@ final class FriendsService
             throw new RuntimeException('Friendship not found.', 404);
         }
 
+        $this->deletePrivacyOverridesBetween($userId, $friendUserId);
+
         return [
             'status' => 'removed',
             'message' => 'Friend removed.',
@@ -737,6 +1183,7 @@ final class FriendsService
                 ':a2' => $userId,
             ]);
             $removed = $del->rowCount();
+            $this->deletePrivacyOverridesBetween($userId, $targetUserId);
 
             // 2. Insert block record idempotently (portable across DinkyDB, SQLite, MySQL).
             if (!$this->hasBlocked($userId, $targetUserId)) {
@@ -813,6 +1260,12 @@ final class FriendsService
             ->execute([':u1' => $userId, ':u2' => $userId]);
         $conn->prepare('DELETE FROM user_blocks WHERE user_id = :u1 OR blocked_user_id = :u2')
             ->execute([':u1' => $userId, ':u2' => $userId]);
+        try {
+            $conn->prepare('DELETE FROM friend_privacy_overrides WHERE user_id = :u1 OR friend_user_id = :u2')
+                ->execute([':u1' => $userId, ':u2' => $userId]);
+        } catch (\Throwable) {
+            // Safe no-op if migration 0002 is not present yet.
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -956,5 +1409,187 @@ final class FriendsService
             'initials' => $initials,
             'avatar_url' => trim((string)($row['avatar_url'] ?? '')),
         ], $extra);
+    }
+
+    /**
+     * Loads `$userId`'s active accepted friends keyed by friend user ID.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function fetchActiveFriendProfiles(int $userId): array
+    {
+        $stmt = $this->conn()->prepare(
+            "SELECT u.id, u.username, u.display_name, u.avatar_url
+             FROM user_friends uf
+             INNER JOIN users u ON u.id = CASE WHEN uf.user_id = :u1 THEN uf.friend_user_id ELSE uf.user_id END
+             WHERE uf.status = 'accepted'
+               AND (uf.user_id = :u2 OR uf.friend_user_id = :u3)
+               AND u.is_active = 1"
+        );
+        $stmt->execute([
+            ':u1' => $userId,
+            ':u2' => $userId,
+            ':u3' => $userId,
+        ]);
+
+        $map = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+            $uid = (int)($row['id'] ?? 0);
+            if ($uid > 0 && $uid !== $userId) {
+                $map[$uid] = self::formatUserRow($row);
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * Fetches all accepted friendship edges touching any user ID in `$userIds`.
+     *
+     * @param list<int> $userIds
+     * @return list<array{0: int, 1: int}>
+     */
+    private function fetchAcceptedEdgesTouching(array $userIds): array
+    {
+        $clean = array_values(array_unique(array_filter(array_map('intval', $userIds), static fn (int $id): bool => $id > 0)));
+        if ($clean === []) {
+            return [];
+        }
+
+        $placeholders = implode(', ', array_fill(0, count($clean), '?'));
+        $stmt = $this->conn()->prepare(
+            "SELECT user_id, friend_user_id
+             FROM user_friends
+             WHERE status = 'accepted'
+               AND (user_id IN ({$placeholders}) OR friend_user_id IN ({$placeholders}))"
+        );
+        $stmt->execute(array_merge($clean, $clean));
+
+        $edges = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+            $edges[] = [(int)($row['user_id'] ?? 0), (int)($row['friend_user_id'] ?? 0)];
+        }
+
+        return $edges;
+    }
+
+    /**
+     * Returns a lookup map of owner user IDs who have hidden their online status from `$viewerUserId`.
+     *
+     * @param list<int> $ownerUserIds
+     * @return array<int, true>
+     */
+    private function getUsersHidingOnlineStatusFrom(array $ownerUserIds, int $viewerUserId): array
+    {
+        $clean = array_values(array_unique(array_filter(array_map('intval', $ownerUserIds), static fn (int $id): bool => $id > 0)));
+        if ($viewerUserId <= 0 || $clean === []) {
+            return [];
+        }
+
+        try {
+            $placeholders = implode(', ', array_fill(0, count($clean), '?'));
+            $stmt = $this->conn()->prepare(
+                "SELECT user_id
+                 FROM friend_privacy_overrides
+                 WHERE friend_user_id = ?
+                   AND show_online_status = 0
+                   AND user_id IN ({$placeholders})"
+            );
+            $stmt->execute(array_merge([$viewerUserId], $clean));
+
+            $hidden = [];
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+                $uid = (int)($row['user_id'] ?? 0);
+                if ($uid > 0) {
+                    $hidden[$uid] = true;
+                }
+            }
+            return $hidden;
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    private function deletePrivacyOverridesBetween(int $userA, int $userB): void
+    {
+        try {
+            $stmt = $this->conn()->prepare(
+                'DELETE FROM friend_privacy_overrides
+                 WHERE (user_id = :a1 AND friend_user_id = :b1)
+                    OR (user_id = :b2 AND friend_user_id = :a2)'
+            );
+            $stmt->execute([
+                ':a1' => $userA,
+                ':b1' => $userB,
+                ':b2' => $userB,
+                ':a2' => $userA,
+            ]);
+        } catch (\Throwable) {
+            // Safe no-op if migration 0002 is not present yet.
+        }
+    }
+
+    /**
+     * @return array{show_online_status: bool, allow_direct_messages: bool, show_activity: bool, muted: bool, has_custom: bool, updated_at: ?string}
+     */
+    private static function defaultPrivacyPayload(): array
+    {
+        return [
+            'show_online_status' => self::DEFAULT_PRIVACY['show_online_status'],
+            'allow_direct_messages' => self::DEFAULT_PRIVACY['allow_direct_messages'],
+            'show_activity' => self::DEFAULT_PRIVACY['show_activity'],
+            'muted' => self::DEFAULT_PRIVACY['muted'],
+            'has_custom' => false,
+            'updated_at' => null,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array{show_online_status: bool, allow_direct_messages: bool, show_activity: bool, muted: bool, has_custom: bool, updated_at: ?string}
+     */
+    private static function formatPrivacyRow(array $row): array
+    {
+        $showOnline = (int)($row['show_online_status'] ?? 1) === 1;
+        $allowDm = (int)($row['allow_direct_messages'] ?? 1) === 1;
+        $showActivity = (int)($row['show_activity'] ?? 1) === 1;
+        $muted = (int)($row['muted'] ?? 0) === 1;
+        $hasCustom = (
+            $showOnline !== self::DEFAULT_PRIVACY['show_online_status']
+            || $allowDm !== self::DEFAULT_PRIVACY['allow_direct_messages']
+            || $showActivity !== self::DEFAULT_PRIVACY['show_activity']
+            || $muted !== self::DEFAULT_PRIVACY['muted']
+        );
+
+        return [
+            'show_online_status' => $showOnline,
+            'allow_direct_messages' => $allowDm,
+            'show_activity' => $showActivity,
+            'muted' => $muted,
+            'has_custom' => $hasCustom,
+            'updated_at' => isset($row['updated_at']) && trim((string)$row['updated_at']) !== ''
+                ? (string)$row['updated_at']
+                : null,
+        ];
+    }
+
+    private static function toBool(mixed $value, bool $fallback): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_int($value) || is_float($value)) {
+            return (int)$value !== 0;
+        }
+        if (is_string($value)) {
+            $norm = strtolower(trim($value));
+            if (in_array($norm, ['1', 'true', 'on', 'yes'], true)) {
+                return true;
+            }
+            if (in_array($norm, ['0', 'false', 'off', 'no', ''], true)) {
+                return false;
+            }
+        }
+        return $fallback;
     }
 }

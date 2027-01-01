@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 use App\Core\Components\Alert;
 use App\Core\Components\Avatar;
+use App\Core\Components\AvatarGroup;
 use App\Core\Components\Button;
 use App\Core\Components\ButtonGroup;
 use App\Core\Components\Chip;
+use App\Core\Components\Drawer;
 use App\Core\Components\EmptyState;
 use App\Core\Components\Icon;
 use App\Core\Components\ModuleHeader;
@@ -14,41 +16,49 @@ use App\Core\Components\Popconfirm;
 use App\Core\Components\SearchField;
 use App\Core\Components\SegmentedControl;
 use App\Core\Components\StatusDot;
+use App\Core\Components\SwitchControl;
 use App\Core\Components\Table;
 use App\Core\Components\Tabs;
+use App\Core\Json;
 
 /**
  * Friends workspace (/friends).
- * Option 3 hairline layout with underline tabs (friends, requests, find, blocked),
- * presence StatusDot indicators, All/Online filtering, Table/Cards view switcher,
- * and joined Chat DM/Audio/Video deep-links when Chat is active.
+ * Option 3 hairline layout with underline tabs (friends, requests, suggestions, find, blocked),
+ * mutual-friend AvatarGroup indicators, People You May Know (2nd-degree suggestions),
+ * per-friend privacy overrides drawer, presence StatusDot indicators, All/Online filtering,
+ * Table/Cards view switcher, and joined Chat DM/Audio/Video deep-links when Chat is active.
  *
  * @var string $activeTab
  * @var string $searchQuery
  * @var bool $chatActive
  * @var bool $isAdmin
- * @var array{friends: int, incoming: int, outgoing: int, blocked: int} $counts
+ * @var array{friends: int, incoming: int, outgoing: int, suggestions?: int, blocked: int} $counts
  * @var list<array<string, mixed>> $friends
  * @var list<array<string, mixed>> $incomingRequests
  * @var list<array<string, mixed>> $outgoingRequests
+ * @var list<array<string, mixed>> $suggestions
  * @var list<array<string, mixed>> $candidates
  * @var list<array<string, mixed>> $blockedUsers
  * @var string $csrfToken
  * @var string $error
  */
-$validTabs = ['friends', 'requests', 'find', 'blocked'];
+$validTabs = ['friends', 'requests', 'suggestions', 'find', 'blocked'];
 $activeTab = isset($activeTab) && in_array($activeTab, $validTabs, true) ? $activeTab : 'friends';
 $searchQuery = trim((string)($searchQuery ?? ''));
 $chatActive = !empty($chatActive);
-$counts = is_array($counts ?? null) ? $counts : ['friends' => 0, 'incoming' => 0, 'outgoing' => 0, 'blocked' => 0];
+$counts = is_array($counts ?? null)
+    ? $counts
+    : ['friends' => 0, 'incoming' => 0, 'outgoing' => 0, 'suggestions' => 0, 'blocked' => 0];
 $friendsCount = (int)($counts['friends'] ?? 0);
 $incomingCount = (int)($counts['incoming'] ?? 0);
 $outgoingCount = (int)($counts['outgoing'] ?? 0);
+$suggestionsCount = (int)($counts['suggestions'] ?? 0);
 $blockedCount = (int)($counts['blocked'] ?? 0);
 
 $friends = is_array($friends ?? null) ? $friends : [];
 $incomingRequests = is_array($incomingRequests ?? null) ? $incomingRequests : [];
 $outgoingRequests = is_array($outgoingRequests ?? null) ? $outgoingRequests : [];
+$suggestions = is_array($suggestions ?? null) ? $suggestions : [];
 $candidates = is_array($candidates ?? null) ? $candidates : [];
 $blockedUsers = is_array($blockedUsers ?? null) ? $blockedUsers : [];
 $csrfToken = (string)($csrfToken ?? csrf_token());
@@ -126,6 +136,44 @@ $renderTimestamp = static function (string $ts): string {
     return format_human_date($ts);
 };
 
+$renderMutuals = static function (array $person, bool $showEmpty = true): string {
+    $count = (int)($person['mutual_count'] ?? 0);
+    $mutualList = is_array($person['mutual_friends'] ?? null) ? $person['mutual_friends'] : [];
+    if ($count <= 0) {
+        return $showEmpty ? '<span class="text-xs text-text-muted">No mutuals</span>' : '';
+    }
+
+    $avatarItems = [];
+    foreach ($mutualList as $mf) {
+        if (!is_array($mf)) {
+            continue;
+        }
+        $mLabel = (string)($mf['label'] ?? $mf['username'] ?? 'Friend');
+        $avatarItems[] = [
+            'src' => (string)($mf['avatar_url'] ?? ''),
+            'alt' => $mLabel,
+            'initials' => (string)($mf['initials'] ?? '?'),
+            'variant' => 'auto',
+            'attributes' => 'data-tooltip="' . e($mLabel) . '"',
+        ];
+    }
+
+    $groupHtml = $avatarItems !== []
+        ? AvatarGroup::render($avatarItems, [
+            'max' => 3,
+            'total' => $count,
+            'size' => 'xs',
+            'hoverEffect' => true,
+        ])
+        : '';
+
+    $label = $count === 1 ? '1 mutual friend' : $count . ' mutual friends';
+    return '<div class="inline-flex items-center gap-2 min-w-0">'
+        . $groupHtml
+        . '<span class="text-xs text-text-secondary whitespace-nowrap">' . e($label) . '</span>'
+        . '</div>';
+};
+
 $buildChatQuickGroup = static function (int $targetUserId, string $label): string {
     return ButtonGroup::render([
         Button::render('', [
@@ -184,6 +232,13 @@ $tabItems = [
         'href' => '/friends?tab=requests',
         'icon' => Icon::render('user-plus', ['size' => 'sm']),
         'badge' => $incomingCount > 0 ? $incomingCount : null,
+    ],
+    [
+        'value' => 'suggestions',
+        'label' => 'People You May Know',
+        'href' => '/friends?tab=suggestions',
+        'icon' => Icon::render('compass', ['size' => 'sm']),
+        'badge' => $suggestionsCount > 0 ? $suggestionsCount : null,
     ],
     [
         'value' => 'find',
@@ -320,6 +375,7 @@ $tabItems = [
       <?php
       $friendHeaders = [
           ['text' => 'Person'],
+          ['text' => 'Mutuals', 'options' => ['hideBelow' => 'md']],
           ['text' => 'Status', 'options' => ['hideBelow' => 'sm', 'class' => 'w-px whitespace-nowrap']],
           ['text' => 'Connected', 'options' => ['hideBelow' => 'md']],
           ['text' => 'Actions', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
@@ -335,10 +391,30 @@ $tabItems = [
           $pres = $normalizePresence($friend);
           $isOnlineAttr = $pres['active'] ? '1' : '0';
           $searchHaystack = strtolower(trim($label . ' ' . $username));
+          $privacy = is_array($friend['privacy'] ?? null)
+              ? $friend['privacy']
+              : [
+                  'show_online_status' => true,
+                  'allow_direct_messages' => true,
+                  'show_activity' => true,
+                  'muted' => false,
+                  'has_custom' => false,
+              ];
+          $hasCustomPrivacy = !empty($privacy['has_custom']);
+          $privacyJsonAttr = Json::encodeForHtml([
+              'show_online_status' => !empty($privacy['show_online_status']),
+              'allow_direct_messages' => !empty($privacy['allow_direct_messages']),
+              'show_activity' => !empty($privacy['show_activity']),
+              'muted' => !empty($privacy['muted']),
+              'has_custom' => $hasCustomPrivacy,
+          ]);
 
           $buildFriendActions = static function (string $prefix) use (
               $fid,
               $label,
+              $username,
+              $hasCustomPrivacy,
+              $privacyJsonAttr,
               $chatActive,
               $currentUrl,
               $csrfToken,
@@ -348,6 +424,16 @@ $tabItems = [
               if ($chatActive) {
                   $parts[] = $buildChatQuickGroup($fid, $label);
               }
+              $parts[] = Button::render('', [
+                  'variant' => $hasCustomPrivacy ? 'tonal' : 'secondary',
+                  'size' => 'icon-sm',
+                  'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+                  'tooltip' => "Privacy Overrides\nCustomize sharing and notifications for {$label}",
+                  'attributes' => 'type="button" data-privacy-trigger="true" data-friend-id="' . $fid . '"'
+                      . ' data-friend-label="' . e($label) . '"'
+                      . ' data-friend-username="' . e($username) . '"'
+                      . ' data-privacy-json="' . e($privacyJsonAttr) . '"',
+              ]);
               $parts[] = Popconfirm::render([
                   'id' => 'pop-remove-' . $prefix . '-' . $fid,
                   'title' => 'Remove friend?',
@@ -393,36 +479,52 @@ $tabItems = [
           };
 
           $personHtml = $renderPersonCell($friend, true);
+          $mutualsCellHtml = $renderMutuals($friend, true);
+          $mutualsInlineHtml = $renderMutuals($friend, false);
           $statusHtml = StatusDot::render($pres['status'], [
               'size' => 'xs',
               'label' => $pres['label'],
               'class' => 'text-xs text-text-secondary',
           ]);
+          $mutedChip = !empty($privacy['muted'])
+              ? ' ' . Chip::render('Muted', ['variant' => 'secondary', 'size' => 'sm'])
+              : '';
 
           $rowAttrs = 'data-friend-item="true" data-friend-online="' . $isOnlineAttr . '" data-friend-search="' . e($searchHaystack) . '"';
+          $mobileMeta = [$statusHtml];
+          if ($mutualsInlineHtml !== '') {
+              $mobileMeta[] = $mutualsInlineHtml;
+          }
+          $mobileMeta[] = 'Connected ' . e($since);
+
           $friendRows[] = [
               'options' => ['attributes' => $rowAttrs],
               'cells' => [
                   ['text' => $personHtml, 'options' => ['class' => 'whitespace-normal max-w-md min-w-0']],
-                  ['text' => $statusHtml, 'options' => ['class' => 'w-px whitespace-nowrap']],
+                  ['text' => $mutualsCellHtml, 'options' => ['class' => 'whitespace-nowrap']],
+                  ['text' => '<div class="inline-flex items-center gap-1.5">' . $statusHtml . $mutedChip . '</div>', 'options' => ['class' => 'w-px whitespace-nowrap']],
                   ['text' => '<span class="text-xs text-text-secondary">' . e($since) . '</span>'],
                   Table::actionsCell($buildFriendActions('d'), ['class' => 'w-px whitespace-nowrap']),
               ],
               'mobile' => [
                   'primary' => $personHtml,
                   'trailing' => $buildFriendActions('m'),
-                  'meta' => [$statusHtml, 'Connected ' . e($since)],
+                  'meta' => $mobileMeta,
               ],
           ];
 
           $cardActionsHtml = $buildFriendActions('c');
+          $cardMutualBlock = $mutualsInlineHtml !== ''
+              ? '<div class="pt-1">' . $mutualsInlineHtml . '</div>'
+              : '';
           $friendCardsHtml .= '<article ' . $rowAttrs
               . ' class="rounded-xl border border-border-subtle bg-surface-raised p-4 flex flex-col justify-between gap-3 transition-colors hover:border-border-strong">'
               . '<div class="flex items-start justify-between gap-3 min-w-0">'
               . $personHtml
               . '</div>'
+              . $cardMutualBlock
               . '<div class="flex items-center justify-between gap-2 text-xs text-text-muted pt-1 border-t border-border-subtle">'
-              . '<span>' . $statusHtml . '</span>'
+              . '<span class="inline-flex items-center gap-1.5">' . $statusHtml . $mutedChip . '</span>'
               . '<span class="truncate">Connected ' . e($since) . '</span>'
               . '</div>'
               . '<div class="flex items-center justify-end gap-1.5 pt-1">'
@@ -458,6 +560,85 @@ $tabItems = [
             ]),
         ]) ?>
       </div>
+
+      <?php
+      $privacyDrawerContent = '<div class="space-y-4">'
+          . '<div class="rounded-xl border border-border-subtle bg-surface-raised px-4 py-3 flex items-center justify-between gap-2">'
+          . '<div class="min-w-0">'
+          . '<div id="friend-privacy-target-name" class="text-sm font-semibold text-text-primary truncate">Friend</div>'
+          . '<div id="friend-privacy-target-handle" class="text-xs text-text-muted truncate">@username</div>'
+          . '</div>'
+          . Icon::render('shield', ['size' => 'sm', 'class' => 'text-text-muted shrink-0'])
+          . '</div>'
+          . '<form id="friend-privacy-form" method="post" action="/api/friends/privacy" class="flex flex-col gap-4">'
+          . '<input type="hidden" name="csrf_token" value="' . e($csrfToken) . '">'
+          . '<input type="hidden" name="target_user_id" id="friend-privacy-target-id" value="0">'
+          . '<input type="hidden" name="return_to" value="' . e($currentUrl) . '">'
+          . '<div class="rounded-xl border border-border-subtle bg-surface-raised divide-y divide-border-subtle">'
+          . '<div class="p-3">'
+          . SwitchControl::render('show_online_status', [
+              'id' => 'privacy-show-online-status',
+              'label' => 'Show online status',
+              'description' => 'Allow this friend to see when you are online or away.',
+              'checked' => true,
+              'align' => 'between',
+          ])
+          . '</div>'
+          . '<div class="p-3">'
+          . SwitchControl::render('allow_direct_messages', [
+              'id' => 'privacy-allow-direct-messages',
+              'label' => 'Allow direct messages',
+              'description' => 'Let this friend start or send direct messages to you.',
+              'checked' => true,
+              'align' => 'between',
+          ])
+          . '</div>'
+          . '<div class="p-3">'
+          . SwitchControl::render('show_activity', [
+              'id' => 'privacy-show-activity',
+              'label' => 'Share activity',
+              'description' => 'Show your recent activity updates to this friend.',
+              'checked' => true,
+              'align' => 'between',
+          ])
+          . '</div>'
+          . '<div class="p-3">'
+          . SwitchControl::render('muted', [
+              'id' => 'privacy-muted',
+              'label' => 'Mute notifications',
+              'description' => 'Silence message and activity alerts from this friend.',
+              'checked' => false,
+              'align' => 'between',
+          ])
+          . '</div>'
+          . '</div>'
+          . '<p id="friend-privacy-status" class="text-xs text-text-muted" role="status" aria-live="polite"></p>'
+          . '</form>'
+          . '</div>';
+
+      $privacyDrawerFooter = Button::render('Reset Defaults', [
+          'id' => 'friend-privacy-reset',
+          'type' => 'button',
+          'variant' => 'ghost',
+          'size' => 'sm',
+      ]) . Button::render('Save Changes', [
+          'id' => 'friend-privacy-save',
+          'type' => 'submit',
+          'variant' => 'primary',
+          'size' => 'sm',
+          'icon' => Icon::render('check', ['size' => 'xs']),
+          'attributes' => 'form="friend-privacy-form"',
+      ]);
+      ?>
+      <?= Drawer::render([
+          'id' => 'friend-privacy-drawer',
+          'side' => 'right',
+          'title' => 'Friend Privacy',
+          'description' => 'Override presence, messaging, activity, and mute settings per friend.',
+          'divided' => true,
+          'content' => $privacyDrawerContent,
+          'footer' => $privacyDrawerFooter,
+      ]) ?>
     <?php endif; ?>
 
   <?php elseif ($activeTab === 'requests'): ?>
@@ -495,6 +676,7 @@ $tabItems = [
       <?php
       $reqHeaders = [
           ['text' => 'Person'],
+          ['text' => 'Mutuals', 'options' => ['hideBelow' => 'md']],
           ['text' => 'Direction', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
           ['text' => 'Requested', 'options' => ['hideBelow' => 'sm']],
           ['text' => 'Actions', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
@@ -506,6 +688,8 @@ $tabItems = [
           $label = (string)($req['label'] ?? $req['username'] ?? 'User');
           $requestedAt = $renderTimestamp((string)($req['requested_at'] ?? ''));
           $personHtml = $renderPersonCell($req);
+          $reqMutualsHtml = $renderMutuals($req, true);
+          $reqMutualsInline = $renderMutuals($req, false);
 
           if ($direction === 'incoming') {
               $dirChip = Chip::render('Incoming', ['variant' => 'info', 'size' => 'sm']);
@@ -554,9 +738,16 @@ $tabItems = [
               $actionsHtml = '<div class="inline-flex items-center gap-1.5">' . $cancelBtn . '</div>';
           }
 
+          $reqMobileMeta = [$dirChip];
+          if ($reqMutualsInline !== '') {
+              $reqMobileMeta[] = $reqMutualsInline;
+          }
+          $reqMobileMeta[] = e($requestedAt);
+
           $reqRows[] = [
               'cells' => [
                   ['text' => $personHtml, 'options' => ['class' => 'whitespace-normal max-w-md min-w-0']],
+                  ['text' => $reqMutualsHtml, 'options' => ['class' => 'whitespace-nowrap']],
                   ['text' => $dirChip, 'options' => ['align' => 'center']],
                   ['text' => '<span class="text-xs text-text-secondary">' . e($requestedAt) . '</span>'],
                   Table::actionsCell($actionsHtml, ['class' => 'w-px whitespace-nowrap']),
@@ -564,7 +755,7 @@ $tabItems = [
               'mobile' => [
                   'primary' => $personHtml,
                   'trailing' => $actionsHtml,
-                  'meta' => [$dirChip, e($requestedAt)],
+                  'meta' => $reqMobileMeta,
               ],
           ];
       }
@@ -575,6 +766,70 @@ $tabItems = [
           'mobile' => 'md',
           'rounded' => false,
       ]) ?>
+    <?php endif; ?>
+
+  <?php elseif ($activeTab === 'suggestions'): ?>
+    <!-- People You May Know (2nd-Degree Suggestions) Tab -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="text-xs text-text-secondary">
+        <span class="font-semibold text-text-primary tabular-nums"><?= count($suggestions) ?></span>
+        <span><?= count($suggestions) === 1 ? 'person you may know' : 'people you may know' ?> ranked by mutual friends</span>
+      </div>
+      <?= Button::render('Find People', [
+          'href' => '/friends?tab=find',
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'icon' => Icon::render('search', ['size' => 'xs']),
+      ]) ?>
+    </div>
+
+    <?php if ($suggestions === []): ?>
+      <?= EmptyState::render([
+          'icon' => 'compass',
+          'title' => 'No suggestions right now',
+          'description' => 'People who share mutual friends with you will be recommended here automatically.',
+          'actions' => Button::render('Find People', [
+              'href' => '/friends?tab=find',
+              'variant' => 'tonal',
+              'size' => 'sm',
+              'icon' => Icon::render('search', ['size' => 'xs']),
+          ]),
+      ]) ?>
+    <?php else: ?>
+      <div id="friends-pymk-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" aria-label="People You May Know">
+        <?php foreach ($suggestions as $cand): ?>
+          <?php
+          $sid = (int)($cand['id'] ?? 0);
+          $personHtml = $renderPersonCell($cand, true);
+          $mutualsHtml = $renderMutuals($cand, false);
+          $addFriendForm = $renderPostButton(
+              '/api/friends/request',
+              $sid,
+              '/friends?tab=suggestions',
+              $csrfToken,
+              Button::render('Add Friend', [
+                  'type' => 'submit',
+                  'variant' => 'tonal',
+                  'size' => 'sm',
+                  'icon' => Icon::render('user-plus', ['size' => 'xs']),
+              ])
+          );
+          ?>
+          <article data-pymk-card="true" data-user-id="<?= $sid ?>" class="rounded-xl border border-border-subtle bg-surface-raised p-4 flex flex-col justify-between gap-3 transition-colors hover:border-border-strong">
+            <div class="flex items-start justify-between gap-3 min-w-0">
+              <?= $personHtml ?>
+            </div>
+            <?php if ($mutualsHtml !== ''): ?>
+              <div class="pt-1 border-t border-border-subtle">
+                <?= $mutualsHtml ?>
+              </div>
+            <?php endif; ?>
+            <div class="flex items-center justify-end gap-2 pt-1">
+              <?= $addFriendForm ?>
+            </div>
+          </article>
+        <?php endforeach; ?>
+      </div>
     <?php endif; ?>
 
   <?php elseif ($activeTab === 'find'): ?>
@@ -619,6 +874,7 @@ $tabItems = [
       <?php
       $findHeaders = [
           ['text' => 'Person'],
+          ['text' => 'Mutuals', 'options' => ['hideBelow' => 'md']],
           ['text' => 'Status', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
           ['text' => 'Actions', 'options' => ['align' => 'center', 'class' => 'w-px whitespace-nowrap']],
       ];
@@ -628,6 +884,8 @@ $tabItems = [
           $label = (string)($cand['label'] ?? $cand['username'] ?? 'User');
           $rel = (string)($cand['relationship'] ?? 'none');
           $personHtml = $renderPersonCell($cand, true);
+          $candMutualsHtml = $renderMutuals($cand, true);
+          $candMutualsInline = $renderMutuals($cand, false);
 
           $statusHtml = match ($rel) {
               'friend' => Chip::render('Friends', ['variant' => 'success', 'size' => 'sm']),
@@ -718,16 +976,22 @@ $tabItems = [
               return '<div class="inline-flex items-center gap-1.5">' . implode('', $parts) . '</div>';
           };
 
+          $findMobileMeta = [$statusHtml];
+          if ($candMutualsInline !== '') {
+              $findMobileMeta[] = $candMutualsInline;
+          }
+
           $findRows[] = [
               'cells' => [
                   ['text' => $personHtml, 'options' => ['class' => 'whitespace-normal max-w-md min-w-0']],
+                  ['text' => $candMutualsHtml, 'options' => ['class' => 'whitespace-nowrap']],
                   ['text' => $statusHtml, 'options' => ['align' => 'center']],
                   Table::actionsCell($buildFindActions('d'), ['class' => 'w-px whitespace-nowrap']),
               ],
               'mobile' => [
                   'primary' => $personHtml,
                   'trailing' => $buildFindActions('m'),
-                  'meta' => [$statusHtml],
+                  'meta' => $findMobileMeta,
               ],
           ];
       }
@@ -928,6 +1192,171 @@ $tabItems = [
   }
 
   applyViewMode(activeView, false);
+
+  // Per-friend privacy overrides drawer controller (instant CSRF-protected JSON save + form fallback).
+  const privacyDrawer = document.getElementById('friend-privacy-drawer');
+  const privacyForm = document.getElementById('friend-privacy-form');
+  const privacyTargetId = document.getElementById('friend-privacy-target-id');
+  const privacyTargetName = document.getElementById('friend-privacy-target-name');
+  const privacyTargetHandle = document.getElementById('friend-privacy-target-handle');
+  const privacyStatus = document.getElementById('friend-privacy-status');
+  const privacyResetBtn = document.getElementById('friend-privacy-reset');
+  const privacyFields = {
+    show_online_status: document.getElementById('privacy-show-online-status'),
+    allow_direct_messages: document.getElementById('privacy-allow-direct-messages'),
+    show_activity: document.getElementById('privacy-show-activity'),
+    muted: document.getElementById('privacy-muted'),
+  };
+  const csrfInput = privacyForm ? privacyForm.querySelector('input[name="csrf_token"]') : null;
+
+  function applyPrivacyToForm(privacy) {
+    if (!privacy || typeof privacy !== 'object') return;
+    Object.keys(privacyFields).forEach(function (key) {
+      const input = privacyFields[key];
+      if (!input) return;
+      const checked = Boolean(privacy[key]);
+      input.checked = checked;
+      input.setAttribute('aria-checked', checked ? 'true' : 'false');
+    });
+  }
+
+  function syncPrivacyTriggers(friendId, privacy) {
+    if (!friendId || !privacy) return;
+    const serialized = JSON.stringify({
+      show_online_status: Boolean(privacy.show_online_status),
+      allow_direct_messages: Boolean(privacy.allow_direct_messages),
+      show_activity: Boolean(privacy.show_activity),
+      muted: Boolean(privacy.muted),
+      has_custom: Boolean(privacy.has_custom),
+    });
+    document.querySelectorAll('[data-privacy-trigger="true"][data-friend-id="' + String(friendId) + '"]').forEach(function (btn) {
+      btn.setAttribute('data-privacy-json', serialized);
+    });
+  }
+
+  function setPrivacyStatus(text, isError) {
+    if (!privacyStatus) return;
+    privacyStatus.textContent = text;
+    privacyStatus.classList.toggle('text-status-danger-text', Boolean(isError));
+    privacyStatus.classList.toggle('text-text-muted', !isError);
+  }
+
+  function savePrivacyPayload(extraPayload) {
+    if (!privacyForm || !privacyTargetId) return;
+    const friendId = parseInt(String(privacyTargetId.value || '0'), 10);
+    if (!friendId) return;
+
+    const payload = Object.assign({
+      target_user_id: friendId,
+      show_online_status: Boolean(privacyFields.show_online_status && privacyFields.show_online_status.checked),
+      allow_direct_messages: Boolean(privacyFields.allow_direct_messages && privacyFields.allow_direct_messages.checked),
+      show_activity: Boolean(privacyFields.show_activity && privacyFields.show_activity.checked),
+      muted: Boolean(privacyFields.muted && privacyFields.muted.checked),
+    }, extraPayload || {});
+
+    const csrfToken = csrfInput ? String(csrfInput.value || '') : '';
+    setPrivacyStatus('Saving...', false);
+
+    window.fetch('/api/friends/privacy', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify(payload),
+    })
+      .then(function (resp) {
+        return resp.json().then(function (data) {
+          return { ok: resp.ok && data && data.ok, data: data };
+        });
+      })
+      .then(function (res) {
+        if (!res.ok) {
+          setPrivacyStatus((res.data && res.data.error) ? String(res.data.error) : 'Unable to save privacy settings.', true);
+          return;
+        }
+        if (res.data && res.data.privacy) {
+          applyPrivacyToForm(res.data.privacy);
+          syncPrivacyTriggers(friendId, res.data.privacy);
+        }
+        setPrivacyStatus((res.data && res.data.message) ? String(res.data.message) : 'Saved.', false);
+      })
+      .catch(function () {
+        setPrivacyStatus('Network error while saving privacy settings.', true);
+      });
+  }
+
+  if (privacyDrawer && privacyForm) {
+    document.addEventListener('click', function (ev) {
+      const trigger = ev.target.closest('[data-privacy-trigger="true"]');
+      if (!trigger) return;
+
+      const friendId = parseInt(String(trigger.getAttribute('data-friend-id') || '0'), 10);
+      if (!friendId) return;
+
+      const friendLabel = String(trigger.getAttribute('data-friend-label') || 'Friend');
+      const friendUsername = String(trigger.getAttribute('data-friend-username') || '');
+      let initialPrivacy = {
+        show_online_status: true,
+        allow_direct_messages: true,
+        show_activity: true,
+        muted: false,
+      };
+      try {
+        const parsed = JSON.parse(String(trigger.getAttribute('data-privacy-json') || '{}'));
+        if (parsed && typeof parsed === 'object') {
+          initialPrivacy = Object.assign(initialPrivacy, parsed);
+        }
+      } catch (_err) {
+        // Fallback to defaults if attribute JSON cannot be parsed.
+      }
+
+      if (privacyTargetId) privacyTargetId.value = String(friendId);
+      if (privacyTargetName) privacyTargetName.textContent = friendLabel;
+      if (privacyTargetHandle) privacyTargetHandle.textContent = friendUsername ? ('@' + friendUsername) : '';
+      applyPrivacyToForm(initialPrivacy);
+      setPrivacyStatus('', false);
+
+      if (typeof privacyDrawer.showModal === 'function' && !privacyDrawer.open) {
+        privacyDrawer.showModal();
+      }
+
+      window.fetch('/api/friends/privacy/' + String(friendId), {
+        headers: { 'Accept': 'application/json' },
+      })
+        .then(function (resp) { return resp.ok ? resp.json() : null; })
+        .then(function (data) {
+          if (data && data.ok && data.privacy && String(privacyTargetId.value) === String(friendId)) {
+            applyPrivacyToForm(data.privacy);
+            syncPrivacyTriggers(friendId, data.privacy);
+          }
+        })
+        .catch(function () {
+          // Keep hydrated button payload on transient network errors.
+        });
+    });
+
+    Object.keys(privacyFields).forEach(function (key) {
+      const input = privacyFields[key];
+      if (!input) return;
+      input.addEventListener('change', function () {
+        input.setAttribute('aria-checked', input.checked ? 'true' : 'false');
+        savePrivacyPayload();
+      });
+    });
+
+    privacyForm.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      savePrivacyPayload();
+    });
+
+    if (privacyResetBtn) {
+      privacyResetBtn.addEventListener('click', function () {
+        savePrivacyPayload({ reset: true });
+      });
+    }
+  }
 })();
 </script>
 <?php endif; ?>

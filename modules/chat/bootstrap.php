@@ -36,6 +36,14 @@ EventBus::listen('user.deleted', static function (array $payload): void {
             'UPDATE chat_messages SET sender_user_id = NULL WHERE sender_user_id = :u',
             [':u' => $uid]
         );
+        try {
+            Database::query(
+                'UPDATE chat_attachments SET uploader_user_id = NULL WHERE uploader_user_id = :u',
+                [':u' => $uid]
+            );
+        } catch (\Throwable) {
+            // Ignore if attachment table migration has not been applied yet.
+        }
         Database::query(
             "UPDATE chat_calls SET status = 'ended', ended_at = :ts WHERE caller_user_id = :u AND ended_at IS NULL",
             [':ts' => gmdate('Y-m-d H:i:s'), ':u' => $uid]

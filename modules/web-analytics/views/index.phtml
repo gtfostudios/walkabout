@@ -8,6 +8,7 @@ use App\Core\Components\Button;
 use App\Core\Components\ButtonGroup;
 use App\Core\Components\Chart;
 use App\Core\Components\Chip;
+use App\Core\Components\Combobox;
 use App\Core\Components\Drawer;
 use App\Core\Components\EmptyState;
 use App\Core\Components\Flag;
@@ -20,8 +21,11 @@ use App\Core\Components\SegmentedControl;
 use App\Core\Components\Stat;
 use App\Core\Components\Table;
 use App\Core\Components\Tabs;
+use App\Core\Components\Textarea;
 use App\Core\Format;
+use WalkaboutExt\WebAnalytics\AnalyticsConfig;
 use WalkaboutExt\WebAnalytics\AnalyticsPresenter;
+use WalkaboutExt\WebAnalytics\CloudflareAnalyticsClient;
 
 /**
  * Walkabout Web Analytics workspace (/admin/analytics).
@@ -31,6 +35,8 @@ use WalkaboutExt\WebAnalytics\AnalyticsPresenter;
  * @var bool $canAdmin
  * @var bool $configured
  * @var string $activeRange
+ * @var string $activeZone
+ * @var list<array{id: string, name: string}> $zones
  * @var string $csrfToken
  * @var array<string, mixed> $configState
  * @var array<string, mixed>|null $summary
@@ -48,6 +54,8 @@ $configState = is_array($configState ?? null) ? $configState : [
     'source' => 'none',
     'zone_id' => '',
     'zone_name' => '',
+    'zones' => [],
+    'zones_text' => '',
     'has_token' => false,
     'token_mask' => '',
 ];
@@ -56,7 +64,22 @@ $error = isset($error) && is_string($error) ? trim($error) : '';
 
 $zoneId = (string)($configState['zone_id'] ?? '');
 $zoneName = (string)($configState['zone_name'] ?? '');
-$displayZone = $zoneName !== '' ? $zoneName : $zoneId;
+$zones = is_array($zones ?? null)
+    ? $zones
+    : (is_array($configState['zones'] ?? null) ? $configState['zones'] : []);
+if ($zones === [] && $zoneId !== '') {
+    $zones = [['id' => $zoneId, 'name' => $zoneName !== '' ? $zoneName : $zoneId]];
+}
+$zonesText = isset($configState['zones_text']) && is_string($configState['zones_text']) && $configState['zones_text'] !== ''
+    ? $configState['zones_text']
+    : AnalyticsConfig::formatZonesText($zones);
+$zoneSelection = CloudflareAnalyticsClient::resolveZoneSelection(
+    $zones,
+    isset($activeZone) && is_string($activeZone) && trim($activeZone) !== '' ? trim($activeZone) : null
+);
+$activeZone = $zoneSelection['zone_key'];
+$zoneOptions = AnalyticsPresenter::buildZoneOptions($zones);
+$isAllZones = $activeZone === CloudflareAnalyticsClient::ALL_ZONES && count($zones) > 1;
 $hasToken = !empty($configState['has_token']);
 $tokenMask = (string)($configState['token_mask'] ?? '');
 $configSource = (string)($configState['source'] ?? 'none');
@@ -100,6 +123,7 @@ $statusBuckets = is_array($summary['status_buckets'] ?? null)
     ? $summary['status_buckets']
     : ['2xx' => 0, '3xx' => 0, '4xx' => 0, '5xx' => 0];
 $topPaths = is_array($summary['top_paths'] ?? null) ? $summary['top_paths'] : [];
+$topReferrers = is_array($summary['top_referrers'] ?? null) ? $summary['top_referrers'] : [];
 $topCountries = is_array($summary['top_countries'] ?? null) ? $summary['top_countries'] : [];
 $statusCodes = is_array($summary['status_codes'] ?? null) ? $summary['status_codes'] : [];
 $series = is_array($summary['series'] ?? null) ? $summary['series'] : [];
@@ -126,16 +150,31 @@ $fiveXxCount = (int)($statusBuckets['5xx'] ?? 0);
 
 <div id="wa-analytics-root"
      class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-5"
-     data-active-range="<?= e($activeRange) ?>">
+     data-active-range="<?= e($activeRange) ?>"
+     data-active-zone="<?= e($activeZone) ?>">
 
   <form id="wa-refresh-form" method="post" action="/admin/analytics/refresh" class="hidden">
     <?= csrf_field() ?>
     <input type="hidden" name="range" value="<?= e($activeRange) ?>">
+    <input type="hidden" name="zone" value="<?= e($activeZone) ?>">
   </form>
 
-  <!-- Body Toolbar: Time-Range SegmentedControl and reporting metadata -->
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <div class="flex flex-wrap items-center gap-3">
+  <!-- Body Toolbar: Multi-Zone Combobox, Time-Range SegmentedControl, and reporting metadata -->
+  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+    <div class="flex flex-wrap items-center gap-3 min-w-0">
+      <?php if ($zoneOptions !== []): ?>
+        <div class="flex items-center gap-2 w-full sm:w-56 min-w-0">
+          <?= Icon::render('globe', ['size' => 'sm', 'class' => 'text-text-secondary shrink-0']) ?>
+          <?= Combobox::render('zone', [
+              'id' => 'wa-zone-picker',
+              'options' => $zoneOptions,
+              'value' => $activeZone,
+              'placeholder' => 'Select zone...',
+              'searchPlaceholder' => 'Filter zones...',
+              'class' => 'flex-1 min-w-0',
+          ]) ?>
+        </div>
+      <?php endif; ?>
       <?= SegmentedControl::render(
           'range',
           [
@@ -150,15 +189,16 @@ $fiveXxCount = (int)($statusBuckets['5xx'] ?? 0);
               'theme' => 'default',
           ]
       ) ?>
-      <?php if ($displayZone !== ''): ?>
-        <span class="text-xs font-medium text-text-secondary">
-          Zone: <span class="text-text-primary font-semibold"><?= e($displayZone) ?></span>
-        </span>
-      <?php endif; ?>
     </div>
 
     <?php if ($summary !== null): ?>
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <?php if ($isAllZones): ?>
+          <?= Chip::render(sprintf('%d zones aggregated', count($zones)), [
+              'variant' => 'neutral',
+              'size' => 'sm',
+          ]) ?>
+        <?php endif; ?>
         <?php if ($fiveXxCount > 0): ?>
           <?= Chip::render(Format::number($fiveXxCount) . ' 5xx errors', [
               'variant' => 'error',
@@ -266,7 +306,7 @@ $fiveXxCount = (int)($statusBuckets['5xx'] ?? 0);
     ?>
 
     <section aria-labelledby="wa-traffic-chart-title"
-             class="rounded-xl border border-border-subtle bg-surface-raised/40 p-4 sm:p-5">
+             class="rounded-xl border border-border-subtle bg-surface-raised p-4 sm:p-5">
       <div class="flex flex-wrap items-baseline justify-between gap-2 mb-3">
         <div>
           <h2 id="wa-traffic-chart-title" class="text-sm font-semibold text-text-primary leading-5">
@@ -327,6 +367,41 @@ $fiveXxCount = (int)($statusBuckets['5xx'] ?? 0);
                 'density' => 'compact',
                 'mobile' => 'md',
                 'ariaLabel' => 'Top requested paths',
+            ]
+        );
+    }
+
+    // 1b. Top Referrers Table Panel
+    if ($topReferrers === []) {
+        $referrersPanelHtml = EmptyState::render([
+            'icon' => Icon::render('external-link', ['size' => 'md']),
+            'title' => 'No Referrer Data Available',
+            'description' => 'Referrer breakdown requires Cloudflare adaptive HTTP analytics data for this window.',
+        ]);
+    } else {
+        $refRows = [];
+        foreach ($topReferrers as $row) {
+            $refRows[] = [
+                [
+                    'text' => '<span class="font-mono text-xs text-text-primary break-all">' . e((string)($row['host'] ?? '')) . '</span>',
+                    'options' => ['class' => 'whitespace-normal max-w-md min-w-0'],
+                ],
+                ['text' => Format::number((int)($row['requests'] ?? 0)), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-primary font-medium']],
+                ['text' => Format::percent((float)($row['share_pct'] ?? 0.0), 1), 'options' => ['class' => 'font-mono tabular-nums whitespace-nowrap text-text-secondary']],
+            ];
+        }
+        $referrersPanelHtml = Table::render(
+            [
+                'Referrer Host',
+                ['text' => 'Requests', 'options' => ['align' => 'right']],
+                ['text' => 'Share', 'options' => ['align' => 'right', 'hideBelow' => 'md']],
+            ],
+            $refRows,
+            [
+                'rounded' => false,
+                'density' => 'compact',
+                'mobile' => 'md',
+                'ariaLabel' => 'Top referring domains',
             ]
         );
     }
@@ -421,7 +496,7 @@ $fiveXxCount = (int)($statusBuckets['5xx'] ?? 0);
                 'tone' => $seg['tone'],
             ];
         }
-        $statusIntroHtml .= '<div class="rounded-xl border border-border-subtle bg-surface-raised/40 p-4">'
+        $statusIntroHtml .= '<div class="rounded-xl border border-border-subtle bg-surface-raised p-4">'
             . SegmentedCapacityBar::render($capacitySegments, [
                 'title' => 'How requests were handled',
                 'subtitle' => 'Share of edge traffic that loaded cleanly vs redirects, blocked/missing probes, and server errors.',
@@ -555,6 +630,13 @@ $fiveXxCount = (int)($statusBuckets['5xx'] ?? 0);
             'content' => $pathsPanelHtml,
         ],
         [
+            'value' => 'referrers',
+            'label' => 'Referrers',
+            'icon' => Icon::render('external-link', ['size' => 'sm']),
+            'count' => count($topReferrers),
+            'content' => $referrersPanelHtml,
+        ],
+        [
             'value' => 'countries',
             'label' => 'Top Countries',
             'icon' => Icon::render('globe', ['size' => 'sm']),
@@ -614,18 +696,15 @@ $sourceNoteHtml = $configSource === 'config_file'
 $drawerContent = '<form id="wa-settings-form" method="post" action="/admin/analytics/settings" class="space-y-4">'
     . csrf_field()
     . '<input type="hidden" name="range" value="' . e($activeRange) . '">'
-    . Input::render('zone_id', [
-        'label' => 'Cloudflare Zone ID',
-        'value' => $zoneId,
+    . '<input type="hidden" name="zone" value="' . e($activeZone) . '">'
+    . Textarea::render('zones', [
+        'label' => 'Cloudflare Zones',
+        'value' => $zonesText,
+        'rows' => 4,
         'required' => true,
-        'placeholder' => '32-character Cloudflare Zone ID',
-        'attributes' => 'autocomplete="off" spellcheck="false"',
-    ])
-    . Input::render('zone_name', [
-        'label' => 'Zone Label (optional)',
-        'value' => $zoneName,
-        'placeholder' => 'example.com',
-        'attributes' => 'autocomplete="off" spellcheck="false"',
+        'placeholder' => "0123456789abcdef0123456789abcdef:example.com\nfedcba9876543210fedcba9876543210:docs.example.com",
+        'description' => 'One zone_id:domain per line or comma-separated. Configure 2 or more zones to unlock All Zones aggregation.',
+        'class' => 'font-mono text-xs',
     ])
     . Input::render('api_token', [
         'type' => 'password',
@@ -643,6 +722,7 @@ if ($configured) {
     $drawerContent .= '<form id="wa-clear-config-form" method="post" action="/admin/analytics/settings" class="hidden">'
         . csrf_field()
         . '<input type="hidden" name="range" value="' . e($activeRange) . '">'
+        . '<input type="hidden" name="zone" value="' . e($activeZone) . '">'
         . '<input type="hidden" name="action" value="clear">'
         . '</form>';
 }
@@ -691,10 +771,34 @@ echo Drawer::render([
     return;
   }
 
-  // 1. Range selector navigation.
+  var currentRange = root.getAttribute('data-active-range') || '7d';
+  var currentZone = root.getAttribute('data-active-zone') || '';
+
+  function buildAnalyticsUrl(nextZone, nextRange) {
+    var params = new URLSearchParams();
+    if (nextZone) {
+      params.set('zone', nextZone);
+    }
+    params.set('range', nextRange || '7d');
+    return '/admin/analytics?' + params.toString();
+  }
+
+  // 1a. Multi-zone Combobox navigation.
+  var zonePicker = document.getElementById('wa-zone-picker');
+  if (zonePicker) {
+    zonePicker.addEventListener('combobox:change', function (ev) {
+      var detail = ev && ev.detail ? ev.detail : {};
+      var rawVal = detail.value;
+      var nextZone = Array.isArray(rawVal) ? String(rawVal[0] || '') : String(rawVal || '');
+      if (nextZone && nextZone !== currentZone) {
+        window.location.assign(buildAnalyticsUrl(nextZone, currentRange));
+      }
+    });
+  }
+
+  // 1b. Range selector navigation preserving selected zone.
   var rangeControl = document.getElementById('wa-range-control');
   if (rangeControl) {
-    var currentRange = root.getAttribute('data-active-range') || '7d';
     rangeControl.addEventListener('click', function (ev) {
       var btn = ev.target && ev.target.closest ? ev.target.closest('.ui-segmented-item') : null;
       if (!btn) {
@@ -702,7 +806,7 @@ echo Drawer::render([
       }
       var nextRange = btn.getAttribute('data-value') || '';
       if (nextRange && nextRange !== currentRange) {
-        window.location.assign('/admin/analytics?range=' + encodeURIComponent(nextRange));
+        window.location.assign(buildAnalyticsUrl(currentZone, nextRange));
       }
     });
   }

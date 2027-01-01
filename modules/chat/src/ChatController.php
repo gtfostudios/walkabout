@@ -9,6 +9,7 @@ use App\Core\Auth;
 use App\Core\Controller;
 use App\Core\CSRF;
 use App\Core\EventBus;
+use App\Core\FileStore;
 use App\Core\Json;
 use App\Core\Router;
 use App\Core\View;
@@ -61,6 +62,12 @@ final class ChatController extends Controller
     /** @var (Closure(string, string): void)|null */
     private ?Closure $flashRecorder;
 
+    /** @var (Closure(): array<string, mixed>)|null */
+    private ?Closure $filesResolver;
+
+    /** @var (Closure(int, array<string, string>, string): void)|null */
+    private ?Closure $binaryResponder;
+
     /**
      * @param (Closure(int, array<string, mixed>, array<string, string>): void)|null $jsonResponder
      * @param (Closure(string, array<string, mixed>, int): void)|null $viewResponder
@@ -72,6 +79,8 @@ final class ChatController extends Controller
      * @param (Closure(): ?string)|null $csrfResolver
      * @param (Closure(): bool)|null $wantsJsonResolver
      * @param (Closure(string, string): void)|null $flashRecorder
+     * @param (Closure(): array<string, mixed>)|null $filesResolver
+     * @param (Closure(int, array<string, string>, string): void)|null $binaryResponder
      */
     public function __construct(
         ?ChatService $service = null,
@@ -84,7 +93,9 @@ final class ChatController extends Controller
         ?Closure $queryResolver = null,
         ?Closure $csrfResolver = null,
         ?Closure $wantsJsonResolver = null,
-        ?Closure $flashRecorder = null
+        ?Closure $flashRecorder = null,
+        ?Closure $filesResolver = null,
+        ?Closure $binaryResponder = null
     ) {
         $this->service = $service ?? new ChatService();
         $this->jsonResponder = $jsonResponder;
@@ -97,6 +108,8 @@ final class ChatController extends Controller
         $this->csrfResolver = $csrfResolver;
         $this->wantsJsonResolver = $wantsJsonResolver;
         $this->flashRecorder = $flashRecorder;
+        $this->filesResolver = $filesResolver;
+        $this->binaryResponder = $binaryResponder;
     }
 
     // -------------------------------------------------------------------------
@@ -195,7 +208,10 @@ final class ChatController extends Controller
         $extraParticipants = is_array($rawExtraParticipants) ? array_values($rawExtraParticipants) : [];
 
         $cooeeStatus = $this->service->config()->cooeeStatus(true);
-        $canCall = ($isAdmin || $this->hasPriv('chat_calls')) && !empty($cooeeStatus['configured']);
+        $hasCallPrivilege = ($isAdmin || $this->hasPriv('chat_calls'));
+        $canCall = $hasCallPrivilege && !empty($cooeeStatus['configured']);
+        $activeCall = $activeThread !== null ? $this->service->activeCallForThread((int)$activeThread['id']) : null;
+        $incomingCall = $this->service->incomingCallForUser($uid);
         $csrfToken = $this->resolveCurrentCsrfToken();
         $rawStartCall = strtolower(trim((string)($query['start_call'] ?? '')));
         $autoStartCall = in_array($rawStartCall, ['audio', 'video'], true) ? $rawStartCall : '';
@@ -212,8 +228,13 @@ final class ChatController extends Controller
             'composerActions' => $composerActions,
             'extraParticipants' => $extraParticipants,
             'cooeeStatus' => $cooeeStatus,
+            'hasCallPrivilege' => $hasCallPrivilege,
             'canCall' => $canCall,
+            'activeCall' => $activeCall,
+            'incomingCall' => $incomingCall,
             'autoStartCall' => $autoStartCall,
+            'attachmentMaxBytes' => ChatService::MAX_ATTACHMENT_BYTES,
+            'attachmentAccept' => implode(',', array_keys(ChatService::ALLOWED_ATTACHMENT_MIMES)),
             'csrfToken' => $csrfToken,
         ];
 
@@ -241,8 +262,13 @@ final class ChatController extends Controller
             return;
         }
 
-        $threads = $this->service->listThreadsForUser((int)$user['id']);
-        $this->emitJsonOk(['threads' => $threads]);
+        $uid = (int)$user['id'];
+        $threads = $this->service->listThreadsForUser($uid);
+        $incomingCall = $this->service->incomingCallForUser($uid);
+        $this->emitJsonOk([
+            'threads' => $threads,
+            'incoming_call' => $incomingCall,
+        ]);
     }
 
     /**
@@ -330,6 +356,26 @@ final class ChatController extends Controller
         $rawReplyId = $body['reply_to_id'] ?? null;
         $replyToId = is_numeric($rawReplyId) && (int)$rawReplyId > 0 ? (int)$rawReplyId : null;
 
+        // Progressive enhancement: support multipart attachment submitted via the main composer form
+        $uploadedFile = $this->extractUploadedFile();
+        if ($uploadedFile !== null) {
+            try {
+                $result = $this->service->uploadAttachment($threadId, (int)$user['id'], $uploadedFile, $text, $replyToId);
+                if ($this->wantsJson()) {
+                    $this->emitJsonOk([
+                        'message' => $result['message'],
+                        'attachment' => $result['attachment'],
+                    ]);
+                    return;
+                }
+                $this->redirectTo($fallback);
+                return;
+            } catch (InvalidArgumentException|RuntimeException $e) {
+                $this->handleMutationError($e, $fallback);
+                return;
+            }
+        }
+
         try {
             $message = $this->service->sendMessage($threadId, (int)$user['id'], $text, $replyToId);
             if ($this->wantsJson()) {
@@ -337,9 +383,97 @@ final class ChatController extends Controller
                 return;
             }
             $this->redirectTo($fallback);
+            return;
         } catch (InvalidArgumentException|RuntimeException $e) {
             $this->handleMutationError($e, $fallback);
         }
+    }
+
+    /**
+     * POST /api/chat/threads/{id}/attachments (`attachment`/`file`, optional `body` & `reply_to_id`)
+     *
+     * @param array<string, string> $params
+     */
+    public function uploadAttachment(array $params = []): void
+    {
+        $threadId = (int)($params['id'] ?? 0);
+        $fallback = $threadId > 0 ? '/chat?thread=' . $threadId : '/chat';
+
+        $user = $this->requireChatUser();
+        if ($user === null || !$this->requireCsrf($fallback)) {
+            return;
+        }
+
+        $uploadedFile = $this->extractUploadedFile();
+        if ($uploadedFile === null) {
+            $this->handleMutationError(new InvalidArgumentException('Please choose a file to attach.', 422), $fallback);
+            return;
+        }
+
+        $body = $this->requestBody();
+        $caption = (string)($body['body'] ?? '');
+        $rawReplyId = $body['reply_to_id'] ?? null;
+        $replyToId = is_numeric($rawReplyId) && (int)$rawReplyId > 0 ? (int)$rawReplyId : null;
+
+        try {
+            $result = $this->service->uploadAttachment($threadId, (int)$user['id'], $uploadedFile, $caption, $replyToId);
+            if ($this->wantsJson()) {
+                $this->emitJsonOk([
+                    'message' => $result['message'],
+                    'attachment' => $result['attachment'],
+                ]);
+                return;
+            }
+            $this->redirectTo($fallback);
+            return;
+        } catch (InvalidArgumentException|RuntimeException $e) {
+            $this->handleMutationError($e, $fallback);
+        }
+    }
+
+    /**
+     * GET /api/chat/attachments/{id}[?inline=1] (thread-membership gated download / inline preview)
+     *
+     * @param array<string, string> $params
+     */
+    public function downloadAttachment(array $params = []): void
+    {
+        $attachmentId = (int)($params['id'] ?? 0);
+        $user = $this->requireChatUser();
+        if ($user === null) {
+            return;
+        }
+
+        $query = $this->requestQuery();
+        $wantInline = self::parseBool($query['inline'] ?? false);
+
+        try {
+            $resolved = $this->service->resolveAttachmentForDownload($attachmentId, (int)$user['id'], $wantInline);
+        } catch (InvalidArgumentException|RuntimeException $e) {
+            $code = $this->normalizeErrorCode($e->getCode(), 404);
+            if ($this->wantsJson()) {
+                $this->emitJsonError($e->getMessage(), $code);
+                return;
+            }
+            $this->renderPage('errors/forbidden', [
+                'title' => $code === 404 ? 'Not Found' : 'Access Denied',
+                'message' => $e->getMessage(),
+                'fullBleed' => false,
+            ], $code);
+            return;
+        }
+
+        $safeName = str_replace('"', '', $resolved['filename']);
+        $headers = [
+            'Content-Type' => $resolved['mime'],
+            'Content-Length' => (string)$resolved['size'],
+            'Content-Disposition' => $resolved['disposition'] . '; filename="' . $safeName . '"',
+            'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control' => 'private, max-age=3600',
+            'Content-Security-Policy' => "default-src 'none'; sandbox",
+        ];
+
+        $this->emitBinaryFile($resolved['path'], $headers);
     }
 
     /**
@@ -459,6 +593,23 @@ final class ChatController extends Controller
     // -------------------------------------------------------------------------
 
     /**
+     * GET /api/calls/config -> safe WebRTC signaling & ICE configuration (no raw secrets).
+     *
+     * @param array<string, string> $params
+     */
+    public function callConfig(array $params = []): void
+    {
+        $user = $this->requireChatUser(true);
+        if ($user === null) {
+            return;
+        }
+
+        $canCall = !empty($user['is_admin']) || $this->hasPriv('chat_calls');
+        $cfg = $this->service->callConfigForUser((int)$user['id'], $canCall);
+        $this->emitJsonOk($cfg);
+    }
+
+    /**
      * POST /api/calls/start (`thread_id`, `call_type=audio|video`)
      *
      * @param array<string, string> $params
@@ -495,8 +646,73 @@ final class ChatController extends Controller
             }
             $this->recordFlash('Call started.', 'success');
             $this->redirectTo($fallback);
+            return;
         } catch (InvalidArgumentException|RuntimeException $e) {
             $this->handleMutationError($e, $fallback);
+        }
+    }
+
+    /**
+     * POST /api/calls/{id}/join (callee joins ringing/active call and receives signaling ticket)
+     *
+     * @param array<string, string> $params
+     */
+    public function joinCall(array $params = []): void
+    {
+        $callId = (int)($params['id'] ?? 0);
+        $user = $this->requireAuthenticatedUser();
+        if ($user === null) {
+            return;
+        }
+
+        $isAdmin = !empty($user['is_admin']);
+        if (!$isAdmin && !$this->hasPriv('chat_calls')) {
+            $this->denyAccess('You do not have permission to join voice or video calls.');
+            return;
+        }
+        if (!$this->requireCsrf('/chat')) {
+            return;
+        }
+
+        try {
+            $result = $this->service->joinCall($callId, (int)$user['id']);
+            if ($this->wantsJson()) {
+                $this->emitJsonOk([
+                    'call' => $result['call'],
+                    'signaling' => $result['signaling'],
+                ]);
+                return;
+            }
+            $this->redirectTo('/chat?thread=' . (int)$result['call']['thread_id']);
+            return;
+        } catch (InvalidArgumentException|RuntimeException $e) {
+            $this->handleMutationError($e, '/chat');
+        }
+    }
+
+    /**
+     * POST /api/calls/{id}/decline
+     *
+     * @param array<string, string> $params
+     */
+    public function declineCall(array $params = []): void
+    {
+        $callId = (int)($params['id'] ?? 0);
+        $user = $this->requireChatUser();
+        if ($user === null || !$this->requireCsrf('/chat')) {
+            return;
+        }
+
+        try {
+            $call = $this->service->declineCall($callId, (int)$user['id'], !empty($user['is_admin']));
+            if ($this->wantsJson()) {
+                $this->emitJsonOk(['call' => $call]);
+                return;
+            }
+            $this->redirectTo('/chat?thread=' . (int)$call['thread_id']);
+            return;
+        } catch (InvalidArgumentException|RuntimeException $e) {
+            $this->handleMutationError($e, '/chat');
         }
     }
 
@@ -550,18 +766,20 @@ final class ChatController extends Controller
 
         $body = $this->requestBody();
         $cooeeUrl = (string)($body['chat_cooee_url'] ?? '');
+        $stunUrl = array_key_exists('chat_stun_url', $body) ? (string)$body['chat_stun_url'] : null;
         $turnUrl = (string)($body['chat_turn_url'] ?? '');
         $turnSecret = array_key_exists('chat_turn_secret', $body) ? (string)$body['chat_turn_secret'] : null;
         $clearSecret = self::parseBool($body['clear_turn_secret'] ?? false);
 
         try {
-            $status = $this->service->config()->saveSettings($cooeeUrl, $turnUrl, $turnSecret, $clearSecret);
+            $status = $this->service->config()->saveSettings($cooeeUrl, $turnUrl, $turnSecret, $clearSecret, $stunUrl);
             if ($this->wantsJson()) {
                 $this->emitJsonOk(['cooeeStatus' => $status]);
                 return;
             }
             $this->recordFlash('Chat signaling settings saved.', 'success');
             $this->redirectTo('/chat');
+            return;
         } catch (InvalidArgumentException|RuntimeException $e) {
             $this->handleMutationError($e, '/chat');
         }
@@ -881,7 +1099,54 @@ final class ChatController extends Controller
             ($this->redirectResponder)($url);
             return;
         }
+        if ($url === '/login') {
+            Router::redirectTo('/login', 302);
+            exit;
+        }
         Router::redirectTo($url);
+    }
+
+    /**
+     * Extract a single uploaded file entry from `attachment` or `file` via `FileStore::normalizeFiles()`.
+     *
+     * @return array{name: string, type: string, tmp_name: string, error: int, size: int}|null
+     */
+    private function extractUploadedFile(): ?array
+    {
+        $files = $this->filesResolver !== null ? ($this->filesResolver)() : $_FILES;
+        $rawField = $files['attachment'] ?? $files['file'] ?? null;
+        if (!is_array($rawField)) {
+            return null;
+        }
+        $normalized = FileStore::normalizeFiles($rawField);
+        if ($normalized === []) {
+            return null;
+        }
+        $first = $normalized[0];
+        if ((int)$first['error'] === UPLOAD_ERR_NO_FILE) {
+            return null;
+        }
+        return $first;
+    }
+
+    /**
+     * Stream an authorized attachment file with strict security headers.
+     *
+     * @param array<string, string> $headers
+     */
+    private function emitBinaryFile(string $path, array $headers): void
+    {
+        if ($this->binaryResponder !== null) {
+            ($this->binaryResponder)(200, $headers, $path);
+            return;
+        }
+        if (!headers_sent()) {
+            http_response_code(200);
+            foreach ($headers as $name => $value) {
+                header($name . ': ' . $value, true);
+            }
+        }
+        readfile($path);
     }
 
     private static function parseBool(mixed $value): bool

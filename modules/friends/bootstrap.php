@@ -92,3 +92,22 @@ EventBus::listen('friends.list_ids', static function (array $ctx): array {
 
     return $ctx;
 });
+
+EventBus::listen('friends.privacy_check', static function (array $ctx): array {
+    $ownerId = (int)($ctx['owner_user_id'] ?? $ctx['user_id'] ?? 0);
+    $viewerId = (int)($ctx['viewer_user_id'] ?? $ctx['other_user_id'] ?? 0);
+    if ($ownerId <= 0 || $viewerId <= 0 || $ownerId === $viewerId || !Database::isConnected()) {
+        return $ctx;
+    }
+
+    try {
+        $map = (new FriendsService())->getPrivacyOverridesMap($ownerId, [$viewerId]);
+        if (isset($map[$viewerId])) {
+            $ctx['privacy'] = $map[$viewerId];
+        }
+    } catch (\Throwable) {
+        // Safe no-op when schema is unavailable.
+    }
+
+    return $ctx;
+});

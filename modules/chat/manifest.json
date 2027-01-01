@@ -1,7 +1,7 @@
 {
   "slug": "chat",
   "name": "Chat",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "status": "stable",
   "has_os_deps": true,
   "license": "MIT",
@@ -57,6 +57,7 @@
   },
   "uninstall": {
     "tables": [
+      "chat_attachments",
       "chat_reactions",
       "chat_calls",
       "chat_messages",
@@ -65,7 +66,7 @@
     ],
     "config_files": ["chat.php", "cloudflare_turn.php"],
     "setting_prefixes": ["chat_"],
-    "storage_paths": [],
+    "storage_paths": ["chat/attachments"],
     "privileges": ["chat_use", "chat_calls"]
   },
   "namespace": "WalkaboutExt\\Chat\\",

@@ -23,6 +23,7 @@ final class CloudflareAnalyticsClient
     public const string CACHE_PREFIX = 'ext:web-analytics:v1:';
     public const int DEFAULT_CACHE_TTL = 300;
     public const string DEFAULT_RANGE = '7d';
+    public const string ALL_ZONES = 'all';
 
     /** @var list<string> */
     public const array ALLOWED_RANGES = ['24h', '7d', '30d'];
@@ -74,8 +75,70 @@ final class CloudflareAnalyticsClient
     }
 
     /**
-     * Fetch zone analytics summary for `24h`, `7d`, or `30d`, returning a structured result
-     * without leaking credentials when unconfigured or offline.
+     * Resolve a requested zone parameter (`all`, zone ID, or zone domain name) against configured zones.
+     *
+     * @param list<array{id: string, name: string}> $zones
+     * @return array{
+     *   mode: string,
+     *   zone_key: string,
+     *   zone_id: string,
+     *   zone_name: string,
+     *   targets: list<array{id: string, name: string}>
+     * }
+     */
+    public static function resolveZoneSelection(array $zones, ?string $requestedZone = null): array
+    {
+        if ($zones === []) {
+            return [
+                'mode' => 'none',
+                'zone_key' => '',
+                'zone_id' => '',
+                'zone_name' => '',
+                'targets' => [],
+            ];
+        }
+
+        $req = trim((string)($requestedZone ?? ''));
+        if (strtolower($req) === self::ALL_ZONES && count($zones) > 1) {
+            return [
+                'mode' => 'all',
+                'zone_key' => self::ALL_ZONES,
+                'zone_id' => self::ALL_ZONES,
+                'zone_name' => sprintf('All Zones (%d)', count($zones)),
+                'targets' => $zones,
+            ];
+        }
+
+        if ($req !== '') {
+            $reqLower = strtolower($req);
+            foreach ($zones as $z) {
+                $id = (string)$z['id'];
+                $name = (string)$z['name'];
+                if ($id === $req || strtolower($name) === $reqLower) {
+                    return [
+                        'mode' => 'single',
+                        'zone_key' => $id,
+                        'zone_id' => $id,
+                        'zone_name' => $name !== '' ? $name : $id,
+                        'targets' => [$z],
+                    ];
+                }
+            }
+        }
+
+        $first = $zones[0];
+        return [
+            'mode' => 'single',
+            'zone_key' => $first['id'],
+            'zone_id' => $first['id'],
+            'zone_name' => $first['name'] !== '' ? $first['name'] : $first['id'],
+            'targets' => [$first],
+        ];
+    }
+
+    /**
+     * Fetch zone analytics summary for `24h`, `7d`, or `30d`, supporting single-zone selection
+     * and "All Zones" (`zone='all'`) aggregation without leaking credentials.
      *
      * @return array{
      *   ok: bool,
@@ -83,12 +146,16 @@ final class CloudflareAnalyticsClient
      *   offline: bool,
      *   cached: bool,
      *   range: string,
+     *   zone: string,
      *   summary: array<string, mixed>|null,
      *   error: string|null
      * }
      */
-    public function fetchSummary(string $range = self::DEFAULT_RANGE, bool $forceRefresh = false): array
-    {
+    public function fetchSummary(
+        string $range = self::DEFAULT_RANGE,
+        bool $forceRefresh = false,
+        ?string $zone = null
+    ): array {
         $normRange = self::normalizeRange($range);
         $cfg = $this->config->load();
 
@@ -99,14 +166,97 @@ final class CloudflareAnalyticsClient
                 'offline' => false,
                 'cached' => false,
                 'range' => $normRange,
+                'zone' => '',
                 'summary' => null,
                 'error' => 'Cloudflare Web Analytics is not configured.',
             ];
         }
 
-        $zoneId = $cfg['zone_id'];
-        $zoneName = $cfg['zone_name'];
+        $selection = self::resolveZoneSelection($cfg['zones'], $zone);
         $apiToken = $cfg['api_token'];
+
+        if ($selection['mode'] === 'all') {
+            $summaries = [];
+            $errors = [];
+            $allCached = true;
+
+            foreach ($selection['targets'] as $target) {
+                $res = $this->fetchSingleZoneSummary(
+                    $target['id'],
+                    $target['name'],
+                    $normRange,
+                    $forceRefresh,
+                    $apiToken
+                );
+                if (!empty($res['ok']) && is_array($res['summary'] ?? null)) {
+                    $summaries[] = $res['summary'];
+                    if (empty($res['cached'])) {
+                        $allCached = false;
+                    }
+                } elseif (!empty($res['error'])) {
+                    $errors[] = sprintf('%s: %s', $target['name'], (string)$res['error']);
+                }
+            }
+
+            if ($summaries === []) {
+                return [
+                    'ok' => false,
+                    'configured' => true,
+                    'offline' => true,
+                    'cached' => false,
+                    'range' => $normRange,
+                    'zone' => self::ALL_ZONES,
+                    'summary' => null,
+                    'error' => $errors !== [] ? implode(' | ', $errors) : 'Unable to fetch analytics for configured zones.',
+                ];
+            }
+
+            $aggregated = self::aggregateSummaries($summaries, $normRange);
+            $aggregated['cached'] = $allCached;
+
+            return [
+                'ok' => true,
+                'configured' => true,
+                'offline' => false,
+                'cached' => $allCached,
+                'range' => $normRange,
+                'zone' => self::ALL_ZONES,
+                'summary' => $aggregated,
+                'error' => $errors !== [] ? ('Partial zone errors: ' . implode(' | ', $errors)) : null,
+            ];
+        }
+
+        $target = $selection['targets'][0];
+        return $this->fetchSingleZoneSummary(
+            $target['id'],
+            $target['name'],
+            $normRange,
+            $forceRefresh,
+            $apiToken
+        );
+    }
+
+    /**
+     * Fetch a single configured zone summary with APCu + file caching.
+     *
+     * @return array{
+     *   ok: bool,
+     *   configured: bool,
+     *   offline: bool,
+     *   cached: bool,
+     *   range: string,
+     *   zone: string,
+     *   summary: array<string, mixed>|null,
+     *   error: string|null
+     * }
+     */
+    private function fetchSingleZoneSummary(
+        string $zoneId,
+        string $zoneName,
+        string $normRange,
+        bool $forceRefresh,
+        string $apiToken
+    ): array {
         $cacheKey = $this->buildCacheKey($zoneId, $normRange);
 
         // 1. Return warm APCu/memory or disk cache entry unless refresh is forced.
@@ -120,6 +270,7 @@ final class CloudflareAnalyticsClient
                     'offline' => false,
                     'cached' => true,
                     'range' => $normRange,
+                    'zone' => $zoneId,
                     'summary' => $cached,
                     'error' => null,
                 ];
@@ -152,7 +303,7 @@ final class CloudflareAnalyticsClient
                 );
             }
 
-            // 3. Best-effort adaptive query for Top Paths and WAF events (gracefully skipped on plan limits).
+            // 3. Best-effort adaptive query for Top Paths, Referrers, and WAF events (gracefully skipped on plan limits).
             $adaptiveData = null;
             try {
                 $adaptiveData = $this->executeGraphql(
@@ -188,6 +339,7 @@ final class CloudflareAnalyticsClient
                 'offline' => false,
                 'cached' => false,
                 'range' => $normRange,
+                'zone' => $zoneId,
                 'summary' => $summary,
                 'error' => null,
             ];
@@ -198,10 +350,278 @@ final class CloudflareAnalyticsClient
                 'offline' => true,
                 'cached' => false,
                 'range' => $normRange,
+                'zone' => $zoneId,
                 'summary' => null,
                 'error' => self::scrubSecret($e->getMessage(), $apiToken),
             ];
         }
+    }
+
+    /**
+     * Combine multiple per-zone summaries into one All-Zones aggregate summary.
+     *
+     * @param list<array<string, mixed>> $summaries
+     * @return array<string, mixed>
+     */
+    public static function aggregateSummaries(array $summaries, string $range): array
+    {
+        $normRange = self::normalizeRange($range);
+
+        $totals = [
+            'requests' => 0,
+            'page_views' => 0,
+            'uniques' => 0,
+            'cached_requests' => 0,
+            'cache_hit_pct' => 0.0,
+            'bytes' => 0,
+            'cached_bytes' => 0,
+            'bandwidth_saved_pct' => 0.0,
+            'threats' => 0,
+            'waf_events' => 0,
+        ];
+
+        $statusBuckets = ['2xx' => 0, '3xx' => 0, '4xx' => 0, '5xx' => 0];
+        /** @var array<int, array{code: int, class: string, requests: int, last_seen: string}> $statusCodes */
+        $statusCodes = [];
+        /** @var array<string, array{country: string, requests: int, threats: int}> $countries */
+        $countries = [];
+        /** @var array<string, array{path: string, requests: int, bytes: int}> $paths */
+        $paths = [];
+        /** @var array<string, array{host: string, requests: int}> $referrers */
+        $referrers = [];
+        /** @var array<string, array{action: string, source: string, events: int}> $wafMap */
+        $wafMap = [];
+        /** @var array<string, array{timestamp: string, label: string, requests: int, cached_requests: int, bytes: int, uniques: int, page_views: int, threats: int}> $seriesMap */
+        $seriesMap = [];
+
+        $since = '';
+        $until = '';
+        $fetchedAt = '';
+        $zonesIncluded = [];
+
+        // 1. Fold totals, series, countries, status codes, paths, referrers, and WAF events.
+        foreach ($summaries as $summary) {
+            $t = is_array($summary['totals'] ?? null) ? $summary['totals'] : [];
+            $reqs = max(0, (int)($t['requests'] ?? 0));
+
+            $totals['requests'] += $reqs;
+            $totals['page_views'] += max(0, (int)($t['page_views'] ?? 0));
+            $totals['uniques'] += max(0, (int)($t['uniques'] ?? 0));
+            $totals['cached_requests'] += max(0, (int)($t['cached_requests'] ?? 0));
+            $totals['bytes'] += max(0, (int)($t['bytes'] ?? 0));
+            $totals['cached_bytes'] += max(0, (int)($t['cached_bytes'] ?? 0));
+            $totals['threats'] += max(0, (int)($t['threats'] ?? 0));
+            $totals['waf_events'] += max(0, (int)($t['waf_events'] ?? 0));
+
+            $zonesIncluded[] = [
+                'id' => (string)($summary['zone_id'] ?? ''),
+                'name' => (string)($summary['zone_name'] ?? ''),
+                'requests' => $reqs,
+            ];
+
+            $sSince = (string)($summary['since'] ?? '');
+            if ($sSince !== '' && ($since === '' || strcmp($sSince, $since) < 0)) {
+                $since = $sSince;
+            }
+            $sUntil = (string)($summary['until'] ?? '');
+            if ($sUntil !== '' && ($until === '' || strcmp($sUntil, $until) > 0)) {
+                $until = $sUntil;
+            }
+            $sFetched = (string)($summary['fetched_at'] ?? '');
+            if ($sFetched !== '' && ($fetchedAt === '' || strcmp($sFetched, $fetchedAt) > 0)) {
+                $fetchedAt = $sFetched;
+            }
+
+            foreach (['2xx', '3xx', '4xx', '5xx'] as $bucket) {
+                $statusBuckets[$bucket] += max(0, (int)($summary['status_buckets'][$bucket] ?? 0));
+            }
+
+            foreach ((array)($summary['status_codes'] ?? []) as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $code = (int)($row['code'] ?? 0);
+                $cnt = max(0, (int)($row['requests'] ?? 0));
+                if ($code <= 0 || $cnt <= 0) {
+                    continue;
+                }
+                $lastSeen = (string)($row['last_seen'] ?? '');
+                if (!isset($statusCodes[$code])) {
+                    $statusCodes[$code] = [
+                        'code' => $code,
+                        'class' => (string)($row['class'] ?? self::classifyStatusCode($code)),
+                        'requests' => 0,
+                        'last_seen' => $lastSeen,
+                    ];
+                }
+                $statusCodes[$code]['requests'] += $cnt;
+                if ($lastSeen !== '' && strcmp($lastSeen, $statusCodes[$code]['last_seen']) >= 0) {
+                    $statusCodes[$code]['last_seen'] = $lastSeen;
+                }
+            }
+
+            foreach ((array)($summary['top_countries'] ?? []) as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $cc = trim((string)($row['country'] ?? ''));
+                if ($cc === '') {
+                    $cc = 'Unknown';
+                }
+                if (!isset($countries[$cc])) {
+                    $countries[$cc] = ['country' => $cc, 'requests' => 0, 'threats' => 0];
+                }
+                $countries[$cc]['requests'] += max(0, (int)($row['requests'] ?? 0));
+                $countries[$cc]['threats'] += max(0, (int)($row['threats'] ?? 0));
+            }
+
+            foreach ((array)($summary['top_paths'] ?? []) as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $path = trim((string)($row['path'] ?? ''));
+                if ($path === '') {
+                    continue;
+                }
+                if (!isset($paths[$path])) {
+                    $paths[$path] = ['path' => $path, 'requests' => 0, 'bytes' => 0];
+                }
+                $paths[$path]['requests'] += max(0, (int)($row['requests'] ?? 0));
+                $paths[$path]['bytes'] += max(0, (int)($row['bytes'] ?? 0));
+            }
+
+            foreach ((array)($summary['top_referrers'] ?? []) as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $host = strtolower(trim((string)($row['host'] ?? '')));
+                if ($host === '') {
+                    continue;
+                }
+                if (!isset($referrers[$host])) {
+                    $referrers[$host] = ['host' => $host, 'requests' => 0];
+                }
+                $referrers[$host]['requests'] += max(0, (int)($row['requests'] ?? 0));
+            }
+
+            foreach ((array)($summary['waf_events'] ?? []) as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $action = trim((string)($row['action'] ?? 'unknown'));
+                $source = trim((string)($row['source'] ?? 'waf'));
+                $events = max(0, (int)($row['events'] ?? 0));
+                if ($events <= 0) {
+                    continue;
+                }
+                $key = $action . '|' . $source;
+                if (!isset($wafMap[$key])) {
+                    $wafMap[$key] = ['action' => $action, 'source' => $source, 'events' => 0];
+                }
+                $wafMap[$key]['events'] += $events;
+            }
+
+            foreach ((array)($summary['series'] ?? []) as $pt) {
+                if (!is_array($pt)) {
+                    continue;
+                }
+                $ts = trim((string)($pt['timestamp'] ?? ''));
+                $lbl = trim((string)($pt['label'] ?? self::formatSeriesLabel($ts, $normRange)));
+                $key = $ts !== '' ? $ts : $lbl;
+                if ($key === '') {
+                    continue;
+                }
+                if (!isset($seriesMap[$key])) {
+                    $seriesMap[$key] = [
+                        'timestamp' => $ts,
+                        'label' => $lbl !== '' ? $lbl : $key,
+                        'requests' => 0,
+                        'cached_requests' => 0,
+                        'bytes' => 0,
+                        'uniques' => 0,
+                        'page_views' => 0,
+                        'threats' => 0,
+                    ];
+                }
+                $seriesMap[$key]['requests'] += max(0, (int)($pt['requests'] ?? 0));
+                $seriesMap[$key]['cached_requests'] += max(0, (int)($pt['cached_requests'] ?? 0));
+                $seriesMap[$key]['bytes'] += max(0, (int)($pt['bytes'] ?? 0));
+                $seriesMap[$key]['uniques'] += max(0, (int)($pt['uniques'] ?? 0));
+                $seriesMap[$key]['page_views'] += max(0, (int)($pt['page_views'] ?? 0));
+                $seriesMap[$key]['threats'] += max(0, (int)($pt['threats'] ?? 0));
+            }
+        }
+
+        // 2. Recompute percentages and sort merged breakdowns.
+        $totals['cache_hit_pct'] = self::computeCacheHitPct($totals['cached_requests'], $totals['requests']);
+        $totals['bandwidth_saved_pct'] = self::computeCacheHitPct($totals['cached_bytes'], $totals['bytes']);
+
+        ksort($seriesMap);
+        $series = [];
+        foreach ($seriesMap as $pt) {
+            $pt['cache_hit_pct'] = self::computeCacheHitPct($pt['cached_requests'], $pt['requests']);
+            $series[] = $pt;
+        }
+
+        $countryRows = array_values($countries);
+        usort($countryRows, static fn (array $a, array $b): int => $b['requests'] <=> $a['requests']);
+        $topCountries = [];
+        foreach (array_slice($countryRows, 0, 15) as $row) {
+            $row['share_pct'] = self::computeCacheHitPct($row['requests'], $totals['requests']);
+            $topCountries[] = $row;
+        }
+
+        $statusCodeRows = array_values($statusCodes);
+        usort($statusCodeRows, static fn (array $a, array $b): int => $b['requests'] <=> $a['requests']);
+        $totalStatusReqs = array_sum(array_column($statusCodeRows, 'requests'));
+        $statusDenom = $totalStatusReqs > 0 ? $totalStatusReqs : $totals['requests'];
+        foreach ($statusCodeRows as &$row) {
+            $row['share_pct'] = self::computeCacheHitPct($row['requests'], $statusDenom);
+        }
+        unset($row);
+
+        $pathRows = array_values($paths);
+        usort($pathRows, static fn (array $a, array $b): int => $b['requests'] <=> $a['requests']);
+        $pathDenom = $totals['requests'] > 0
+            ? $totals['requests']
+            : array_sum(array_column($pathRows, 'requests'));
+        $topPaths = [];
+        foreach (array_slice($pathRows, 0, 15) as $row) {
+            $row['share_pct'] = self::computeCacheHitPct($row['requests'], $pathDenom);
+            $topPaths[] = $row;
+        }
+
+        $refRows = array_values($referrers);
+        usort($refRows, static fn (array $a, array $b): int => $b['requests'] <=> $a['requests']);
+        $refDenom = array_sum(array_column($refRows, 'requests'));
+        $topReferrers = [];
+        foreach (array_slice($refRows, 0, 15) as $row) {
+            $row['share_pct'] = self::computeCacheHitPct($row['requests'], $refDenom > 0 ? $refDenom : $totals['requests']);
+            $topReferrers[] = $row;
+        }
+
+        $wafEvents = array_values($wafMap);
+        usort($wafEvents, static fn (array $a, array $b): int => $b['events'] <=> $a['events']);
+
+        return [
+            'zone_id' => self::ALL_ZONES,
+            'zone_name' => sprintf('All Zones (%d)', count($summaries)),
+            'zone_count' => count($summaries),
+            'zones_included' => $zonesIncluded,
+            'range' => $normRange,
+            'since' => $since !== '' ? $since : gmdate('Y-m-d'),
+            'until' => $until !== '' ? $until : gmdate('Y-m-d'),
+            'fetched_at' => $fetchedAt !== '' ? $fetchedAt : gmdate('Y-m-d\TH:i:s\Z'),
+            'cached' => false,
+            'totals' => $totals,
+            'status_buckets' => $statusBuckets,
+            'status_codes' => $statusCodeRows,
+            'top_paths' => $topPaths,
+            'top_referrers' => $topReferrers,
+            'top_countries' => $topCountries,
+            'waf_events' => $wafEvents,
+            'series' => $series,
+        ];
     }
 
     /**
@@ -483,6 +903,30 @@ final class CloudflareAnalyticsClient
             $topPaths[] = $row;
         }
 
+        $refMap = [];
+        foreach ((array)($adaptiveZone['topReferrers'] ?? []) as $rg) {
+            if (!is_array($rg)) {
+                continue;
+            }
+            $host = strtolower(trim((string)($rg['dimensions']['clientRefererHost'] ?? '')));
+            $count = max(0, (int)($rg['count'] ?? 0));
+            if ($host === '' || $count <= 0) {
+                continue;
+            }
+            if (!isset($refMap[$host])) {
+                $refMap[$host] = ['host' => $host, 'requests' => 0];
+            }
+            $refMap[$host]['requests'] += $count;
+        }
+        $refRows = array_values($refMap);
+        usort($refRows, static fn (array $a, array $b): int => $b['requests'] <=> $a['requests']);
+        $topReferrers = [];
+        $refDenominator = array_sum(array_column($refRows, 'requests'));
+        foreach (array_slice($refRows, 0, 15) as $row) {
+            $row['share_pct'] = self::computeCacheHitPct($row['requests'], $refDenominator > 0 ? $refDenominator : $totals['requests']);
+            $topReferrers[] = $row;
+        }
+
         $wafEvents = [];
         $wafTotal = 0;
         foreach ((array)($adaptiveZone['firewallEventsAdaptiveGroups'] ?? []) as $fw) {
@@ -518,6 +962,7 @@ final class CloudflareAnalyticsClient
             'status_buckets' => $statusBuckets,
             'status_codes' => $statusCodeRows,
             'top_paths' => $topPaths,
+            'top_referrers' => $topReferrers,
             'top_countries' => $topCountries,
             'waf_events' => $wafEvents,
             'series' => $series,
@@ -595,7 +1040,7 @@ final class CloudflareAnalyticsClient
             CURLOPT_TIMEOUT => 15,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_USERAGENT => 'Walkabout-WebAnalytics/0.2.1',
+            CURLOPT_USERAGENT => 'Walkabout-WebAnalytics/0.2.2',
         ]);
 
         $raw = curl_exec($ch);
@@ -813,6 +1258,14 @@ query ZoneAdaptiveBreakdown($zoneTag: string!, $since: Time!, $until: Time!) {
         count
         dimensions { clientRequestPath }
         sum { edgeResponseBytes }
+      }
+      topReferrers: httpRequestsAdaptiveGroups(
+        limit: 15
+        orderBy: [count_DESC]
+        filter: { datetime_geq: $since, datetime_leq: $until }
+      ) {
+        count
+        dimensions { clientRefererHost }
       }
       firewallEventsAdaptiveGroups(
         limit: 10

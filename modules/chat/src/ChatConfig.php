@@ -26,6 +26,7 @@ use InvalidArgumentException;
 final class ChatConfig
 {
     public const string SETTING_COOEE_URL = 'chat_cooee_url';
+    public const string SETTING_STUN_URL = 'chat_stun_url';
     public const string SETTING_TURN_URL = 'chat_turn_url';
     public const string SETTING_TURN_SECRET_ENC = 'chat_turn_secret_enc';
     public const string CRYPTO_CONTEXT = 'chat-turn-secret';
@@ -73,6 +74,26 @@ final class ChatConfig
             return rtrim($clean, '/') . '/ws';
         }
         return rtrim($clean, '/');
+    }
+
+    /**
+     * Normalize an optional WebRTC STUN URL (`stun:` or `stuns:`). Empty string clears configuration.
+     */
+    public static function normalizeStunUrl(string $raw): string
+    {
+        $clean = trim($raw);
+        if ($clean === '') {
+            return '';
+        }
+        if (preg_match('/[\x00-\x1F\x7F\s]/', $clean) === 1) {
+            throw new InvalidArgumentException('STUN URL cannot contain whitespace or control characters.', 422);
+        }
+
+        $lower = strtolower($clean);
+        if (!str_starts_with($lower, 'stun:') && !str_starts_with($lower, 'stuns:')) {
+            throw new InvalidArgumentException('STUN URL must start with stun: or stuns:.', 422);
+        }
+        return $clean;
     }
 
     /**
@@ -136,6 +157,11 @@ final class ChatConfig
         return $fromFile;
     }
 
+    public function getStunUrl(): string
+    {
+        return $this->readSetting(self::SETTING_STUN_URL);
+    }
+
     public function getTurnUrl(): string
     {
         return $this->readSetting(self::SETTING_TURN_URL);
@@ -171,21 +197,26 @@ final class ChatConfig
     }
 
     /**
-     * Persist Cooee and TURN settings in `App\Core\Setting` with encrypted TURN secret.
+     * Persist Cooee, STUN, and TURN settings in `App\Core\Setting` with encrypted TURN secret.
      *
-     * @return array{configured: bool, online: bool, ws_url: string, turn_configured: bool, turn_url: string}
+     * @return array{configured: bool, online: bool, ws_url: string, stun_configured: bool, stun_url: string, turn_configured: bool, turn_url: string}
      */
     public function saveSettings(
         string $cooeeUrl,
         string $turnUrl,
         ?string $turnSecret = null,
-        bool $clearTurnSecret = false
+        bool $clearTurnSecret = false,
+        ?string $stunUrl = null
     ): array {
         $normCooee = self::normalizeCooeeUrl($cooeeUrl);
         $normTurn = self::normalizeTurnUrl($turnUrl);
+        $normStun = $stunUrl !== null ? self::normalizeStunUrl($stunUrl) : null;
 
         Setting::set(self::SETTING_COOEE_URL, $normCooee);
         Setting::set(self::SETTING_TURN_URL, $normTurn);
+        if ($normStun !== null) {
+            Setting::set(self::SETTING_STUN_URL, $normStun);
+        }
 
         if ($clearTurnSecret) {
             Setting::set(self::SETTING_TURN_SECRET_ENC, '');
@@ -198,15 +229,17 @@ final class ChatConfig
     }
 
     /**
-     * Return Cooee and TURN configuration plus optional live `/health` status.
+     * Return Cooee, STUN, and TURN configuration plus optional live `/health` status.
      *
-     * @return array{configured: bool, online: bool, ws_url: string, turn_configured: bool, turn_url: string}
+     * @return array{configured: bool, online: bool, ws_url: string, stun_configured: bool, stun_url: string, turn_configured: bool, turn_url: string}
      */
     public function cooeeStatus(bool $probe = true): array
     {
         $wsUrl = $this->getCooeeUrl();
+        $stunUrl = $this->getStunUrl();
         $turnUrl = $this->getTurnUrl();
         $configured = $wsUrl !== '';
+        $stunConfigured = $stunUrl !== '';
         $turnConfigured = $turnUrl !== '' || $this->hasTurnSecret();
         $online = false;
 
@@ -219,6 +252,8 @@ final class ChatConfig
             'configured' => $configured,
             'online' => $online,
             'ws_url' => $wsUrl,
+            'stun_configured' => $stunConfigured,
+            'stun_url' => $stunUrl,
             'turn_configured' => $turnConfigured,
             'turn_url' => $turnUrl,
         ];
@@ -270,7 +305,56 @@ final class ChatConfig
     }
 
     /**
-     * Build WebRTC signaling room metadata for an initiated call (never exposes raw secrets).
+     * Build WebRTC ICE server entries from configured STUN/TURN URLs (never exposes raw secrets).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function buildIceServers(int $userId, int $expiresAt): array
+    {
+        $iceServers = [];
+        $stunUrl = $this->getStunUrl();
+        if ($stunUrl !== '') {
+            $iceServers[] = ['urls' => [$stunUrl]];
+        }
+
+        $turnUrl = $this->getTurnUrl();
+        if ($turnUrl !== '') {
+            $entry = ['urls' => [$turnUrl]];
+            $turnSecret = $this->getTurnSecret();
+            if ($turnSecret !== '') {
+                // RFC/coturn time-limited REST credential format (username = expiry:uid, credential = base64(HMAC-SHA1))
+                $turnUser = ($expiresAt + 3300) . ':' . $userId;
+                $entry['username'] = $turnUser;
+                $entry['credential'] = base64_encode(hash_hmac('sha1', $turnUser, $turnSecret, true));
+            }
+            $iceServers[] = $entry;
+        }
+
+        return $iceServers;
+    }
+
+    /**
+     * Build safe client WebRTC call configuration for `GET /api/calls/config`.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildClientCallConfig(int $userId, bool $canCall): array
+    {
+        $status = $this->cooeeStatus(false);
+        $expiresAt = time() + 300;
+        return [
+            'configured' => $status['configured'],
+            'can_call' => $canCall && $status['configured'],
+            'ws_url' => $status['ws_url'],
+            'stun_configured' => $status['stun_configured'],
+            'stun_url' => $status['stun_url'],
+            'turn_configured' => $status['turn_configured'],
+            'ice_servers' => $this->buildIceServers($userId, $expiresAt),
+        ];
+    }
+
+    /**
+     * Build WebRTC signaling room metadata for an initiated or joined call (never exposes raw secrets).
      *
      * @return array<string, mixed>
      */
@@ -289,26 +373,14 @@ final class ChatConfig
             $ticket = null;
         }
 
-        $iceServers = [];
-        if ($status['turn_url'] !== '') {
-            $entry = ['urls' => [$status['turn_url']]];
-            $turnSecret = $this->getTurnSecret();
-            if ($turnSecret !== '') {
-                // RFC/coturn time-limited REST credential format (username = expiry:uid, credential = base64(HMAC-SHA1))
-                $turnUser = ($expiresAt + 3300) . ':' . $userId;
-                $entry['username'] = $turnUser;
-                $entry['credential'] = base64_encode(hash_hmac('sha1', $turnUser, $turnSecret, true));
-            }
-            $iceServers[] = $entry;
-        }
-
         return [
             'room' => $room,
             'ws_url' => $status['ws_url'],
             'call_type' => $callType,
             'configured' => $status['configured'],
+            'stun_configured' => $status['stun_configured'],
             'turn_configured' => $status['turn_configured'],
-            'ice_servers' => $iceServers,
+            'ice_servers' => $this->buildIceServers($userId, $expiresAt),
             'ticket' => $ticket,
             'expires_at' => gmdate('Y-m-d\TH:i:s\Z', $expiresAt),
         ];

@@ -9,8 +9,10 @@ use App\Core\Components\Button;
 use App\Core\Components\ButtonGroup;
 use App\Core\Components\Checkbox;
 use App\Core\Components\Chip;
+use App\Core\Components\Dialog;
 use App\Core\Components\Drawer;
 use App\Core\Components\EmptyState;
+use App\Core\Components\FileUpload;
 use App\Core\Components\Icon;
 use App\Core\Components\Input;
 use App\Core\Components\ModuleHeader;
@@ -35,9 +37,14 @@ use App\Core\Components\Textarea;
  * @var list<array<string, mixed>> $users
  * @var list<array{id?: string, label?: string}> $composerActions
  * @var list<array{id?: string, name?: string}> $extraParticipants
- * @var array{configured?: bool, online?: bool, ws_url?: string, turn_configured?: bool, turn_url?: string} $cooeeStatus
+ * @var array{configured?: bool, online?: bool, ws_url?: string, stun_configured?: bool, stun_url?: string, turn_configured?: bool, turn_url?: string} $cooeeStatus
+ * @var bool $hasCallPrivilege
  * @var bool $canCall
+ * @var array<string, mixed>|null $activeCall
+ * @var array<string, mixed>|null $incomingCall
  * @var string $autoStartCall
+ * @var int $attachmentMaxBytes
+ * @var string $attachmentAccept
  * @var string $csrfToken
  */
 $currentUser = is_array($currentUser ?? null) ? $currentUser : [];
@@ -56,12 +63,21 @@ $cooeeStatus = is_array($cooeeStatus ?? null) ? $cooeeStatus : [];
 $cooeeConfigured = !empty($cooeeStatus['configured']);
 $cooeeOnline = !empty($cooeeStatus['online']);
 $cooeeWsUrl = trim((string)($cooeeStatus['ws_url'] ?? ''));
+$stunConfigured = !empty($cooeeStatus['stun_configured']);
+$stunUrl = trim((string)($cooeeStatus['stun_url'] ?? ''));
 $turnConfigured = !empty($cooeeStatus['turn_configured']);
 $turnUrl = trim((string)($cooeeStatus['turn_url'] ?? ''));
 $canCall = !empty($canCall);
+$hasCallPrivilege = isset($hasCallPrivilege) ? (bool)$hasCallPrivilege : ($canCall || $isAdmin);
+$activeCall = is_array($activeCall ?? null) ? $activeCall : null;
+$incomingCall = is_array($incomingCall ?? null) ? $incomingCall : null;
 $autoStartCall = isset($autoStartCall) && in_array((string)$autoStartCall, ['audio', 'video'], true)
     ? (string)$autoStartCall
     : '';
+$attachmentMaxBytes = isset($attachmentMaxBytes) && (int)$attachmentMaxBytes > 0 ? (int)$attachmentMaxBytes : 10_485_760;
+$attachmentAccept = is_string($attachmentAccept ?? null) && trim($attachmentAccept) !== ''
+    ? trim($attachmentAccept)
+    : 'image/jpeg,image/png,image/gif,image/webp,application/pdf,text/plain,text/csv,application/zip,audio/mpeg,audio/ogg,audio/wav,video/mp4,video/webm';
 $csrfToken = (string)($csrfToken ?? csrf_token());
 
 $quickEmojis = ['👍', '❤️', '😂', '🎉'];
@@ -134,6 +150,16 @@ $truncatePreview = static function (string $text, int $max = 90): string {
     return rtrim(mb_substr($single, 0, max(1, $max - 3), 'UTF-8')) . '...';
 };
 
+$formatFileSize = static function (int $bytes): string {
+    if ($bytes < 1024) {
+        return $bytes . ' B';
+    }
+    if ($bytes < 1_048_576) {
+        return number_format($bytes / 1024, 1) . ' KB';
+    }
+    return number_format($bytes / 1_048_576, 1) . ' MB';
+};
+
 // Header icon-only top-right actions (zero status chips, badges, or back pills).
 $newConversationHeaderBtn = Button::render('', [
     'id' => 'chat-header-new-btn',
@@ -193,8 +219,13 @@ $clientState = [
     'activeThreadId' => $activeThreadId,
     'activeUnreadCount' => $activeUnreadCount,
     'lastMessageId' => $lastMessageId,
+    'hasCallPrivilege' => $hasCallPrivilege,
     'canCall' => $canCall,
+    'cooeeConfigured' => $cooeeConfigured,
+    'activeCall' => $activeCall,
+    'incomingCall' => $incomingCall,
     'autoStartCall' => $autoStartCall,
+    'attachmentMaxBytes' => $attachmentMaxBytes,
     'quickEmojis' => $quickEmojis,
     'initialUnread' => $initialUnreadMap,
 ];
@@ -230,10 +261,50 @@ foreach ($users as $u) {
      class="w-full max-w-7xl mx-auto px-4 sm:px-6 pb-8 flex flex-col gap-4"
      data-chat-state="<?= e(json_encode($clientState, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}') ?>">
 
-  <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+  <!-- Incoming Call Banner (shown when another participant starts a call) -->
+  <div id="chat-incoming-call-banner"
+       class="<?= $incomingCall !== null ? '' : 'hidden ' ?>rounded-3xl border border-accent-border bg-surface-raised px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+       data-incoming-call-id="<?= $incomingCall !== null ? (int)($incomingCall['id'] ?? 0) : '' ?>"
+       data-incoming-call-thread="<?= $incomingCall !== null ? (int)($incomingCall['thread_id'] ?? 0) : '' ?>"
+       data-incoming-call-type="<?= $incomingCall !== null ? e((string)($incomingCall['call_type'] ?? 'audio')) : '' ?>">
+    <div class="flex items-center gap-3 min-w-0">
+      <?= StatusDot::render('online', ['size' => 'sm', 'pulse' => true]) ?>
+      <div class="min-w-0">
+        <p id="chat-incoming-call-title" class="text-sm font-semibold text-text-primary truncate">
+          <?php if ($incomingCall !== null): ?>
+            Incoming <?= e(((string)($incomingCall['call_type'] ?? 'audio')) === 'video' ? 'Video' : 'Audio') ?> Call from <?= e((string)($incomingCall['caller_name'] ?? 'Participant')) ?>
+          <?php else: ?>
+            Incoming Call
+          <?php endif; ?>
+        </p>
+        <p id="chat-incoming-call-sub" class="text-xs text-text-secondary truncate">
+          Answer to join the live WebRTC room or decline.
+        </p>
+      </div>
+    </div>
+    <div class="flex items-center gap-2 shrink-0">
+      <?= Button::render('Decline', [
+          'id' => 'chat-incoming-decline-btn',
+          'type' => 'button',
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'dangerHover' => true,
+          'icon' => Icon::render('x', ['size' => 'xs']),
+      ]) ?>
+      <?= Button::render('Answer', [
+          'id' => 'chat-incoming-answer-btn',
+          'type' => 'button',
+          'variant' => 'primary',
+          'size' => 'sm',
+          'icon' => Icon::render('check', ['size' => 'xs']),
+      ]) ?>
+    </div>
+  </div>
+
+  <div class="flex flex-col md:flex-row gap-4 items-stretch min-w-0">
     <!-- Left Column: Searchable Thread List + Optional Extensions -->
     <section aria-label="Conversations"
-             class="lg:col-span-4 bg-surface-raised border border-border-subtle rounded-3xl flex flex-col overflow-hidden min-h-[500px] lg:h-[72vh]">
+             class="w-full md:w-88 shrink-0 bg-surface-raised border border-border-subtle rounded-3xl flex flex-col overflow-hidden h-[72vh] min-h-[500px]">
       <div class="p-3.5 border-b border-border-subtle flex flex-col gap-2.5 shrink-0">
         <div class="flex items-center justify-between gap-2">
           <h2 class="text-sm font-semibold text-text-primary tracking-tight">Conversations</h2>
@@ -330,7 +401,7 @@ foreach ($users as $u) {
       </div>
 
       <?php if ($extraParticipants !== []): ?>
-        <div data-slot="chat-participants" class="border-t border-border-subtle bg-surface-sunken/50 px-3.5 py-3 flex flex-col gap-2 shrink-0">
+        <div data-slot="chat-participants" class="border-t border-border-subtle bg-surface-sunken px-3.5 py-3 flex flex-col gap-2 shrink-0">
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-semibold uppercase tracking-wider text-text-muted">Extensions</span>
             <span class="text-xs text-text-muted tabular-nums"><?= count($extraParticipants) ?> active</span>
@@ -362,7 +433,7 @@ foreach ($users as $u) {
 
     <!-- Right Column: Active Conversation Timeline & Composer -->
     <section aria-label="Active conversation"
-             class="lg:col-span-8 bg-surface-raised border border-border-subtle rounded-3xl flex flex-col overflow-hidden min-h-[500px] lg:h-[72vh]">
+             class="flex-1 min-w-0 bg-surface-raised border border-border-subtle rounded-3xl flex flex-col overflow-hidden h-[72vh] min-h-[500px]">
       <?php if ($activeThread === null || $activeThreadId <= 0): ?>
         <div class="flex-1 flex items-center justify-center p-6">
           <?= EmptyState::render([
@@ -410,24 +481,28 @@ foreach ($users as $u) {
           $utilityButtonsHtml = ButtonGroup::render($headerUtilityButtons, ['variant' => 'joined', 'size' => 'sm']);
 
           $callButtonsHtml = '';
-          if ($canCall) {
+          if ($hasCallPrivilege) {
               $audioCallBtn = Button::render('', [
                   'id' => 'chat-start-audio-call-btn',
-                  'type' => 'submit',
+                  'type' => $canCall ? 'submit' : 'button',
                   'variant' => 'secondary',
                   'size' => 'icon-sm',
                   'icon' => Icon::render('radio', ['size' => 'sm']),
-                  'tooltip' => "Start Audio Call\nConnect via WebRTC voice call",
-                  'attributes' => 'form="chat-call-audio-form" data-call-start="audio"',
+                  'tooltip' => $canCall
+                      ? "Start Audio Call\nConnect via WebRTC voice call"
+                      : "Audio Call\nConfigure WebRTC signaling to enable calling",
+                  'attributes' => ($canCall ? 'form="chat-call-audio-form" ' : '') . 'data-call-start="audio"',
               ]);
               $videoCallBtn = Button::render('', [
                   'id' => 'chat-start-video-call-btn',
-                  'type' => 'submit',
+                  'type' => $canCall ? 'submit' : 'button',
                   'variant' => 'secondary',
                   'size' => 'icon-sm',
                   'icon' => Icon::render('film', ['size' => 'sm']),
-                  'tooltip' => "Start Video Call\nConnect via WebRTC video call",
-                  'attributes' => 'form="chat-call-video-form" data-call-start="video"',
+                  'tooltip' => $canCall
+                      ? "Start Video Call\nConnect via WebRTC video call"
+                      : "Video Call\nConfigure WebRTC signaling to enable calling",
+                  'attributes' => ($canCall ? 'form="chat-call-video-form" ' : '') . 'data-call-start="video"',
               ]);
               $callButtonsHtml = ButtonGroup::render([$audioCallBtn, $videoCallBtn], ['variant' => 'joined', 'size' => 'sm']);
           }
@@ -460,16 +535,49 @@ foreach ($users as $u) {
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
-            <?php if ($canCall): ?>
+            <?php if ($hasCallPrivilege): ?>
               <?= $callButtonsHtml ?>
             <?php endif; ?>
             <?= $utilityButtonsHtml ?>
           </div>
         </div>
 
+        <?php if ($hasCallPrivilege && !$cooeeConfigured): ?>
+          <!-- Graceful Notice when WebRTC Signaling Endpoint is Not Yet Configured -->
+          <div id="chat-call-unconfigured-notice" class="hidden px-4 py-2.5 border-b border-border-subtle bg-surface-sunken shrink-0">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <?= Icon::render('info', ['size' => 'xs', 'class' => 'text-text-secondary shrink-0']) ?>
+                <p class="text-xs text-text-secondary">
+                  WebRTC signaling is not configured yet. Configure a signaling WebSocket URL (and optional STUN/TURN servers) in Chat Settings to place live voice and video calls.
+                </p>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <?php if ($isAdmin): ?>
+                  <?= Button::render('Open Settings', [
+                      'type' => 'button',
+                      'variant' => 'tonal',
+                      'size' => 'xs',
+                      'icon' => Icon::render('settings', ['size' => 'xs']),
+                      'attributes' => 'data-dialog-trigger="chat-settings-drawer"',
+                  ]) ?>
+                <?php endif; ?>
+                <?= Button::render('', [
+                    'id' => 'chat-call-notice-dismiss',
+                    'type' => 'button',
+                    'variant' => 'ghost',
+                    'size' => 'icon-sm',
+                    'icon' => Icon::render('x', ['size' => 'xs']),
+                    'tooltip' => 'Dismiss notice',
+                ]) ?>
+              </div>
+            </div>
+          </div>
+        <?php endif; ?>
+
         <!-- Collapsible In-Thread Search Bar -->
-        <div id="chat-msg-search-bar" class="hidden px-4 py-2.5 border-b border-border-subtle bg-surface-sunken/70 flex flex-wrap items-center gap-2 shrink-0">
-          <div class="flex-1 min-w-[180px]">
+        <div id="chat-msg-search-bar" class="hidden px-4 py-2.5 border-b border-border-subtle bg-surface-sunken flex flex-wrap items-center gap-2 shrink-0">
+          <div class="flex-1 min-w-0">
             <?= SearchField::render('chat_msg_search', [
                 'id' => 'chat-msg-search-input',
                 'placeholder' => 'Search messages in this thread...',
@@ -519,24 +627,46 @@ foreach ($users as $u) {
           </form>
         <?php endif; ?>
 
-        <!-- Active Call Banner (populated dynamically when a call is running) -->
+        <!-- Active Call Dock Banner (populated dynamically when a call is running) -->
         <div id="chat-active-call-banner"
-             class="hidden px-4 py-2.5 border-b border-border-subtle bg-surface-sunken flex flex-wrap items-center justify-between gap-3 shrink-0"
-             data-active-call-id="">
+             class="<?= $activeCall !== null ? '' : 'hidden ' ?>px-4 py-2.5 border-b border-border-subtle bg-surface-sunken flex flex-wrap items-center justify-between gap-3 shrink-0"
+             data-active-call-id="<?= $activeCall !== null ? (int)($activeCall['id'] ?? 0) : '' ?>"
+             data-active-call-type="<?= $activeCall !== null ? e((string)($activeCall['call_type'] ?? 'audio')) : '' ?>">
           <div class="flex items-center gap-2.5 min-w-0">
-            <?= StatusDot::render('online', ['size' => 'sm']) ?>
-            <div class="min-w-0">
-              <span id="chat-active-call-label" class="text-xs font-semibold text-text-primary">Call active</span>
-              <span id="chat-active-call-room" class="ml-2 text-xs text-text-muted font-mono truncate"></span>
+            <?= StatusDot::render('online', ['size' => 'sm', 'pulse' => true]) ?>
+            <div class="min-w-0 flex flex-wrap items-center gap-2">
+              <span id="chat-active-call-label" class="text-xs font-semibold text-text-primary">
+                <?= $activeCall !== null ? ((((string)($activeCall['call_type'] ?? 'audio')) === 'video' ? 'Video' : 'Audio') . ' call active') : 'Call active' ?>
+              </span>
+              <span id="chat-active-call-timer" class="text-xs font-mono text-text-secondary tabular-nums">00:00</span>
+              <span id="chat-active-call-status" class="text-xs text-text-muted truncate"></span>
+              <span id="chat-active-call-room" class="text-xs text-text-muted font-mono truncate"></span>
             </div>
           </div>
-          <?= Button::render('End Call', [
-              'id' => 'chat-end-call-btn',
-              'variant' => 'secondary',
-              'size' => 'sm',
-              'dangerHover' => true,
-              'icon' => Icon::render('x', ['size' => 'xs']),
-          ]) ?>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <?= Button::render('Open Call', [
+                'id' => 'chat-open-call-dialog-btn',
+                'type' => 'button',
+                'variant' => 'tonal',
+                'size' => 'sm',
+                'icon' => Icon::render('panel-left', ['size' => 'xs']),
+            ]) ?>
+            <?= Button::render('Mute', [
+                'id' => 'chat-dock-mute-btn',
+                'type' => 'button',
+                'variant' => 'secondary',
+                'size' => 'sm',
+                'icon' => Icon::render('radio', ['size' => 'xs']),
+            ]) ?>
+            <?= Button::render('End Call', [
+                'id' => 'chat-end-call-btn',
+                'type' => 'button',
+                'variant' => 'secondary',
+                'size' => 'sm',
+                'dangerHover' => true,
+                'icon' => Icon::render('x', ['size' => 'xs']),
+            ]) ?>
+          </div>
         </div>
 
         <!-- Scrollable Message Timeline -->
@@ -556,6 +686,7 @@ foreach ($users as $u) {
                 $senderUserId = isset($msg['sender_user_id']) ? (int)$msg['sender_user_id'] : 0;
                 $senderName = trim((string)($msg['sender_name'] ?? 'Unknown'));
                 $msgBody = (string)($msg['body'] ?? '');
+                $msgAttachments = is_array($msg['attachments'] ?? null) ? $msg['attachments'] : [];
                 $msgTime = $formatChatTime($msg['created_at'] ?? '');
                 $msgEdited = !empty($msg['edited_at']);
                 $replyTo = is_array($msg['reply_to'] ?? null) ? $msg['reply_to'] : null;
@@ -569,9 +700,11 @@ foreach ($users as $u) {
                     }
                 }
                 $cardTone = $isMine
-                    ? 'bg-accent-container/30 border-accent-border/60 ml-auto'
+                    ? 'bg-accent-container/40 border-accent-border ml-auto'
                     : 'bg-surface-sunken border-border-subtle mr-auto';
-                $replyPreviewText = $truncatePreview($msgBody, 90);
+                $replyPreviewText = $msgBody !== ''
+                    ? $truncatePreview($msgBody, 90)
+                    : ($msgAttachments !== [] ? ('Attachment: ' . (string)($msgAttachments[0]['original_name'] ?? 'file')) : '');
             ?>
               <article id="chat-msg-<?= $msgId ?>"
                        class="flex flex-col <?= $isMine ? 'items-end' : 'items-start' ?>"
@@ -633,15 +766,95 @@ foreach ($users as $u) {
                     ?>
                     <a href="#chat-msg-<?= $rtId ?>"
                        data-jump-message-id="<?= $rtId ?>"
-                       class="block w-full text-left border-l-2 border-accent-border bg-surface-raised/70 hover:bg-surface-raised rounded-r-xl px-2.5 py-1.5 mb-2 transition-colors cursor-pointer">
+                       class="block w-full text-left border-l-2 border-accent-border bg-surface-raised hover:bg-surface-elevated rounded-r-xl px-2.5 py-1.5 mb-2 transition-colors cursor-pointer">
                       <div class="text-xs font-semibold text-text-secondary truncate"><?= e($rtSender) ?></div>
                       <div class="text-xs <?= $rtDeleted ? 'italic text-text-muted' : 'text-text-muted' ?> truncate"><?= e($rtPreview) ?></div>
                     </a>
                   <?php endif; ?>
 
-                  <p class="text-sm text-text-primary whitespace-pre-wrap break-words leading-relaxed"
-                     data-message-body="<?= $msgId ?>"
-                     data-raw-body="<?= e($msgBody) ?>"><?= e($msgBody) ?></p>
+                  <?php if ($msgBody !== ''): ?>
+                    <p class="text-sm text-text-primary whitespace-pre-wrap break-words leading-relaxed"
+                       data-message-body="<?= $msgId ?>"
+                       data-raw-body="<?= e($msgBody) ?>"><?= e($msgBody) ?></p>
+                  <?php endif; ?>
+
+                  <?php if ($msgAttachments !== []): ?>
+                    <div class="mt-2 flex flex-col gap-2" data-message-attachments="<?= $msgId ?>">
+                      <?php foreach ($msgAttachments as $att):
+                          if (!is_array($att)) {
+                              continue;
+                          }
+                          $attId = (int)($att['id'] ?? 0);
+                          $attName = (string)($att['original_name'] ?? 'attachment');
+                          $attMime = (string)($att['mime_type'] ?? 'application/octet-stream');
+                          $attSize = (int)($att['file_size'] ?? 0);
+                          $attIsImage = !empty($att['is_image']);
+                          $attPreviewable = !empty($att['inline_previewable']);
+                          $attUrl = (string)($att['url'] ?? ('/api/chat/attachments/' . $attId));
+                          $attInlineUrl = (string)($att['inline_url'] ?? ($attUrl . '?inline=1'));
+                          $attMediaType = $attIsImage
+                              ? 'image'
+                              : (str_starts_with($attMime, 'video/')
+                                  ? 'video'
+                                  : (str_starts_with($attMime, 'audio/')
+                                      ? 'audio'
+                                      : ($attMime === 'application/pdf' ? 'pdf' : '')));
+                      ?>
+                        <?php if ($attIsImage): ?>
+                          <div class="flex flex-col gap-1.5" data-attachment-id="<?= $attId ?>">
+                            <a href="<?= e($attInlineUrl) ?>"
+                               class="block w-fit max-w-full rounded-xl overflow-hidden border border-border-subtle bg-surface-base hover:border-accent-border transition-colors"
+                               data-chat-preview-trigger="true"
+                               data-chat-preview-src="<?= e($attInlineUrl) ?>"
+                               data-chat-preview-title="<?= e($attName) ?>"
+                               data-chat-preview-sub="<?= e($formatFileSize($attSize)) ?>"
+                               data-chat-preview-dl="<?= e($attUrl) ?>"
+                               data-chat-preview-type="image">
+                              <img src="<?= e($attInlineUrl) ?>"
+                                   alt="<?= e($attName) ?>"
+                                   loading="lazy"
+                                   class="max-h-64 max-w-full object-contain block">
+                            </a>
+                            <div class="flex items-center gap-2 text-xs text-text-muted">
+                              <span class="truncate"><?= e($attName) ?></span>
+                              <span class="shrink-0 tabular-nums"><?= e($formatFileSize($attSize)) ?></span>
+                              <a href="<?= e($attUrl) ?>" class="inline-flex items-center gap-1 text-text-secondary hover:text-text-primary shrink-0">
+                                <?= Icon::render('external-link', ['size' => 'xs']) ?>
+                                <span>Download</span>
+                              </a>
+                            </div>
+                          </div>
+                        <?php else: ?>
+                          <div class="flex items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface-raised px-3 py-2" data-attachment-id="<?= $attId ?>">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                              <?= Icon::render($attMediaType === 'video' ? 'film' : 'file-text', ['size' => 'sm', 'class' => 'text-text-secondary shrink-0']) ?>
+                              <div class="min-w-0">
+                                <p class="text-xs font-medium text-text-primary truncate"><?= e($attName) ?></p>
+                                <p class="text-xs text-text-muted tabular-nums"><?= e($formatFileSize($attSize)) ?></p>
+                              </div>
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                              <?php if ($attPreviewable && $attMediaType !== ''): ?>
+                                <?= Button::render('Preview', [
+                                    'type' => 'button',
+                                    'variant' => 'tonal',
+                                    'size' => 'xs',
+                                    'icon' => Icon::render('eye', ['size' => 'xs']),
+                                    'attributes' => 'data-chat-preview-trigger="true" data-chat-preview-src="' . e($attInlineUrl) . '" data-chat-preview-title="' . e($attName) . '" data-chat-preview-sub="' . e($formatFileSize($attSize)) . '" data-chat-preview-dl="' . e($attUrl) . '" data-chat-preview-type="' . e($attMediaType) . '"',
+                                ]) ?>
+                              <?php endif; ?>
+                              <?= Button::render('Download', [
+                                  'href' => $attUrl,
+                                  'variant' => 'secondary',
+                                  'size' => 'xs',
+                                  'icon' => Icon::render('external-link', ['size' => 'xs']),
+                              ]) ?>
+                            </div>
+                          </div>
+                        <?php endif; ?>
+                      <?php endforeach; ?>
+                    </div>
+                  <?php endif; ?>
 
                   <?php if ($msgId > 0): ?>
                     <div class="flex flex-wrap items-center gap-1.5 mt-2" data-message-reactions="<?= $msgId ?>">
@@ -696,9 +909,9 @@ foreach ($users as $u) {
         </div>
 
         <!-- Bottom Composer -->
-        <div class="border-t border-border-subtle bg-surface-sunken/40 p-3.5 shrink-0">
+        <div class="border-t border-border-subtle bg-surface-sunken p-3.5 shrink-0">
           <!-- Reply Preview Bar (populated when replying to a message) -->
-          <div id="chat-reply-preview" class="hidden mb-2.5 flex items-center justify-between gap-2 rounded-xl border border-accent-border/60 bg-accent-container/25 px-3 py-2">
+          <div id="chat-reply-preview" class="hidden mb-2.5 flex items-center justify-between gap-2 rounded-xl border border-accent-border bg-accent-container/40 px-3 py-2">
             <div class="min-w-0 flex-1 border-l-2 border-accent-border pl-2.5">
               <div class="text-xs font-semibold text-text-primary truncate">
                 Replying to <span id="chat-reply-preview-sender"></span>
@@ -718,19 +931,55 @@ foreach ($users as $u) {
           <form id="chat-composer-form"
                 method="post"
                 action="/api/chat/threads/<?= $activeThreadId ?>/messages"
+                enctype="multipart/form-data"
                 class="flex flex-col gap-2.5">
             <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
             <input type="hidden" name="reply_to_id" id="chat-composer-reply-to" value="">
+
+            <!-- Collapsible Attachment Upload Bar (Walkabout FileUpload compact) -->
+            <div id="chat-attachment-panel" class="hidden flex flex-col gap-2 rounded-xl border border-border-subtle bg-surface-raised p-2.5">
+              <?= FileUpload::render('attachment', [
+                  'id' => 'chat-attachment-input',
+                  'variant' => 'compact',
+                  'accept' => $attachmentAccept,
+                  'maxSize' => (int)ceil($attachmentMaxBytes / 1_048_576),
+                  'placeholder' => 'Choose image or file (max 10 MB)',
+                  'description' => 'Images (JPG, PNG, GIF, WebP), PDF, TXT, CSV, ZIP, audio, or video',
+              ]) ?>
+              <div id="chat-attachment-selected" class="hidden flex items-center justify-between gap-2 rounded-xl bg-surface-sunken px-2.5 py-1.5">
+                <div class="flex items-center gap-2 min-w-0">
+                  <?= Icon::render('file-text', ['size' => 'xs', 'class' => 'text-text-secondary shrink-0']) ?>
+                  <span id="chat-attachment-selected-name" class="text-xs font-medium text-text-primary truncate"></span>
+                  <span id="chat-attachment-selected-size" class="text-xs text-text-muted tabular-nums shrink-0"></span>
+                </div>
+                <?= Button::render('', [
+                    'id' => 'chat-attachment-clear-btn',
+                    'type' => 'button',
+                    'variant' => 'ghost',
+                    'size' => 'icon-sm',
+                    'icon' => Icon::render('x', ['size' => 'xs']),
+                    'tooltip' => 'Remove attachment',
+                ]) ?>
+              </div>
+            </div>
+
             <?= Textarea::render('body', [
                 'id' => 'chat-composer-input',
                 'rows' => 2,
                 'placeholder' => 'Write a message... (Ctrl+Enter to send)',
-                'required' => true,
                 'class' => 'min-h-[60px] resize-none',
             ]) ?>
 
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <?= Button::render('Attach', [
+                    'id' => 'chat-attach-toggle-btn',
+                    'type' => 'button',
+                    'variant' => 'secondary',
+                    'size' => 'sm',
+                    'icon' => Icon::render('folder', ['size' => 'xs']),
+                    'attributes' => 'aria-expanded="false" aria-controls="chat-attachment-panel"',
+                ]) ?>
                 <?php if ($composerActions !== []): ?>
                   <div data-slot="chat-composer-actions" class="flex flex-wrap items-center gap-2">
                     <?php foreach ($composerActions as $action):
@@ -774,6 +1023,10 @@ foreach ($users as $u) {
   <template id="chat-trash-icon-tpl"><?= Icon::render('trash-2', ['size' => 'xs']) ?></template>
   <template id="chat-edit-icon-tpl"><?= Icon::render('file-text', ['size' => 'xs']) ?></template>
   <template id="chat-reply-icon-tpl"><?= Icon::render('arrow-left', ['size' => 'xs']) ?></template>
+  <template id="chat-file-icon-tpl"><?= Icon::render('file-text', ['size' => 'sm']) ?></template>
+  <template id="chat-video-icon-tpl"><?= Icon::render('film', ['size' => 'sm']) ?></template>
+  <template id="chat-eye-icon-tpl"><?= Icon::render('eye', ['size' => 'xs']) ?></template>
+  <template id="chat-ext-icon-tpl"><?= Icon::render('external-link', ['size' => 'xs']) ?></template>
   <template id="chat-dot-online-tpl"><?= StatusDot::render('online', ['size' => 'xs', 'srLabel' => 'Online']) ?></template>
   <template id="chat-dot-away-tpl"><?= StatusDot::render('away', ['size' => 'xs', 'srLabel' => 'Away']) ?></template>
   <template id="chat-dot-offline-tpl"><?= StatusDot::render('offline', ['size' => 'xs', 'srLabel' => 'Offline']) ?></template>
@@ -914,6 +1167,16 @@ if ($isAdmin) {
         . '<p class="text-xs text-text-muted">WebSocket signaling URL (ws:// or wss://) used for WebRTC call negotiation.</p>'
         . '</div>'
         . '<div class="flex flex-col gap-1">'
+        . Input::render('chat_stun_url', [
+            'id' => 'chat-setting-stun-url',
+            'type' => 'text',
+            'label' => 'STUN Server URL',
+            'placeholder' => 'stun:stun.example.com:3478',
+            'value' => $stunUrl,
+        ])
+        . '<p class="text-xs text-text-muted">Optional WebRTC STUN endpoint (stun: or stuns:) for ICE candidate discovery.</p>'
+        . '</div>'
+        . '<div class="flex flex-col gap-1">'
         . Input::render('chat_turn_url', [
             'id' => 'chat-setting-turn-url',
             'type' => 'text',
@@ -962,6 +1225,114 @@ if ($isAdmin) {
         'footer' => $settingsDrawerFooter,
     ]);
 }
+
+// Live WebRTC Call Modal (native Walkabout Dialog)
+$callDialogContent = '<div class="flex flex-col gap-4">'
+    . '<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface-sunken px-3.5 py-2.5">'
+    . '<div class="flex items-center gap-2.5 min-w-0">'
+    . StatusDot::render('online', ['size' => 'sm', 'pulse' => true])
+    . '<span id="chat-call-modal-status" class="text-xs font-semibold text-text-primary">Initializing...</span>'
+    . '<span id="chat-call-modal-room" class="text-xs font-mono text-text-muted truncate"></span>'
+    . '</div>'
+    . '<div class="flex items-center gap-2 shrink-0">'
+    . '<span id="chat-call-modal-media-badge" class="text-xs text-text-secondary">Audio</span>'
+    . '<span id="chat-call-modal-timer" class="text-xs font-mono font-semibold text-text-primary tabular-nums">00:00</span>'
+    . '</div>'
+    . '</div>'
+    . '<div id="chat-call-modal-notice" class="hidden rounded-xl border border-border-subtle bg-surface-raised px-3.5 py-2.5 text-xs text-text-secondary" role="status"></div>'
+    . '<div class="relative rounded-3xl border border-border-subtle bg-surface-sunken overflow-hidden h-72 flex items-center justify-center">'
+    . '<video id="chat-call-remote-video" autoplay playsinline class="hidden w-full max-h-96 object-contain bg-surface-base"></video>'
+    . '<audio id="chat-call-remote-audio" autoplay class="hidden"></audio>'
+    . '<div id="chat-call-audio-stage" class="flex flex-col items-center justify-center gap-3 py-10 px-6 text-center">'
+    . Avatar::render(['initials' => 'WC', 'alt' => 'Call Participant', 'size' => 'lg', 'variant' => 'cyan'])
+    . '<p id="chat-call-stage-title" class="text-sm font-semibold text-text-primary">Voice &amp; Video Call</p>'
+    . '<p id="chat-call-stage-sub" class="text-xs text-text-secondary">Waiting for participant media...</p>'
+    . '</div>'
+    . '<video id="chat-call-local-video" autoplay playsinline muted class="hidden absolute bottom-4 right-4 w-32 h-24 rounded-xl border border-border-subtle bg-surface-base object-cover shadow-lg"></video>'
+    . '</div>'
+    . '</div>';
+
+$callDialogFooter = '<div class="flex flex-wrap items-center justify-between gap-2 w-full">'
+    . '<div class="flex flex-wrap items-center gap-2">'
+    . Button::render('Mute', [
+        'id' => 'chat-call-mute-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'icon' => Icon::render('radio', ['size' => 'xs']),
+    ])
+    . Button::render('Camera Off', [
+        'id' => 'chat-call-cam-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'icon' => Icon::render('film', ['size' => 'xs']),
+    ])
+    . Button::render('Share Screen', [
+        'id' => 'chat-call-screen-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'icon' => Icon::render('layers', ['size' => 'xs']),
+    ])
+    . '</div>'
+    . '<div class="flex items-center gap-2">'
+    . Button::render('Dock', [
+        'id' => 'chat-call-minimize-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'icon' => Icon::render('panel-left', ['size' => 'xs']),
+    ])
+    . Button::render('Hang Up', [
+        'id' => 'chat-call-hangup-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'dangerHover' => true,
+        'icon' => Icon::render('x', ['size' => 'xs']),
+    ])
+    . '</div>'
+    . '</div>';
+
+echo Dialog::render([
+    'id' => 'chat-call-dialog',
+    'title' => 'WebRTC Call',
+    'description' => 'Live voice and video call via Cooee signaling',
+    'size' => 'xl',
+    'content' => $callDialogContent,
+    'footer' => $callDialogFooter,
+]);
+
+// Native Dialog for inline attachment previews (images, PDF, audio, video — zero missing JS deps)
+$mediaPreviewContent = '<div class="flex flex-col gap-3 min-w-0">'
+    . '<div class="flex items-center justify-between gap-2 text-xs text-text-secondary">'
+    . '<span id="chat-media-preview-name" class="font-medium text-text-primary truncate"></span>'
+    . '<span id="chat-media-preview-sub" class="shrink-0 tabular-nums text-text-muted"></span>'
+    . '</div>'
+    . '<div class="rounded-3xl border border-border-subtle bg-surface-sunken p-3 flex items-center justify-center overflow-hidden">'
+    . '<img id="chat-media-preview-img" src="" alt="" class="hidden max-h-[72vh] w-auto max-w-full rounded-xl object-contain">'
+    . '<video id="chat-media-preview-video" controls class="hidden max-h-[72vh] w-full rounded-xl bg-surface-base"></video>'
+    . '<audio id="chat-media-preview-audio" controls class="hidden w-full"></audio>'
+    . '<iframe id="chat-media-preview-pdf" src="about:blank" title="Document preview" class="hidden w-full h-[72vh] border-0 rounded-xl bg-surface-base"></iframe>'
+    . '</div>'
+    . '</div>';
+
+$mediaPreviewFooter = Button::render('Download', [
+    'id' => 'chat-media-preview-download',
+    'href' => '#',
+    'variant' => 'secondary',
+    'size' => 'sm',
+    'icon' => Icon::render('external-link', ['size' => 'xs']),
+]);
+
+echo Dialog::render([
+    'id' => 'chat-media-preview-dialog',
+    'title' => 'Attachment Preview',
+    'size' => 'xl',
+    'content' => $mediaPreviewContent,
+    'footer' => $mediaPreviewFooter,
+]);
 ?>
 
 <script nonce="<?= e(csp_nonce()) ?>">
@@ -982,8 +1353,11 @@ if ($isAdmin) {
   const currentUserId = Number(state.currentUserId || 0);
   const isAdmin = Boolean(state.isAdmin);
   const activeThreadId = Number(state.activeThreadId || 0);
+  const hasCallPrivilege = Boolean(state.hasCallPrivilege);
   const canCall = Boolean(state.canCall);
+  const cooeeConfigured = Boolean(state.cooeeConfigured);
   const autoStartCall = String(state.autoStartCall || '');
+  const attachmentMaxBytes = Number(state.attachmentMaxBytes || 10485760);
   const quickEmojis = Array.isArray(state.quickEmojis) ? state.quickEmojis : ['👍', '❤️', '😂', '🎉'];
   let lastMessageId = Number(state.lastMessageId || 0);
 
@@ -998,6 +1372,13 @@ if ($isAdmin) {
   const composerReplyInput = document.getElementById('chat-composer-reply-to');
   const composerSubmit = document.getElementById('chat-composer-submit');
   const composerError = document.getElementById('chat-composer-error');
+  const attachToggleBtn = document.getElementById('chat-attach-toggle-btn');
+  const attachmentPanel = document.getElementById('chat-attachment-panel');
+  const attachmentInput = document.getElementById('chat-attachment-input');
+  const attachmentSelected = document.getElementById('chat-attachment-selected');
+  const attachmentSelectedName = document.getElementById('chat-attachment-selected-name');
+  const attachmentSelectedSize = document.getElementById('chat-attachment-selected-size');
+  const attachmentClearBtn = document.getElementById('chat-attachment-clear-btn');
   const refreshBtn = document.getElementById('chat-refresh-btn');
 
   const replyPreviewEl = document.getElementById('chat-reply-preview');
@@ -1015,8 +1396,38 @@ if ($isAdmin) {
 
   const callBanner = document.getElementById('chat-active-call-banner');
   const callLabelEl = document.getElementById('chat-active-call-label');
+  const callTimerEl = document.getElementById('chat-active-call-timer');
+  const callStatusEl = document.getElementById('chat-active-call-status');
   const callRoomEl = document.getElementById('chat-active-call-room');
+  const openCallDialogBtn = document.getElementById('chat-open-call-dialog-btn');
+  const dockMuteBtn = document.getElementById('chat-dock-mute-btn');
   const endCallBtn = document.getElementById('chat-end-call-btn');
+
+  const unconfiguredNotice = document.getElementById('chat-call-unconfigured-notice');
+  const unconfiguredDismissBtn = document.getElementById('chat-call-notice-dismiss');
+
+  const incomingBanner = document.getElementById('chat-incoming-call-banner');
+  const incomingTitleEl = document.getElementById('chat-incoming-call-title');
+  const incomingAnswerBtn = document.getElementById('chat-incoming-answer-btn');
+  const incomingDeclineBtn = document.getElementById('chat-incoming-decline-btn');
+
+  const callDialog = document.getElementById('chat-call-dialog');
+  const callModalStatus = document.getElementById('chat-call-modal-status');
+  const callModalRoom = document.getElementById('chat-call-modal-room');
+  const callModalMediaBadge = document.getElementById('chat-call-modal-media-badge');
+  const callModalTimer = document.getElementById('chat-call-modal-timer');
+  const callModalNotice = document.getElementById('chat-call-modal-notice');
+  const callRemoteVideo = document.getElementById('chat-call-remote-video');
+  const callRemoteAudio = document.getElementById('chat-call-remote-audio');
+  const callLocalVideo = document.getElementById('chat-call-local-video');
+  const callAudioStage = document.getElementById('chat-call-audio-stage');
+  const callStageTitle = document.getElementById('chat-call-stage-title');
+  const callStageSub = document.getElementById('chat-call-stage-sub');
+  const callMuteBtn = document.getElementById('chat-call-mute-btn');
+  const callCamBtn = document.getElementById('chat-call-cam-btn');
+  const callScreenBtn = document.getElementById('chat-call-screen-btn');
+  const callMinimizeBtn = document.getElementById('chat-call-minimize-btn');
+  const callHangupBtn = document.getElementById('chat-call-hangup-btn');
 
   const newDrawer = document.getElementById('chat-new-drawer');
   const newForm = document.getElementById('chat-new-thread-form');
@@ -1057,6 +1468,197 @@ if ($isAdmin) {
     const clean = String(text || '').replace(/\s+/g, ' ').trim();
     if (clean.length <= maxLen) return clean;
     return clean.slice(0, Math.max(1, maxLen - 3)).trimEnd() + '...';
+  }
+
+  function formatBytes(bytes) {
+    const n = Math.max(0, Number(bytes || 0));
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  }
+
+  const mediaPreviewDialog = document.getElementById('chat-media-preview-dialog');
+  const mediaPreviewName = document.getElementById('chat-media-preview-name');
+  const mediaPreviewSub = document.getElementById('chat-media-preview-sub');
+  const mediaPreviewImg = document.getElementById('chat-media-preview-img');
+  const mediaPreviewVideo = document.getElementById('chat-media-preview-video');
+  const mediaPreviewAudio = document.getElementById('chat-media-preview-audio');
+  const mediaPreviewPdf = document.getElementById('chat-media-preview-pdf');
+  const mediaPreviewDownload = document.getElementById('chat-media-preview-download');
+
+  function resetMediaPreview() {
+    if (mediaPreviewImg) { mediaPreviewImg.classList.add('hidden'); mediaPreviewImg.removeAttribute('src'); }
+    if (mediaPreviewVideo) { mediaPreviewVideo.pause(); mediaPreviewVideo.classList.add('hidden'); mediaPreviewVideo.removeAttribute('src'); }
+    if (mediaPreviewAudio) { mediaPreviewAudio.pause(); mediaPreviewAudio.classList.add('hidden'); mediaPreviewAudio.removeAttribute('src'); }
+    if (mediaPreviewPdf) { mediaPreviewPdf.classList.add('hidden'); mediaPreviewPdf.src = 'about:blank'; }
+  }
+
+  if (mediaPreviewDialog) {
+    mediaPreviewDialog.addEventListener('close', resetMediaPreview);
+  }
+
+  function openMediaPreview(att) {
+    if (!att || !mediaPreviewDialog || typeof mediaPreviewDialog.showModal !== 'function') return false;
+    const inlineUrl = String(att.inline_url || att.url || '');
+    const dlUrl = String(att.url || inlineUrl);
+    const mime = String(att.mime_type || '');
+    const name = String(att.original_name || 'Attachment');
+    let type = String(att.preview_type || '');
+    if (!type) {
+      if (att.is_image) type = 'image';
+      else if (mime.indexOf('video/') === 0) type = 'video';
+      else if (mime.indexOf('audio/') === 0) type = 'audio';
+      else if (mime === 'application/pdf') type = 'pdf';
+      else return false;
+    }
+
+    resetMediaPreview();
+    if (mediaPreviewName) mediaPreviewName.textContent = name;
+    if (mediaPreviewSub) mediaPreviewSub.textContent = att.subtitle ? String(att.subtitle) : formatBytes(att.file_size);
+    if (mediaPreviewDownload) mediaPreviewDownload.setAttribute('href', dlUrl);
+
+    if (type === 'image' && mediaPreviewImg) {
+      mediaPreviewImg.src = inlineUrl;
+      mediaPreviewImg.alt = name;
+      mediaPreviewImg.classList.remove('hidden');
+    } else if (type === 'video' && mediaPreviewVideo) {
+      mediaPreviewVideo.src = inlineUrl;
+      mediaPreviewVideo.classList.remove('hidden');
+    } else if (type === 'audio' && mediaPreviewAudio) {
+      mediaPreviewAudio.src = inlineUrl;
+      mediaPreviewAudio.classList.remove('hidden');
+    } else if (type === 'pdf' && mediaPreviewPdf) {
+      mediaPreviewPdf.src = inlineUrl;
+      mediaPreviewPdf.classList.remove('hidden');
+    } else {
+      return false;
+    }
+
+    mediaPreviewDialog.showModal();
+    return true;
+  }
+
+  root.addEventListener('click', function (ev) {
+    const trigger = ev.target.closest('[data-chat-preview-trigger="true"]');
+    if (!trigger) return;
+    const opened = openMediaPreview({
+      inline_url: trigger.getAttribute('data-chat-preview-src') || '',
+      url: trigger.getAttribute('data-chat-preview-dl') || '',
+      original_name: trigger.getAttribute('data-chat-preview-title') || 'Attachment',
+      subtitle: trigger.getAttribute('data-chat-preview-sub') || '',
+      preview_type: trigger.getAttribute('data-chat-preview-type') || 'image',
+    });
+    if (opened) ev.preventDefault();
+  });
+
+  function buildAttachmentsBlock(msgId, attachments) {
+    if (!Array.isArray(attachments) || attachments.length === 0) return null;
+    const wrap = document.createElement('div');
+    wrap.className = 'mt-2 flex flex-col gap-2';
+    wrap.setAttribute('data-message-attachments', String(msgId));
+
+    attachments.forEach(function (att) {
+      if (!att || !att.id) return;
+      const attId = Number(att.id);
+      const name = String(att.original_name || 'attachment');
+      const mime = String(att.mime_type || 'application/octet-stream');
+      const sizeText = formatBytes(att.file_size);
+      const dlUrl = String(att.url || ('/api/chat/attachments/' + attId));
+      const inlineUrl = String(att.inline_url || (dlUrl + '?inline=1'));
+
+      if (att.is_image) {
+        const box = document.createElement('div');
+        box.className = 'flex flex-col gap-1.5';
+        box.setAttribute('data-attachment-id', String(attId));
+
+        const link = document.createElement('a');
+        link.href = inlineUrl;
+        link.className = 'block w-fit max-w-full rounded-xl overflow-hidden border border-border-subtle bg-surface-base hover:border-accent-border transition-colors';
+        link.addEventListener('click', function (ev) {
+          if (openMediaPreview(att)) ev.preventDefault();
+        });
+
+        const img = document.createElement('img');
+        img.src = inlineUrl;
+        img.alt = name;
+        img.loading = 'lazy';
+        img.className = 'max-h-64 max-w-full object-contain block';
+        link.appendChild(img);
+        box.appendChild(link);
+
+        const metaRow = document.createElement('div');
+        metaRow.className = 'flex items-center gap-2 text-xs text-text-muted';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'truncate';
+        nameEl.textContent = name;
+        const sizeEl = document.createElement('span');
+        sizeEl.className = 'shrink-0 tabular-nums';
+        sizeEl.textContent = sizeText;
+        const dlLink = document.createElement('a');
+        dlLink.href = dlUrl;
+        dlLink.className = 'inline-flex items-center gap-1 text-text-secondary hover:text-text-primary shrink-0';
+        dlLink.appendChild(cloneTemplateIcon('chat-ext-icon-tpl', ''));
+        const dlSpan = document.createElement('span');
+        dlSpan.textContent = 'Download';
+        dlLink.appendChild(dlSpan);
+
+        metaRow.appendChild(nameEl);
+        metaRow.appendChild(sizeEl);
+        metaRow.appendChild(dlLink);
+        box.appendChild(metaRow);
+        wrap.appendChild(box);
+      } else {
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface-raised px-3 py-2';
+        row.setAttribute('data-attachment-id', String(attId));
+
+        const left = document.createElement('div');
+        left.className = 'flex items-center gap-2.5 min-w-0';
+        left.appendChild(cloneTemplateIcon(mime.indexOf('video/') === 0 ? 'chat-video-icon-tpl' : 'chat-file-icon-tpl', ''));
+        const textBox = document.createElement('div');
+        textBox.className = 'min-w-0';
+        const nameP = document.createElement('p');
+        nameP.className = 'text-xs font-medium text-text-primary truncate';
+        nameP.textContent = name;
+        const sizeP = document.createElement('p');
+        sizeP.className = 'text-xs text-text-muted tabular-nums';
+        sizeP.textContent = sizeText;
+        textBox.appendChild(nameP);
+        textBox.appendChild(sizeP);
+        left.appendChild(textBox);
+        row.appendChild(left);
+
+        const right = document.createElement('div');
+        right.className = 'flex items-center gap-1.5 shrink-0';
+        if (att.inline_previewable && (mime.indexOf('video/') === 0 || mime.indexOf('audio/') === 0 || mime === 'application/pdf')) {
+          const prevBtn = document.createElement('button');
+          prevBtn.type = 'button';
+          prevBtn.className = 'inline-flex items-center gap-1 h-7 px-2.5 rounded-xl text-xs font-medium bg-accent-container text-on-accent-container border border-accent-border cursor-pointer';
+          prevBtn.appendChild(cloneTemplateIcon('chat-eye-icon-tpl', ''));
+          const prevLbl = document.createElement('span');
+          prevLbl.textContent = 'Preview';
+          prevBtn.appendChild(prevLbl);
+          prevBtn.addEventListener('click', function () {
+            openMediaPreview(att);
+          });
+          right.appendChild(prevBtn);
+        }
+
+        const dlA = document.createElement('a');
+        dlA.href = dlUrl;
+        dlA.className = 'inline-flex items-center gap-1 h-7 px-2.5 rounded-xl text-xs font-medium bg-surface-elevated text-text-secondary hover:text-text-primary border border-border-subtle';
+        dlA.appendChild(cloneTemplateIcon('chat-ext-icon-tpl', ''));
+        const dlLbl = document.createElement('span');
+        dlLbl.textContent = 'Download';
+        dlA.appendChild(dlLbl);
+        right.appendChild(dlA);
+
+        row.appendChild(right);
+        wrap.appendChild(row);
+      }
+    });
+
+    return wrap;
   }
 
   async function apiRequest(url, method, payload) {
@@ -1175,7 +1777,7 @@ if ($isAdmin) {
     const link = document.createElement('a');
     link.href = '#chat-msg-' + String(replyTo.id);
     link.setAttribute('data-jump-message-id', String(replyTo.id));
-    link.className = 'block w-full text-left border-l-2 border-accent-border bg-surface-raised/70 hover:bg-surface-raised rounded-r-xl px-2.5 py-1.5 mb-2 transition-colors cursor-pointer';
+    link.className = 'block w-full text-left border-l-2 border-accent-border bg-surface-raised hover:bg-surface-elevated rounded-r-xl px-2.5 py-1.5 mb-2 transition-colors cursor-pointer';
 
     const senderDiv = document.createElement('div');
     senderDiv.className = 'text-xs font-semibold text-text-secondary truncate';
@@ -1248,7 +1850,7 @@ if ($isAdmin) {
     const card = document.createElement('div');
     card.setAttribute('data-message-card', String(msgId));
     card.className = 'w-full max-w-2xl rounded-xl border px-3.5 py-2.5 transition-colors '
-      + (isMine ? 'bg-accent-container/30 border-accent-border/60 ml-auto' : 'bg-surface-sunken border-border-subtle mr-auto');
+      + (isMine ? 'bg-accent-container/40 border-accent-border ml-auto' : 'bg-surface-sunken border-border-subtle mr-auto');
 
     const header = document.createElement('div');
     header.className = 'flex items-center justify-between gap-3 mb-1';
@@ -1309,7 +1911,7 @@ if ($isAdmin) {
         delBtn.setAttribute('data-delete-ajax', String(msgId));
         delBtn.setAttribute('aria-label', 'Delete message');
         delBtn.setAttribute('data-tooltip', 'Delete message');
-        delBtn.className = 'inline-flex items-center justify-center h-8 w-8 rounded-xl text-text-secondary hover:text-status-danger hover:bg-surface-elevated cursor-pointer transition-colors shrink-0';
+        delBtn.className = 'inline-flex items-center justify-center h-8 w-8 rounded-xl text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer transition-colors shrink-0';
         delBtn.appendChild(cloneTemplateIcon('chat-trash-icon-tpl', 'Delete'));
         actions.appendChild(delBtn);
       }
@@ -1324,12 +1926,19 @@ if ($isAdmin) {
       card.appendChild(quoted);
     }
 
-    const bodyP = document.createElement('p');
-    bodyP.className = 'text-sm text-text-primary whitespace-pre-wrap break-words leading-relaxed';
-    bodyP.setAttribute('data-message-body', String(msgId));
-    bodyP.setAttribute('data-raw-body', msgBody);
-    bodyP.textContent = msgBody;
-    card.appendChild(bodyP);
+    if (msgBody) {
+      const bodyP = document.createElement('p');
+      bodyP.className = 'text-sm text-text-primary whitespace-pre-wrap break-words leading-relaxed';
+      bodyP.setAttribute('data-message-body', String(msgId));
+      bodyP.setAttribute('data-raw-body', msgBody);
+      bodyP.textContent = msgBody;
+      card.appendChild(bodyP);
+    }
+
+    const attBlock = buildAttachmentsBlock(msgId, msg.attachments || []);
+    if (attBlock) {
+      card.appendChild(attBlock);
+    }
 
     if (msgId > 0) {
       const reactBar = document.createElement('div');
@@ -1358,7 +1967,8 @@ if ($isAdmin) {
       if (emptyEl) emptyEl.remove();
       timelineEl.appendChild(buildMessageNode(msg));
       if (msgId > lastMessageId) lastMessageId = msgId;
-      updateThreadPreview(activeThreadId, String(msg.body || ''), msg.created_at);
+      const previewStr = String(msg.body || '').trim() || (Array.isArray(msg.attachments) && msg.attachments.length > 0 ? '[Attachment]' : '');
+      updateThreadPreview(activeThreadId, previewStr, msg.created_at);
       added = true;
     });
 
@@ -1371,16 +1981,456 @@ if ($isAdmin) {
     return added;
   }
 
+  // -------------------------------------------------------------------------
+  // Live Generic Cooee WebRTC Call Client (RTCPeerConnection + WS Signaling)
+  // -------------------------------------------------------------------------
+  const callClient = {
+    callId: 0,
+    threadId: 0,
+    callType: 'audio',
+    room: '',
+    signaling: null,
+    ws: null,
+    pc: null,
+    localStream: null,
+    screenStream: null,
+    remoteStream: null,
+    remoteDescSet: false,
+    pendingIce: [],
+    isMuted: false,
+    isCameraOff: false,
+    isScreenSharing: false,
+    startedMs: 0,
+    timerHandle: null,
+  };
+
+  function formatDuration(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+  }
+
+  function updateCallStatusText(statusText, noticeText) {
+    if (callStatusEl) callStatusEl.textContent = statusText || '';
+    if (callModalStatus) callModalStatus.textContent = statusText || 'Active';
+    if (callStageSub && statusText) callStageSub.textContent = statusText;
+    if (callModalNotice) {
+      if (noticeText) {
+        callModalNotice.textContent = noticeText;
+        callModalNotice.classList.remove('hidden');
+      } else {
+        callModalNotice.textContent = '';
+        callModalNotice.classList.add('hidden');
+      }
+    }
+  }
+
+  function startCallTimer() {
+    stopCallTimer();
+    callClient.startedMs = Date.now();
+    const tick = function () {
+      const elapsed = (Date.now() - callClient.startedMs) / 1000;
+      const formatted = formatDuration(elapsed);
+      if (callTimerEl) callTimerEl.textContent = formatted;
+      if (callModalTimer) callModalTimer.textContent = formatted;
+    };
+    tick();
+    callClient.timerHandle = setInterval(tick, 1000);
+  }
+
+  function stopCallTimer() {
+    if (callClient.timerHandle) {
+      clearInterval(callClient.timerHandle);
+      callClient.timerHandle = null;
+    }
+    if (callTimerEl) callTimerEl.textContent = '00:00';
+    if (callModalTimer) callModalTimer.textContent = '00:00';
+  }
+
+  function updateCallControlLabels() {
+    if (callMuteBtn) {
+      callMuteBtn.textContent = callClient.isMuted ? 'Unmute' : 'Mute';
+      callMuteBtn.setAttribute('aria-pressed', callClient.isMuted ? 'true' : 'false');
+    }
+    if (dockMuteBtn) {
+      dockMuteBtn.textContent = callClient.isMuted ? 'Unmute' : 'Mute';
+    }
+    if (callCamBtn) {
+      callCamBtn.textContent = callClient.isCameraOff ? 'Camera On' : 'Camera Off';
+      callCamBtn.setAttribute('aria-pressed', callClient.isCameraOff ? 'true' : 'false');
+    }
+    if (callScreenBtn) {
+      callScreenBtn.textContent = callClient.isScreenSharing ? 'Stop Share' : 'Share Screen';
+      callScreenBtn.setAttribute('aria-pressed', callClient.isScreenSharing ? 'true' : 'false');
+    }
+  }
+
+  function stopMediaTracks(stream) {
+    if (!stream || typeof stream.getTracks !== 'function') return;
+    stream.getTracks().forEach(function (t) {
+      try { t.stop(); } catch (_err) {}
+    });
+  }
+
+  function teardownCallSession(closeDialog) {
+    stopCallTimer();
+    if (callClient.ws) {
+      try {
+        if (callClient.ws.readyState === WebSocket.OPEN && callClient.room) {
+          callClient.ws.send(JSON.stringify({ type: 'leave', room: callClient.room, user_id: currentUserId }));
+        }
+        callClient.ws.close();
+      } catch (_err) {}
+      callClient.ws = null;
+    }
+    if (callClient.pc) {
+      try { callClient.pc.close(); } catch (_err) {}
+      callClient.pc = null;
+    }
+    stopMediaTracks(callClient.screenStream);
+    stopMediaTracks(callClient.localStream);
+    callClient.screenStream = null;
+    callClient.localStream = null;
+    callClient.remoteStream = null;
+    callClient.remoteDescSet = false;
+    callClient.pendingIce = [];
+    callClient.callId = 0;
+    callClient.room = '';
+    callClient.signaling = null;
+    callClient.isMuted = false;
+    callClient.isCameraOff = false;
+    callClient.isScreenSharing = false;
+    if (callLocalVideo) {
+      callLocalVideo.srcObject = null;
+      callLocalVideo.classList.add('hidden');
+    }
+    if (callRemoteVideo) {
+      callRemoteVideo.srcObject = null;
+      callRemoteVideo.classList.add('hidden');
+    }
+    if (callRemoteAudio) callRemoteAudio.srcObject = null;
+    if (callAudioStage) callAudioStage.classList.remove('hidden');
+    updateCallControlLabels();
+    if (closeDialog && callDialog && callDialog.open) {
+      try { callDialog.close(); } catch (_err) {}
+    }
+  }
+
+  function sendSignalMessage(payload) {
+    if (!callClient.ws || callClient.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      callClient.ws.send(JSON.stringify(Object.assign({
+        room: callClient.room,
+        user_id: currentUserId,
+      }, payload)));
+    } catch (_err) {}
+  }
+
+  async function flushPendingIce() {
+    if (!callClient.pc || !callClient.remoteDescSet) return;
+    while (callClient.pendingIce.length > 0) {
+      const cand = callClient.pendingIce.shift();
+      try {
+        await callClient.pc.addIceCandidate(cand);
+      } catch (_err) {}
+    }
+  }
+
+  async function startWebRtcSession(callInfo, signaling, openModal) {
+    if (!callInfo || !callInfo.id) return;
+    teardownCallSession(false);
+
+    callClient.callId = Number(callInfo.id);
+    callClient.threadId = Number(callInfo.thread_id || activeThreadId);
+    callClient.callType = String(callInfo.call_type || 'audio') === 'video' ? 'video' : 'audio';
+    callClient.signaling = signaling || {};
+    callClient.room = String((signaling && signaling.room) || ('chat-thread-' + callClient.threadId + '-call-' + callClient.callId));
+    callClient.isCameraOff = callClient.callType !== 'video';
+
+    syncActiveCall(callInfo, signaling);
+    if (callModalRoom) callModalRoom.textContent = callClient.room;
+    if (callModalMediaBadge) callModalMediaBadge.textContent = callClient.callType === 'video' ? 'Video Call' : 'Audio Call';
+    if (callStageTitle) callStageTitle.textContent = callClient.callType === 'video' ? 'Video Call' : 'Voice Call';
+    updateCallControlLabels();
+    startCallTimer();
+
+    if (openModal && callDialog && !callDialog.open && typeof callDialog.showModal === 'function') {
+      callDialog.showModal();
+    }
+
+    const wsUrl = signaling && signaling.ws_url ? String(signaling.ws_url) : '';
+    if (!wsUrl) {
+      updateCallStatusText('Signaling not configured', 'Configure a Cooee WebSocket URL in Chat Settings to connect live peer audio/video.');
+      return;
+    }
+
+    updateCallStatusText('Requesting media...', '');
+
+    // 1. Acquire local microphone (and camera for video calls) gracefully
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+      try {
+        callClient.localStream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: callClient.callType === 'video',
+        });
+        if (callLocalVideo && callClient.callType === 'video' && callClient.localStream.getVideoTracks().length > 0) {
+          callLocalVideo.srcObject = callClient.localStream;
+          callLocalVideo.classList.remove('hidden');
+        }
+      } catch (_mediaErr) {
+        updateCallStatusText('Connecting (no local media)', 'Microphone/camera permission unavailable; joining in listen-only mode.');
+      }
+    } else {
+      updateCallStatusText('Connecting (browser media unavailable)', 'WebRTC media devices require a secure HTTPS context.');
+    }
+
+    // 2. Initialize RTCPeerConnection with configured STUN/TURN ICE servers
+    const iceServers = Array.isArray(signaling && signaling.ice_servers) ? signaling.ice_servers : [];
+    if (typeof window.RTCPeerConnection === 'function') {
+      const pc = new window.RTCPeerConnection({ iceServers: iceServers });
+      callClient.pc = pc;
+      callClient.remoteStream = new MediaStream();
+
+      if (callClient.localStream) {
+        callClient.localStream.getTracks().forEach(function (track) {
+          pc.addTrack(track, callClient.localStream);
+        });
+      }
+
+      pc.ontrack = function (ev) {
+        const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : callClient.remoteStream;
+        if (ev.streams && ev.streams[0]) {
+          callClient.remoteStream = ev.streams[0];
+        } else if (callClient.remoteStream && ev.track) {
+          callClient.remoteStream.addTrack(ev.track);
+        }
+        if (ev.track && ev.track.kind === 'video' && callRemoteVideo) {
+          callRemoteVideo.srcObject = stream;
+          callRemoteVideo.classList.remove('hidden');
+          if (callAudioStage) callAudioStage.classList.add('hidden');
+        } else if (callRemoteAudio) {
+          callRemoteAudio.srcObject = stream;
+        }
+      };
+
+      pc.onicecandidate = function (ev) {
+        if (ev.candidate) {
+          sendSignalMessage({ type: 'ice', candidate: ev.candidate });
+        }
+      };
+
+      pc.onconnectionstatechange = function () {
+        const st = pc.connectionState;
+        if (st === 'connected') {
+          updateCallStatusText('Connected', '');
+        } else if (st === 'connecting') {
+          updateCallStatusText('Connecting...', '');
+        } else if (st === 'disconnected') {
+          updateCallStatusText('Reconnecting...', 'Peer connection interrupted; attempting recovery.');
+        } else if (st === 'failed') {
+          updateCallStatusText('Connection failed', 'Unable to reach peer. Verify STUN/TURN relay settings.');
+        }
+      };
+    }
+
+    // 3. Connect WebSocket signaling channel
+    try {
+      const sep = wsUrl.indexOf('?') === -1 ? '?' : '&';
+      const ticket = signaling && signaling.ticket ? encodeURIComponent(String(signaling.ticket)) : '';
+      const fullWs = wsUrl + sep + 'room=' + encodeURIComponent(callClient.room) + (ticket ? ('&ticket=' + ticket) : '');
+      const ws = new WebSocket(fullWs);
+      callClient.ws = ws;
+
+      ws.onopen = function () {
+        updateCallStatusText('Ringing — waiting for peer...', '');
+        sendSignalMessage({
+          type: 'join',
+          ticket: signaling && signaling.ticket ? String(signaling.ticket) : null,
+          call_type: callClient.callType,
+        });
+      };
+
+      ws.onmessage = async function (ev) {
+        let msg = null;
+        try {
+          msg = JSON.parse(String(ev.data || '{}'));
+        } catch (_err) {
+          return;
+        }
+        if (!msg || !msg.type || !callClient.pc) return;
+
+        if (msg.type === 'peer_joined' || msg.type === 'ready') {
+          try {
+            const offer = await callClient.pc.createOffer();
+            await callClient.pc.setLocalDescription(offer);
+            sendSignalMessage({ type: 'offer', sdp: offer });
+            updateCallStatusText('Negotiating...', '');
+          } catch (_err) {}
+        } else if (msg.type === 'offer' && msg.sdp) {
+          try {
+            await callClient.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+            callClient.remoteDescSet = true;
+            await flushPendingIce();
+            const answer = await callClient.pc.createAnswer();
+            await callClient.pc.setLocalDescription(answer);
+            sendSignalMessage({ type: 'answer', sdp: answer });
+            updateCallStatusText('Connected', '');
+          } catch (_err) {}
+        } else if (msg.type === 'answer' && msg.sdp) {
+          try {
+            await callClient.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+            callClient.remoteDescSet = true;
+            await flushPendingIce();
+            updateCallStatusText('Connected', '');
+          } catch (_err) {}
+        } else if (msg.type === 'ice' && msg.candidate) {
+          try {
+            const cand = new RTCIceCandidate(msg.candidate);
+            if (callClient.remoteDescSet) {
+              await callClient.pc.addIceCandidate(cand);
+            } else {
+              callClient.pendingIce.push(cand);
+            }
+          } catch (_err) {}
+        } else if (msg.type === 'leave' || msg.type === 'hangup') {
+          updateCallStatusText('Participant left the call', '');
+        }
+      };
+
+      ws.onerror = function () {
+        updateCallStatusText('Signaling unreachable', 'Could not connect to the configured WebSocket signaling server.');
+      };
+
+      ws.onclose = function () {
+        if (callClient.callId > 0 && callClient.pc && callClient.pc.connectionState !== 'connected') {
+          updateCallStatusText('Signaling disconnected', '');
+        }
+      };
+    } catch (_wsErr) {
+      updateCallStatusText('Signaling unavailable', 'Invalid or unreachable WebSocket signaling URL.');
+    }
+  }
+
+  function toggleCallMute() {
+    callClient.isMuted = !callClient.isMuted;
+    if (callClient.localStream) {
+      callClient.localStream.getAudioTracks().forEach(function (t) {
+        t.enabled = !callClient.isMuted;
+      });
+    }
+    updateCallControlLabels();
+  }
+
+  async function toggleCallCamera() {
+    if (!callClient.localStream) {
+      notify('No local media stream active.', 'info');
+      return;
+    }
+    const existing = callClient.localStream.getVideoTracks();
+    if (existing.length > 0) {
+      callClient.isCameraOff = !callClient.isCameraOff;
+      existing.forEach(function (t) {
+        t.enabled = !callClient.isCameraOff;
+      });
+      if (callLocalVideo) callLocalVideo.classList.toggle('hidden', callClient.isCameraOff);
+      updateCallControlLabels();
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      notify('Camera unavailable in this browser context.', 'info');
+      return;
+    }
+    try {
+      const camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+      const vTrack = camStream.getVideoTracks()[0];
+      if (vTrack) {
+        callClient.localStream.addTrack(vTrack);
+        if (callClient.pc) callClient.pc.addTrack(vTrack, callClient.localStream);
+        if (callLocalVideo) {
+          callLocalVideo.srcObject = callClient.localStream;
+          callLocalVideo.classList.remove('hidden');
+        }
+        callClient.isCameraOff = false;
+        updateCallControlLabels();
+      }
+    } catch (_err) {
+      notify('Unable to enable camera.', 'error');
+    }
+  }
+
+  async function toggleScreenShare() {
+    if (callClient.isScreenSharing) {
+      stopMediaTracks(callClient.screenStream);
+      callClient.screenStream = null;
+      callClient.isScreenSharing = false;
+      const camTrack = callClient.localStream ? callClient.localStream.getVideoTracks()[0] : null;
+      if (callClient.pc && camTrack) {
+        const sender = callClient.pc.getSenders().find(function (s) { return s.track && s.track.kind === 'video'; });
+        if (sender) await sender.replaceTrack(camTrack);
+      }
+      updateCallControlLabels();
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      notify('Screen sharing is not supported in this browser.', 'info');
+      return;
+    }
+    try {
+      const disp = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      const sTrack = disp.getVideoTracks()[0];
+      if (!sTrack) return;
+      callClient.screenStream = disp;
+      callClient.isScreenSharing = true;
+      if (callClient.pc) {
+        const sender = callClient.pc.getSenders().find(function (s) { return s.track && s.track.kind === 'video'; });
+        if (sender) {
+          await sender.replaceTrack(sTrack);
+        } else {
+          callClient.pc.addTrack(sTrack, disp);
+        }
+      }
+      sTrack.onended = function () {
+        if (callClient.isScreenSharing) toggleScreenShare();
+      };
+      updateCallControlLabels();
+    } catch (_err) {
+      // User cancelled picker
+    }
+  }
+
+  function syncIncomingCall(incoming) {
+    if (!incomingBanner) return;
+    if (!incoming || !incoming.id || Number(incoming.id) === callClient.callId) {
+      incomingBanner.classList.add('hidden');
+      incomingBanner.setAttribute('data-incoming-call-id', '');
+      return;
+    }
+    const callType = String(incoming.call_type || 'audio') === 'video' ? 'Video' : 'Audio';
+    const caller = String(incoming.caller_name || 'Participant');
+    incomingBanner.setAttribute('data-incoming-call-id', String(incoming.id));
+    incomingBanner.setAttribute('data-incoming-call-thread', String(incoming.thread_id || ''));
+    incomingBanner.setAttribute('data-incoming-call-type', String(incoming.call_type || 'audio'));
+    if (incomingTitleEl) {
+      incomingTitleEl.textContent = 'Incoming ' + callType + ' Call from ' + caller;
+    }
+    incomingBanner.classList.remove('hidden');
+  }
+
   function syncActiveCall(callInfo, signaling) {
     if (!callBanner) return;
     if (!callInfo || !callInfo.id) {
       callBanner.classList.add('hidden');
       callBanner.setAttribute('data-active-call-id', '');
+      if (callClient.callId > 0) {
+        teardownCallSession(true);
+      }
       return;
     }
     const callType = String(callInfo.call_type || 'audio');
     const room = (signaling && signaling.room) ? String(signaling.room) : String(callInfo.room_id || '');
     callBanner.setAttribute('data-active-call-id', String(callInfo.id));
+    callBanner.setAttribute('data-active-call-type', callType);
     if (callLabelEl) {
       callLabelEl.textContent = (callType === 'video' ? 'Video' : 'Audio') + ' call active';
     }
@@ -1415,7 +2465,7 @@ if ($isAdmin) {
     textarea.rows = 2;
     textarea.required = true;
     textarea.value = currentBody;
-    textarea.className = 'w-full rounded-xl border border-border-subtle bg-surface-raised px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent-border resize-y';
+    textarea.className = 'w-full rounded-xl border border-border-subtle bg-surface-raised px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-accent resize-y';
 
     const errP = document.createElement('p');
     errP.className = 'hidden text-xs font-medium text-status-danger';
@@ -1682,14 +2732,54 @@ if ($isAdmin) {
         .then(function () {
           lastUnreadByThread[String(activeThreadId)] = 0;
           updateThreadUnreadBadge(activeThreadId, 0);
-          updateDocumentUnreadTitle();
+          if (Object.prototype.hasOwnProperty.call(data, 'incoming_call')) {
+        syncIncomingCall(data.incoming_call);
+      }
+      updateDocumentUnreadTitle();
         })
         .catch(function () {});
     }
   }
   updateDocumentUnreadTitle();
 
-  // 3. Composer AJAX send (with reply_to_id) + Ctrl/Cmd+Enter shortcut.
+  // 3. Attachment picker + Composer AJAX send (text or multipart attachment + reply_to_id).
+  function clearSelectedAttachment() {
+    if (attachmentInput) attachmentInput.value = '';
+    if (attachmentSelected) attachmentSelected.classList.add('hidden');
+    if (attachmentSelectedName) attachmentSelectedName.textContent = '';
+    if (attachmentSelectedSize) attachmentSelectedSize.textContent = '';
+  }
+
+  if (attachToggleBtn && attachmentPanel) {
+    attachToggleBtn.addEventListener('click', function () {
+      const hidden = attachmentPanel.classList.toggle('hidden');
+      attachToggleBtn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+    });
+  }
+
+  if (attachmentInput) {
+    attachmentInput.addEventListener('change', function () {
+      showError(composerError, '');
+      const file = attachmentInput.files && attachmentInput.files[0] ? attachmentInput.files[0] : null;
+      if (!file) {
+        clearSelectedAttachment();
+        return;
+      }
+      if (file.size > attachmentMaxBytes) {
+        showError(composerError, 'Attachment exceeds the ' + formatBytes(attachmentMaxBytes) + ' size limit.');
+        clearSelectedAttachment();
+        return;
+      }
+      if (attachmentSelectedName) attachmentSelectedName.textContent = file.name;
+      if (attachmentSelectedSize) attachmentSelectedSize.textContent = formatBytes(file.size);
+      if (attachmentSelected) attachmentSelected.classList.remove('hidden');
+    });
+  }
+
+  if (attachmentClearBtn) {
+    attachmentClearBtn.addEventListener('click', clearSelectedAttachment);
+  }
+
   if (composerForm && composerInput && activeThreadId > 0) {
     composerInput.addEventListener('keydown', function (ev) {
       if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
@@ -1707,19 +2797,51 @@ if ($isAdmin) {
     composerForm.addEventListener('submit', async function (ev) {
       ev.preventDefault();
       const bodyText = String(composerInput.value || '').trim();
-      if (!bodyText) return;
+      const file = attachmentInput && attachmentInput.files && attachmentInput.files[0] ? attachmentInput.files[0] : null;
+      if (!bodyText && !file) {
+        showError(composerError, 'Write a message or attach a file.');
+        return;
+      }
 
       showError(composerError, '');
       if (composerSubmit) composerSubmit.disabled = true;
 
       const replyId = composerReplyInput && composerReplyInput.value ? Number(composerReplyInput.value) : 0;
-      const payload = { body: bodyText };
-      if (replyId > 0) {
-        payload.reply_to_id = replyId;
-      }
 
       try {
-        const data = await apiRequest('/api/chat/threads/' + activeThreadId + '/messages', 'POST', payload);
+        let data;
+        if (file) {
+          const fd = new FormData();
+          fd.append('csrf_token', csrfToken);
+          fd.append('attachment', file);
+          if (bodyText) fd.append('body', bodyText);
+          if (replyId > 0) fd.append('reply_to_id', String(replyId));
+
+          const resp = await fetch('/api/chat/threads/' + activeThreadId + '/attachments', {
+            method: 'POST',
+            headers: {
+              'Accept': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+              'X-CSRF-Token': csrfToken,
+            },
+            credentials: 'same-origin',
+            body: fd,
+          });
+          data = await resp.json().catch(function () { return {}; });
+          if (!resp.ok || data.ok === false || data.error) {
+            throw new Error(data.error || data.message || ('Upload failed (' + resp.status + ')'));
+          }
+          clearSelectedAttachment();
+          if (attachmentPanel) attachmentPanel.classList.add('hidden');
+          if (attachToggleBtn) attachToggleBtn.setAttribute('aria-expanded', 'false');
+        } else {
+          const payload = { body: bodyText };
+          if (replyId > 0) {
+            payload.reply_to_id = replyId;
+          }
+          data = await apiRequest('/api/chat/threads/' + activeThreadId + '/messages', 'POST', payload);
+        }
+
         composerInput.value = '';
         clearReplyTarget();
         if (data.message) {
@@ -1899,6 +3021,9 @@ if ($isAdmin) {
         }
         lastUnreadByThread[key] = nextUnread;
       });
+      if (Object.prototype.hasOwnProperty.call(data, 'incoming_call')) {
+        syncIncomingCall(data.incoming_call);
+      }
       updateDocumentUnreadTitle();
     } catch (_err) {
       // Quiet background poll; ignore transient network errors.
@@ -1922,19 +3047,57 @@ if ($isAdmin) {
     pollThreads();
   }, 10000);
 
-  // 7. Audio / Video Call start & end handlers (plus Friends deep-link ?start_call=audio|video).
+  // 7. Audio / Video Call start, answer, decline, controls & end handlers (plus ?start_call=audio|video).
   async function initiateCall(callType) {
     if (!activeThreadId) return;
+    if (!cooeeConfigured) {
+      if (unconfiguredNotice) unconfiguredNotice.classList.remove('hidden');
+      notify('Configure a WebRTC signaling URL in Chat Settings to start live calls.', 'info');
+      return;
+    }
     const normalized = callType === 'video' ? 'video' : 'audio';
     try {
       const data = await apiRequest('/api/calls/start', 'POST', {
         thread_id: activeThreadId,
         call_type: normalized,
       });
-      syncActiveCall(data.call || null, data.signaling || null);
+      await startWebRtcSession(data.call || null, data.signaling || null, true);
       notify((normalized === 'video' ? 'Video' : 'Audio') + ' call started.', 'success');
     } catch (err) {
       notify(err.message || 'Unable to start call.', 'error');
+    }
+  }
+
+  async function joinExistingCall(callId) {
+    if (!callId) return;
+    if (!cooeeConfigured) {
+      if (unconfiguredNotice) unconfiguredNotice.classList.remove('hidden');
+      notify('Configure a WebRTC signaling URL in Chat Settings to join live calls.', 'info');
+      return;
+    }
+    try {
+      const data = await apiRequest('/api/calls/' + callId + '/join', 'POST', {});
+      syncIncomingCall(null);
+      await startWebRtcSession(data.call || null, data.signaling || null, true);
+      notify('Joined call.', 'success');
+    } catch (err) {
+      notify(err.message || 'Unable to join call.', 'error');
+    }
+  }
+
+  async function hangupActiveCall() {
+    const callId = callClient.callId || (callBanner ? Number(callBanner.getAttribute('data-active-call-id') || 0) : 0);
+    teardownCallSession(true);
+    if (!callId) {
+      syncActiveCall(null, null);
+      return;
+    }
+    try {
+      await apiRequest('/api/calls/' + callId + '/end', 'POST', {});
+      syncActiveCall(null, null);
+      notify('Call ended.', 'info');
+    } catch (err) {
+      notify(err.message || 'Unable to end call.', 'error');
     }
   }
 
@@ -1948,6 +3111,70 @@ if ($isAdmin) {
     });
   });
 
+  if (!canCall && hasCallPrivilege) {
+    document.querySelectorAll('[data-call-start]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (unconfiguredNotice) unconfiguredNotice.classList.remove('hidden');
+        notify('WebRTC signaling is not configured yet. Open Chat Settings to add a signaling URL.', 'info');
+      });
+    });
+  }
+
+  if (unconfiguredDismissBtn && unconfiguredNotice) {
+    unconfiguredDismissBtn.addEventListener('click', function () {
+      unconfiguredNotice.classList.add('hidden');
+    });
+  }
+
+  if (incomingAnswerBtn && incomingBanner) {
+    incomingAnswerBtn.addEventListener('click', function () {
+      const cid = Number(incomingBanner.getAttribute('data-incoming-call-id') || 0);
+      if (cid > 0) joinExistingCall(cid);
+    });
+  }
+
+  if (incomingDeclineBtn && incomingBanner) {
+    incomingDeclineBtn.addEventListener('click', async function () {
+      const cid = Number(incomingBanner.getAttribute('data-incoming-call-id') || 0);
+      if (!cid) {
+        syncIncomingCall(null);
+        return;
+      }
+      try {
+        await apiRequest('/api/calls/' + cid + '/decline', 'POST', {});
+        syncIncomingCall(null);
+        notify('Call declined.', 'info');
+      } catch (err) {
+        notify(err.message || 'Unable to decline call.', 'error');
+      }
+    });
+  }
+
+  if (openCallDialogBtn) {
+    openCallDialogBtn.addEventListener('click', function () {
+      const activeId = callBanner ? Number(callBanner.getAttribute('data-active-call-id') || 0) : 0;
+      if (callClient.callId === 0 && activeId > 0) {
+        joinExistingCall(activeId);
+        return;
+      }
+      if (callDialog && !callDialog.open && typeof callDialog.showModal === 'function') {
+        callDialog.showModal();
+      }
+    });
+  }
+
+  if (dockMuteBtn) dockMuteBtn.addEventListener('click', toggleCallMute);
+  if (callMuteBtn) callMuteBtn.addEventListener('click', toggleCallMute);
+  if (callCamBtn) callCamBtn.addEventListener('click', toggleCallCamera);
+  if (callScreenBtn) callScreenBtn.addEventListener('click', toggleScreenShare);
+  if (callMinimizeBtn && callDialog) {
+    callMinimizeBtn.addEventListener('click', function () {
+      if (callDialog.open) callDialog.close();
+    });
+  }
+  if (callHangupBtn) callHangupBtn.addEventListener('click', hangupActiveCall);
+  if (endCallBtn) endCallBtn.addEventListener('click', hangupActiveCall);
+
   if (autoStartCall && activeThreadId > 0) {
     if (window.history && typeof window.history.replaceState === 'function') {
       const cleanUrl = '/chat?thread=' + activeThreadId;
@@ -1956,25 +3183,9 @@ if ($isAdmin) {
     if (canCall) {
       initiateCall(autoStartCall);
     } else {
+      if (unconfiguredNotice) unconfiguredNotice.classList.remove('hidden');
       notify('Voice and video calling is not configured or permitted for this account.', 'info');
     }
-  }
-
-  if (endCallBtn && callBanner) {
-    endCallBtn.addEventListener('click', async function () {
-      const callId = Number(callBanner.getAttribute('data-active-call-id') || 0);
-      if (!callId) {
-        syncActiveCall(null, null);
-        return;
-      }
-      try {
-        await apiRequest('/api/calls/' + callId + '/end', 'POST', {});
-        syncActiveCall(null, null);
-        notify('Call ended.', 'info');
-      } catch (err) {
-        notify(err.message || 'Unable to end call.', 'error');
-      }
-    });
   }
 
   // 8. New Conversation Drawer mode toggle + AJAX create.
@@ -2078,12 +3289,14 @@ if ($isAdmin) {
       if (settingsSubmitBtn) settingsSubmitBtn.disabled = true;
 
       const cooeeInput = document.getElementById('chat-setting-cooee-url');
+      const stunUrlInput = document.getElementById('chat-setting-stun-url');
       const turnUrlInput = document.getElementById('chat-setting-turn-url');
       const turnSecretInput = document.getElementById('chat-setting-turn-secret');
 
       try {
         await apiRequest('/admin/chat/settings', 'POST', {
           chat_cooee_url: cooeeInput ? String(cooeeInput.value || '').trim() : '',
+          chat_stun_url: stunUrlInput ? String(stunUrlInput.value || '').trim() : '',
           chat_turn_url: turnUrlInput ? String(turnUrlInput.value || '').trim() : '',
           chat_turn_secret: turnSecretInput ? String(turnSecretInput.value || '') : '',
         });

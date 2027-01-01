@@ -24,7 +24,8 @@ return static function (array $args): int {
         fwrite($stream, "  setup [options]                  Configure Zone ID and encrypted API token\n");
         fwrite($stream, "  test [--json|--ai]               Verify Cloudflare GraphQL API connectivity\n\n");
         fwrite($stream, "Setup options:\n");
-        fwrite($stream, "  --zone-id=<id>                   Cloudflare Zone ID (required unless --clear)\n");
+        fwrite($stream, "  --zones=<id:domain,...>          Comma-separated zone_id:domain entries (multi-zone)\n");
+        fwrite($stream, "  --zone-id=<id>                   Single Cloudflare Zone ID (backward-compatible)\n");
         fwrite($stream, "  --zone-name=<label>              Optional domain or display label\n");
         fwrite($stream, "  --token=<token>                  Cloudflare API token (Zone -> Analytics -> Read)\n");
         fwrite($stream, "  --token-stdin                    Read API token from STDIN\n");
@@ -78,6 +79,7 @@ return static function (array $args): int {
             'source' => $state['source'],
             'zone_id' => $state['zone_id'],
             'zone_name' => $state['zone_name'],
+            'zones' => $state['zones'],
             'has_token' => $state['has_token'],
             'token_mask' => $state['token_mask'],
             'supported_ranges' => CloudflareAnalyticsClient::ALLOWED_RANGES,
@@ -90,11 +92,12 @@ return static function (array $args): int {
 
         if ($format === 'ai') {
             echo sprintf(
-                "@web-analytics cmd=status configured=%d source=%s zone_id=%s zone_name=%s has_token=%d mask=%s\n",
+                "@web-analytics cmd=status configured=%d source=%s zone_id=%s zone_name=%s zones=%d has_token=%d mask=%s\n",
                 $state['configured'] ? 1 : 0,
                 $state['source'],
                 $state['zone_id'] !== '' ? $state['zone_id'] : '-',
                 $state['zone_name'] !== '' ? $state['zone_name'] : '-',
+                count($state['zones']),
                 $state['has_token'] ? 1 : 0,
                 $state['token_mask'] !== '' ? $state['token_mask'] : '-'
             );
@@ -106,6 +109,7 @@ return static function (array $args): int {
         echo '  Source:     ' . $state['source'] . "\n";
         echo '  Zone ID:    ' . ($state['zone_id'] !== '' ? $state['zone_id'] : 'not set') . "\n";
         echo '  Zone Name:  ' . ($state['zone_name'] !== '' ? $state['zone_name'] : 'not set') . "\n";
+        echo '  Zones:      ' . count($state['zones']) . "\n";
         echo '  API Token:  ' . ($state['has_token'] ? 'stored (' . $state['token_mask'] . ')' : 'not set') . "\n";
         if (!$state['configured']) {
             echo "  Next step:  run `walkabout web-analytics setup`\n";
@@ -117,6 +121,7 @@ return static function (array $args): int {
     // 2. setup (interactive or flags)
     // -------------------------------------------------------------------------
     if ($sub === 'setup') {
+        $zonesInput = '';
         $zoneId = '';
         $zoneName = '';
         $token = '';
@@ -130,7 +135,11 @@ return static function (array $args): int {
                 $printUsage(STDOUT);
                 return 0;
             }
-            if (str_starts_with($arg, '--zone-id=')) {
+            if (str_starts_with($arg, '--zones=')) {
+                $zonesInput = trim(substr($arg, strlen('--zones=')));
+            } elseif ($arg === '--zones' && isset($args[$i + 1])) {
+                $zonesInput = trim((string)$args[++$i]);
+            } elseif (str_starts_with($arg, '--zone-id=')) {
                 $zoneId = trim(substr($arg, strlen('--zone-id=')));
             } elseif ($arg === '--zone-id' && isset($args[$i + 1])) {
                 $zoneId = trim((string)$args[++$i]);
@@ -171,7 +180,7 @@ return static function (array $args): int {
         }
 
         $isTty = function_exists('stream_isatty') && @stream_isatty(STDIN);
-        if ($zoneId === '' && $token === '' && !$tokenStdin && $isTty) {
+        if ($zonesInput === '' && $zoneId === '' && $token === '' && !$tokenStdin && $isTty) {
             echo "Cloudflare Web Analytics Setup\n";
             echo "Create a read-only Cloudflare API token with ONLY: Zone -> Analytics -> Read.\n\n";
             $existing = $config->publicState();
@@ -194,14 +203,14 @@ return static function (array $args): int {
             $token = $readPrompt($tokenPrompt, true);
         }
 
-        if ($zoneId === '') {
-            fwrite(STDERR, "Cloudflare Web Analytics setup requires --zone-id and --token (or --token-stdin).\n");
-            fwrite(STDERR, "Example: walkabout web-analytics setup --zone-id=<32-char-id> --zone-name=example.com --token=<token>\n");
+        if ($zonesInput === '' && $zoneId === '') {
+            fwrite(STDERR, "Cloudflare Web Analytics setup requires --zones or --zone-id and --token (or --token-stdin).\n");
+            fwrite(STDERR, "Example: walkabout web-analytics setup --zones=<id1>:example.com,<id2>:docs.example.com --token=<token>\n");
             return 1;
         }
 
         try {
-            $config->save($zoneId, $zoneName, $token !== '' ? $token : null);
+            $config->save($zoneId, $zoneName, $token !== '' ? $token : null, $zonesInput !== '' ? $zonesInput : null);
             $client->invalidateCache();
         } catch (\Throwable $e) {
             fwrite(STDERR, 'Setup failed: ' . $e->getMessage() . "\n");
@@ -210,9 +219,9 @@ return static function (array $args): int {
 
         $saved = $config->publicState();
         echo sprintf(
-            "Saved encrypted Cloudflare Web Analytics configuration for %s (%s).\n",
-            $saved['zone_name'] !== '' ? $saved['zone_name'] : $saved['zone_id'],
-            $saved['zone_id']
+            "Saved encrypted Cloudflare Web Analytics configuration for %d zone(s) (primary: %s).\n",
+            count($saved['zones']),
+            $saved['zone_name'] !== '' ? $saved['zone_name'] : $saved['zone_id']
         );
 
         if ($runTest) {

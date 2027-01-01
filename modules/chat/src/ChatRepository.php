@@ -729,6 +729,119 @@ final class ChatRepository
     }
 
     // -------------------------------------------------------------------------
+    // Attachments
+    // -------------------------------------------------------------------------
+
+    /**
+     * Insert a stored attachment row linked to a chat message.
+     *
+     * @return array<string, mixed>
+     */
+    public function insertAttachment(
+        int $threadId,
+        int $messageId,
+        ?int $uploaderUserId,
+        string $storageFilename,
+        string $originalName,
+        string $mimeType,
+        int $fileSize,
+        bool $isImage
+    ): array {
+        $now = self::utcNow();
+        $db = $this->db();
+        $stmt = $db->prepare(
+            'INSERT INTO chat_attachments
+             (thread_id, message_id, uploader_user_id, storage_filename, original_name, mime_type, file_size, is_image, created_at)
+             VALUES (:tid, :mid, :uid, :sf, :on, :mime, :sz, :img, :ts)'
+        );
+        $stmt->execute([
+            ':tid' => $threadId,
+            ':mid' => $messageId,
+            ':uid' => $uploaderUserId,
+            ':sf' => $storageFilename,
+            ':on' => $originalName,
+            ':mime' => $mimeType,
+            ':sz' => $fileSize,
+            ':img' => $isImage ? 1 : 0,
+            ':ts' => $now,
+        ]);
+        $id = (int)$db->lastInsertId();
+
+        return [
+            'id' => $id,
+            'thread_id' => $threadId,
+            'message_id' => $messageId,
+            'uploader_user_id' => $uploaderUserId,
+            'storage_filename' => $storageFilename,
+            'original_name' => $originalName,
+            'mime_type' => $mimeType,
+            'file_size' => $fileSize,
+            'is_image' => $isImage,
+            'created_at' => $now,
+        ];
+    }
+
+    /**
+     * Find a single attachment row by ID.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function findAttachment(int $attachmentId): ?array
+    {
+        if ($attachmentId <= 0) {
+            return null;
+        }
+        try {
+            $stmt = $this->db()->prepare(
+                'SELECT id, thread_id, message_id, uploader_user_id, storage_filename, original_name, mime_type, file_size, is_image, created_at
+                 FROM chat_attachments
+                 WHERE id = :id
+                 LIMIT 1'
+            );
+            $stmt->execute([':id' => $attachmentId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            return is_array($row) ? self::formatAttachmentRow($row) : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Batch-load attachments grouped by `message_id` (avoids N+1 queries on timeline loads).
+     *
+     * @param list<int> $messageIds
+     * @return array<int, list<array<string, mixed>>>
+     */
+    public function listAttachmentsByMessageIds(array $messageIds): array
+    {
+        $clean = self::uniquePositiveInts($messageIds);
+        if ($clean === []) {
+            return [];
+        }
+
+        try {
+            $placeholders = self::placeholders(count($clean));
+            $stmt = $this->db()->prepare(
+                "SELECT id, thread_id, message_id, uploader_user_id, storage_filename, original_name, mime_type, file_size, is_image, created_at
+                 FROM chat_attachments
+                 WHERE message_id IN ({$placeholders})
+                 ORDER BY id ASC"
+            );
+            $stmt->execute($clean);
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        $out = [];
+        foreach (is_array($rows) ? $rows : [] as $row) {
+            $mid = (int)$row['message_id'];
+            $out[$mid][] = self::formatAttachmentRow($row);
+        }
+        return $out;
+    }
+
+    // -------------------------------------------------------------------------
     // Calls
     // -------------------------------------------------------------------------
 
@@ -798,6 +911,55 @@ final class ChatRepository
         return is_array($row) ? self::formatCallRow($row) : null;
     }
 
+    public function updateCallStatus(int $callId, string $status, bool $markEnded = false): void
+    {
+        if ($markEnded) {
+            $stmt = $this->db()->prepare(
+                'UPDATE chat_calls SET status = :st, ended_at = :ts WHERE id = :id AND ended_at IS NULL'
+            );
+            $stmt->execute([
+                ':st' => $status,
+                ':ts' => self::utcNow(),
+                ':id' => $callId,
+            ]);
+            return;
+        }
+
+        $stmt = $this->db()->prepare(
+            'UPDATE chat_calls SET status = :st WHERE id = :id AND ended_at IS NULL'
+        );
+        $stmt->execute([
+            ':st' => $status,
+            ':id' => $callId,
+        ]);
+    }
+
+    /**
+     * Find the newest ringing incoming call for a user across all threads they belong to.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function findIncomingCallForUser(int $userId): ?array
+    {
+        if ($userId <= 0) {
+            return null;
+        }
+        $stmt = $this->db()->prepare(
+            "SELECT c.id, c.thread_id, c.caller_user_id, c.call_type, c.status, c.started_at, c.ended_at
+             FROM chat_calls c
+             INNER JOIN chat_members m ON m.thread_id = c.thread_id
+             WHERE m.user_id = :uid
+               AND c.caller_user_id <> :uid2
+               AND c.ended_at IS NULL
+               AND c.status = 'ringing'
+             ORDER BY c.id DESC
+             LIMIT 1"
+        );
+        $stmt->execute([':uid' => $userId, ':uid2' => $userId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return is_array($row) ? self::formatCallRow($row) : null;
+    }
+
     public function endCall(int $callId): void
     {
         $stmt = $this->db()->prepare(
@@ -825,6 +987,40 @@ final class ChatRepository
             'id' => (int)($row['id'] ?? 0),
             'username' => $username,
             'display_name' => $display !== '' ? $display : $username,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array{
+     *   id: int,
+     *   thread_id: int,
+     *   message_id: int,
+     *   uploader_user_id: ?int,
+     *   storage_filename: string,
+     *   original_name: string,
+     *   mime_type: string,
+     *   file_size: int,
+     *   is_image: bool,
+     *   created_at: string
+     * }
+     */
+    private static function formatAttachmentRow(array $row): array
+    {
+        $uploader = isset($row['uploader_user_id']) && is_numeric($row['uploader_user_id'])
+            ? (int)$row['uploader_user_id']
+            : null;
+        return [
+            'id' => (int)$row['id'],
+            'thread_id' => (int)$row['thread_id'],
+            'message_id' => (int)$row['message_id'],
+            'uploader_user_id' => $uploader,
+            'storage_filename' => (string)($row['storage_filename'] ?? ''),
+            'original_name' => (string)($row['original_name'] ?? 'attachment'),
+            'mime_type' => (string)($row['mime_type'] ?? 'application/octet-stream'),
+            'file_size' => max(0, (int)($row['file_size'] ?? 0)),
+            'is_image' => !empty($row['is_image']),
+            'created_at' => (string)($row['created_at'] ?? ''),
         ];
     }
 

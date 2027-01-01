@@ -144,7 +144,7 @@ $manifestRaw = file_get_contents($moduleRoot . '/manifest.json');
 $manifest = is_string($manifestRaw) ? json_decode($manifestRaw, true) : null;
 assertTrue(is_array($manifest), 'manifest.json parses as valid JSON');
 assertSame('web-analytics', $manifest['slug'] ?? null, 'manifest slug is web-analytics');
-assertSame('0.2.1', $manifest['version'] ?? null, 'manifest version is 0.2.1');
+assertSame('0.2.2', $manifest['version'] ?? null, 'manifest version is 0.2.2');
 assertSame('stable', $manifest['status'] ?? null, 'manifest status is stable');
 assertSame('WalkaboutExt\\WebAnalytics\\', $manifest['namespace'] ?? null, 'manifest namespace matches');
 assertTrue(
@@ -881,17 +881,27 @@ $viewHtml = (static function (string $viewPath): string {
     $canAdmin = true;
     $configured = true;
     $activeRange = '7d';
+    $activeZone = 'all';
+    $zones = [
+        ['id' => '0123456789abcdef0123456789abcdef', 'name' => 'example.com'],
+        ['id' => 'fedcba9876543210fedcba9876543210', 'name' => 'docs.example.com'],
+    ];
     $csrfToken = 'test-csrf-token';
     $configState = [
         'configured' => true,
         'source' => 'database',
         'zone_id' => '0123456789abcdef0123456789abcdef',
         'zone_name' => 'example.com',
+        'zones' => $zones,
+        'zones_text' => "0123456789abcdef0123456789abcdef:example.com\nfedcba9876543210fedcba9876543210:docs.example.com",
         'has_token' => true,
         'token_mask' => '****7890',
     ];
     $summary = [
         'cached' => false,
+        'zone_id' => 'all',
+        'zone_name' => 'All Zones (2)',
+        'zone_count' => 2,
         'totals' => [
             'requests' => 2700,
             'cached_requests' => 2000,
@@ -905,6 +915,10 @@ $viewHtml = (static function (string $viewPath): string {
         'status_buckets' => ['2xx' => 2500, '3xx' => 100, '4xx' => 90, '5xx' => 10],
         'top_paths' => [
             ['path' => '/docs/getting-started-with-a-very-long-url-segment', 'requests' => 1200, 'share_pct' => 44.4, 'bytes' => 10485760],
+        ],
+        'top_referrers' => [
+            ['host' => 'search.example.org', 'requests' => 640, 'share_pct' => 72.7],
+            ['host' => 'news.example.net', 'requests' => 240, 'share_pct' => 27.3],
         ],
         'top_countries' => [
             ['country' => 'US', 'requests' => 1800, 'share_pct' => 66.7, 'threats' => 5],
@@ -928,6 +942,13 @@ $viewHtml = (static function (string $viewPath): string {
 
 assertTrue(str_contains($viewHtml, 'data-chart-container'), 'rendered view includes Chart::render container');
 assertTrue(str_contains($viewHtml, 'id="wa-traffic-chart"'), 'rendered view includes timeseries chart id');
+assertTrue(str_contains($viewHtml, 'id="wa-zone-picker"'), 'rendered view includes multi-zone Combobox id');
+assertTrue(str_contains($viewHtml, 'data-combobox'), 'rendered view renders Walkabout Combobox component');
+assertTrue(str_contains($viewHtml, 'All Zones (2)'), 'rendered view includes All Zones option when >1 zone configured');
+assertTrue(str_contains($viewHtml, 'docs.example.com'), 'rendered view includes secondary zone option in Combobox');
+assertTrue(str_contains($viewHtml, 'data-active-zone="all"'), 'rendered view persists active zone attribute');
+assertTrue(str_contains($viewHtml, '2 zones aggregated'), 'rendered view displays aggregated zone count chip');
+assertTrue(str_contains($viewHtml, 'search.example.org'), 'rendered view displays top referrer host');
 assertTrue(str_contains($viewHtml, '/assets/icons/flags/US.svg'), 'rendered view renders Flag::render for US');
 assertTrue(str_contains($viewHtml, 'United States'), 'rendered view renders full country name for US');
 assertTrue(str_contains($viewHtml, 'Australia'), 'rendered view renders full country name for AU');
@@ -941,6 +962,293 @@ assertTrue(str_contains($viewHtml, 'whitespace-normal'), 'rendered view allows w
 $viewSrc = (string)file_get_contents($moduleRoot . '/views/index.phtml');
 assertTrue(!preg_match('/\bon[a-z]+\s*=/i', $viewSrc), 'views/index.phtml has zero inline event handlers');
 assertTrue(!preg_match('/\bstyle\s*=/i', $viewSrc), 'views/index.phtml has zero inline style attributes');
+
+// -------------------------------------------------------------------------
+// 10. Multi-Zone Parsing, Backward-Compatible Fallback, Combobox & Aggregation
+// -------------------------------------------------------------------------
+
+// 10a. parseZonesInput handles comma-separated, newline-separated, bare IDs, and deduplication
+$parsedComma = AnalyticsConfig::parseZonesInput(
+    '0123456789abcdef0123456789abcdef:Example.COM, fedcba9876543210fedcba9876543210:docs.example.com'
+);
+assertSame(2, count($parsedComma), 'parseZonesInput parses comma-separated zone_id:domain entries');
+assertSame('0123456789abcdef0123456789abcdef', $parsedComma[0]['id'], 'first parsed zone id matches');
+assertSame('example.com', $parsedComma[0]['name'], 'first parsed zone name normalized lowercase');
+assertSame('fedcba9876543210fedcba9876543210', $parsedComma[1]['id'], 'second parsed zone id matches');
+assertSame('docs.example.com', $parsedComma[1]['name'], 'second parsed zone name matches');
+
+$parsedNewline = AnalyticsConfig::parseZonesInput(
+    "0123456789abcdef0123456789abcdef\n0123456789abcdef0123456789abcdef:main.example.com\n11112222333344445555666677778888:api.example.com"
+);
+assertSame(2, count($parsedNewline), 'parseZonesInput deduplicates repeated zone IDs');
+assertSame('main.example.com', $parsedNewline[0]['name'], 'parseZonesInput updates bare zone name on duplicate with domain');
+assertSame('api.example.com', $parsedNewline[1]['name'], 'parseZonesInput parses newline-separated second zone');
+
+assertThrows(
+    static fn () => AnalyticsConfig::parseZonesInput('   '),
+    InvalidArgumentException::class,
+    'parseZonesInput rejects empty input'
+);
+assertThrows(
+    static fn () => AnalyticsConfig::parseZonesInput('bad!:example.com'),
+    InvalidArgumentException::class,
+    'parseZonesInput rejects malformed zone id'
+);
+
+// 10b. Backward-compatible single-zone DB setting (without web_analytics_zones)
+$legacyStore = [
+    AnalyticsConfig::SETTING_ZONE_ID => 'aaaa1111bbbb2222cccc3333dddd4444',
+    AnalyticsConfig::SETTING_ZONE_NAME => 'legacy-single.example.com',
+    AnalyticsConfig::SETTING_TOKEN_ENC => $config->encryptToken('legacy_single_token_7788'),
+];
+$legacyCfg = new AnalyticsConfig(
+    static fn (string $k, mixed $d = null): mixed => array_key_exists($k, $legacyStore) ? $legacyStore[$k] : $d,
+    static function (string $k, string $v) use (&$legacyStore): void {
+        $legacyStore[$k] = $v;
+    },
+    $tmpRoot . '/config/missing_fallback.php'
+);
+$legacyLoaded = $legacyCfg->load();
+assertTrue($legacyLoaded['configured'], 'single-zone legacy DB setting remains configured');
+assertSame(1, count($legacyLoaded['zones']), 'single-zone legacy DB setting exposes 1 zone');
+assertSame('aaaa1111bbbb2222cccc3333dddd4444', $legacyLoaded['zones'][0]['id'], 'legacy single zone id preserved');
+assertSame('legacy-single.example.com', $legacyLoaded['zones'][0]['name'], 'legacy single zone name preserved');
+assertSame(
+    'aaaa1111bbbb2222cccc3333dddd4444:legacy-single.example.com',
+    $legacyCfg->publicState()['zones_text'],
+    'legacy single zone formats cleanly for Settings textarea'
+);
+
+// 10c. Presenter Combobox options (1 zone vs >1 zones)
+$singleOptions = AnalyticsPresenter::buildZoneOptions($legacyLoaded['zones']);
+assertSame(1, count($singleOptions), 'buildZoneOptions omits All Zones when only 1 zone configured');
+assertSame('aaaa1111bbbb2222cccc3333dddd4444', $singleOptions[0]['value'], 'single Combobox option value is zone id');
+
+$multiOptions = AnalyticsPresenter::buildZoneOptions($parsedComma);
+assertSame(3, count($multiOptions), 'buildZoneOptions prepends All Zones when >1 zones configured');
+assertSame('all', $multiOptions[0]['value'], 'first Combobox option is all');
+assertSame('All Zones (2)', $multiOptions[0]['label'], 'first Combobox label shows zone count');
+
+// 10d. resolveZoneSelection behavior
+$selAll = CloudflareAnalyticsClient::resolveZoneSelection($parsedComma, 'all');
+assertSame('all', $selAll['mode'], 'resolveZoneSelection recognizes all mode for >1 zones');
+assertSame(2, count($selAll['targets']), 'all mode targets all configured zones');
+
+$selSingleAll = CloudflareAnalyticsClient::resolveZoneSelection($legacyLoaded['zones'], 'all');
+assertSame('single', $selSingleAll['mode'], 'resolveZoneSelection falls back to single when only 1 zone exists');
+
+$selByDomain = CloudflareAnalyticsClient::resolveZoneSelection($parsedComma, 'docs.example.com');
+assertSame('fedcba9876543210fedcba9876543210', $selByDomain['zone_id'], 'resolveZoneSelection matches zone by domain name');
+
+// 10e. Multi-zone fetch, zone filtering, and All-Zones aggregation
+$zoneA = '0123456789abcdef0123456789abcdef';
+$zoneB = 'fedcba9876543210fedcba9876543210';
+$multiStore = [];
+$multiCfg = new AnalyticsConfig(
+    static function (string $k, mixed $d = null) use (&$multiStore): mixed {
+        return array_key_exists($k, $multiStore) ? $multiStore[$k] : $d;
+    },
+    static function (string $k, string $v) use (&$multiStore): void {
+        $multiStore[$k] = $v;
+    },
+    $tmpRoot . '/config/missing_fallback2.php'
+);
+$multiCfg->save('', '', 'multi_zone_token_1122', "{$zoneA}:alpha.example.com,{$zoneB}:beta.example.com");
+assertSame(2, count($multiCfg->publicState()['zones']), 'multi-zone save persists 2 zones');
+
+$multiTransport = static function (string $url, array $headers, string $body) use ($zoneA, $zoneB): array {
+    $req = json_decode($body, true);
+    $queryStr = (string)($req['query'] ?? '');
+    $tag = (string)($req['variables']['zoneTag'] ?? '');
+
+    if (str_contains($queryStr, 'httpRequestsAdaptiveGroups')) {
+        if ($tag === $zoneA) {
+            return ['status' => 200, 'error' => '', 'body' => json_encode(['data' => [
+                'viewer' => ['zones' => [[
+                    'httpRequestsAdaptiveGroups' => [
+                        ['count' => 300, 'dimensions' => ['clientRequestPath' => '/'], 'sum' => ['edgeResponseBytes' => 3_000_000]],
+                    ],
+                    'topReferrers' => [
+                        ['count' => 120, 'dimensions' => ['clientRefererHost' => 'search.example.org']],
+                    ],
+                    'firewallEventsAdaptiveGroups' => [
+                        ['count' => 4, 'dimensions' => ['action' => 'block', 'source' => 'waf']],
+                    ],
+                ]]],
+            ]])];
+        }
+        return ['status' => 200, 'error' => '', 'body' => json_encode(['data' => [
+            'viewer' => ['zones' => [[
+                'httpRequestsAdaptiveGroups' => [
+                    ['count' => 500, 'dimensions' => ['clientRequestPath' => '/'], 'sum' => ['edgeResponseBytes' => 5_000_000]],
+                    ['count' => 250, 'dimensions' => ['clientRequestPath' => '/guide'], 'sum' => ['edgeResponseBytes' => 2_500_000]],
+                ],
+                'topReferrers' => [
+                    ['count' => 80, 'dimensions' => ['clientRefererHost' => 'search.example.org']],
+                    ['count' => 60, 'dimensions' => ['clientRefererHost' => 'forum.example.net']],
+                ],
+                'firewallEventsAdaptiveGroups' => [
+                    ['count' => 6, 'dimensions' => ['action' => 'block', 'source' => 'waf']],
+                ],
+            ]]],
+        ]])];
+    }
+
+    if ($tag === $zoneA) {
+        return ['status' => 200, 'error' => '', 'body' => json_encode(['data' => [
+            'viewer' => ['zones' => [[
+                'httpRequests1dGroups' => [[
+                    'dimensions' => ['date' => '2026-12-30'],
+                    'uniq' => ['uniques' => 100],
+                    'sum' => [
+                        'requests' => 1000,
+                        'pageViews' => 400,
+                        'cachedRequests' => 600,
+                        'bytes' => 10_000_000,
+                        'cachedBytes' => 6_000_000,
+                        'threats' => 4,
+                        'countryMap' => [
+                            ['clientCountryName' => 'AU', 'requests' => 700, 'threats' => 1],
+                            ['clientCountryName' => 'US', 'requests' => 300, 'threats' => 3],
+                        ],
+                        'responseStatusMap' => [
+                            ['edgeResponseStatus' => 200, 'requests' => 950],
+                            ['edgeResponseStatus' => 500, 'requests' => 50],
+                        ],
+                    ],
+                ]],
+            ]]],
+        ]])];
+    }
+
+    return ['status' => 200, 'error' => '', 'body' => json_encode(['data' => [
+        'viewer' => ['zones' => [[
+            'httpRequests1dGroups' => [[
+                'dimensions' => ['date' => '2026-12-30'],
+                'uniq' => ['uniques' => 200],
+                'sum' => [
+                    'requests' => 3000,
+                    'pageViews' => 900,
+                    'cachedRequests' => 2600,
+                    'bytes' => 30_000_000,
+                    'cachedBytes' => 26_000_000,
+                    'threats' => 6,
+                    'countryMap' => [
+                        ['clientCountryName' => 'US', 'requests' => 2200, 'threats' => 4],
+                        ['clientCountryName' => 'AU', 'requests' => 800, 'threats' => 2],
+                    ],
+                    'responseStatusMap' => [
+                        ['edgeResponseStatus' => 200, 'requests' => 2900],
+                        ['edgeResponseStatus' => 404, 'requests' => 100],
+                    ],
+                ],
+            ]],
+        ]]],
+    ]])];
+};
+
+Cache::clearMemory();
+$multiClient = new CloudflareAnalyticsClient($multiCfg, $multiTransport, 300, $tmpRoot . '/storage/cache/multi-zone');
+
+// Specific zone filter selects beta.example.com only
+$resBeta = $multiClient->fetchSummary('7d', false, $zoneB);
+assertTrue($resBeta['ok'], 'multi-zone single fetch succeeds for zone B');
+assertSame($zoneB, $resBeta['zone'], 'single fetch reports selected zone B id');
+assertSame(3000, $resBeta['summary']['totals']['requests'], 'zone B returns only zone B requests');
+assertSame('forum.example.net', $resBeta['summary']['top_referrers'][1]['host'] ?? null, 'zone B parses top_referrers');
+
+// All Zones aggregate sums across zone A + zone B
+$resAll = $multiClient->fetchSummary('7d', false, 'all');
+assertTrue($resAll['ok'], 'All Zones fetchSummary succeeds');
+assertSame('all', $resAll['zone'], 'All Zones result reports zone=all');
+assertSame(2, $resAll['summary']['zone_count'] ?? null, 'All Zones summary reports zone_count=2');
+assertSame(4000, $resAll['summary']['totals']['requests'] ?? null, 'All Zones sums requests (1000 + 3000)');
+assertSame(3200, $resAll['summary']['totals']['cached_requests'] ?? null, 'All Zones sums cached_requests (600 + 2600)');
+assertSame(80.0, $resAll['summary']['totals']['cache_hit_pct'] ?? null, 'All Zones recomputes cache_hit_pct (3200/4000 = 80.0%)');
+assertSame(300, $resAll['summary']['totals']['uniques'] ?? null, 'All Zones sums unique visitors');
+assertSame(10, $resAll['summary']['totals']['threats'] ?? null, 'All Zones sums threats');
+assertSame(10, $resAll['summary']['totals']['waf_events'] ?? null, 'All Zones sums WAF events');
+assertSame('US', $resAll['summary']['top_countries'][0]['country'] ?? null, 'All Zones re-ranks combined countries (US=2500 > AU=1500)');
+assertSame(2500, $resAll['summary']['top_countries'][0]['requests'] ?? null, 'All Zones aggregates country requests');
+assertSame(800, $resAll['summary']['top_paths'][0]['requests'] ?? null, 'All Zones aggregates matching top_paths (300 + 500)');
+assertSame('search.example.org', $resAll['summary']['top_referrers'][0]['host'] ?? null, 'All Zones aggregates top_referrers');
+assertSame(200, $resAll['summary']['top_referrers'][0]['requests'] ?? null, 'All Zones sums referrer requests (120 + 80)');
+assertSame(3850, $resAll['summary']['status_buckets']['2xx'] ?? null, 'All Zones aggregates 2xx status bucket');
+assertSame(50, $resAll['summary']['status_buckets']['5xx'] ?? null, 'All Zones aggregates 5xx status bucket');
+assertSame(1, count($resAll['summary']['series'] ?? []), 'All Zones merges matching series timestamps');
+assertSame(4000, $resAll['summary']['series'][0]['requests'] ?? null, 'All Zones sums series requests per timestamp');
+
+// 10f. Controller propagates ?zone=all and ?zone=<id> across JSON, HTML, Settings, and Refresh
+$multiJsonPayload = [];
+$multiJsonStatus = 0;
+$multiViewData = [];
+$multiRedirect = '';
+
+$makeMultiCtrl = static function (array $query = [], array $body = [], ?string $csrf = null, bool $wantsJson = true) use (
+    $multiCfg,
+    $multiClient,
+    &$multiJsonPayload,
+    &$multiJsonStatus,
+    &$multiViewData,
+    &$multiRedirect
+): AnalyticsController {
+    $multiJsonPayload = [];
+    $multiJsonStatus = 0;
+    $multiViewData = [];
+    $multiRedirect = '';
+    return new AnalyticsController(
+        $multiCfg,
+        $multiClient,
+        static function (int $status, array $payload) use (&$multiJsonStatus, &$multiJsonPayload): void {
+            $multiJsonStatus = $status;
+            $multiJsonPayload = $payload;
+        },
+        static function (string $view, array $data, int $status) use (&$multiViewData): void {
+            $multiViewData = $data;
+        },
+        static function (string $url) use (&$multiRedirect): void {
+            $multiRedirect = $url;
+        },
+        static fn (): array => ['id' => 1, 'username' => 'admin', 'is_admin' => 1],
+        static fn (string $slug): bool => true,
+        static fn (): array => $body,
+        static fn (): array => $query,
+        static fn (): ?string => $csrf,
+        static fn (): bool => $wantsJson,
+        static function (string $msg, string $type): void {}
+    );
+};
+
+$mc = $makeMultiCtrl(['zone' => 'all', 'range' => '7d', 'format' => 'json'], [], null, true);
+$mc->index();
+assertSame(200, $multiJsonStatus, 'controller JSON GET ?zone=all returns 200');
+assertSame('all', $multiJsonPayload['zone'] ?? null, 'controller JSON GET includes zone=all');
+assertSame(2, count($multiJsonPayload['zones'] ?? []), 'controller JSON GET includes configured zones list');
+assertSame(4000, $multiJsonPayload['summary']['totals']['requests'] ?? null, 'controller JSON GET returns All Zones aggregated totals');
+
+$mcHtml = $makeMultiCtrl(['zone' => $zoneB, 'range' => '30d'], [], null, false);
+$mcHtml->index();
+assertSame($zoneB, $multiViewData['activeZone'] ?? null, 'controller HTML GET propagates selected zone to view');
+assertSame('30d', $multiViewData['activeRange'] ?? null, 'controller HTML GET propagates selected range to view');
+assertTrue(!array_key_exists('data', $multiViewData), 'controller never passes reserved data key to View::render');
+
+$mcRefresh = $makeMultiCtrl([], ['zone' => 'all', 'range' => '7d'], $validCsrf, false);
+$mcRefresh->refresh();
+assertSame('/admin/analytics?zone=all&range=7d', $multiRedirect, 'POST refresh redirect preserves ?zone=all&range=7d');
+
+$mcSave = $makeMultiCtrl(
+    [],
+    [
+        'action' => 'save',
+        'zones' => "{$zoneA}:alpha.example.com\n{$zoneB}:beta.example.com",
+        'zone' => $zoneB,
+        'range' => '30d',
+    ],
+    $validCsrf,
+    false
+);
+$mcSave->saveSettings();
+assertSame("/admin/analytics?zone={$zoneB}&range=30d", $multiRedirect, 'POST settings multi-zone save preserves selected zone and range');
 
 // -------------------------------------------------------------------------
 // Summary

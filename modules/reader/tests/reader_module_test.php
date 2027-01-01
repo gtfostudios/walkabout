@@ -3,14 +3,15 @@
 declare(strict_types=1);
 
 /**
- * Unit and contract test suite for the Walkabout Reader extension (v0.2.1).
+ * Unit and contract test suite for the Walkabout Reader extension (v0.2.2).
  *
  * Covers: manifest & portable SQL migrations (SQLite + DinkyDB when available),
  * FeedFetcher SSRF guard, open_basedir-safe tucker discovery, RSS 2.0 / Atom 1.0 /
  * JSON Feed 1.1 / tucker JSON parsing + HtmlSanitizer scrubbing, multi-user
  * ReaderService (subscribe, folders, per-user read/star states, mark-all-read,
- * search, unsubscribe, user.deleted cleanup), OPML 2.0 roundtrip, ReaderController
- * RBAC/CSRF/JSON/HTML/OPML endpoints, tasks/poll_feeds.php, and cli.php.
+ * search, unsubscribe, user.deleted cleanup), OPML 2.0 roundtrip, DiscoverCatalog
+ * curated public feed filtering, ReaderController RBAC/CSRF/JSON/HTML/Discover/OPML
+ * endpoints, 3-pane view rendering, tasks/poll_feeds.php, and cli.php.
  *
  * Usage: php modules/reader/tests/reader_module_test.php
  */
@@ -20,6 +21,7 @@ use App\Core\Database;
 use App\Core\Database\DinkyConnection;
 use App\Core\EventBus;
 use App\Core\Json;
+use WalkaboutExt\Reader\DiscoverCatalog;
 use WalkaboutExt\Reader\FeedFetcher;
 use WalkaboutExt\Reader\ReaderController;
 use WalkaboutExt\Reader\ReaderService;
@@ -158,7 +160,7 @@ try {
 
     $manifest = Json::decodeArray((string)file_get_contents($moduleRoot . '/manifest.json'));
     assertSame('reader', $manifest['slug'] ?? null, 'manifest slug is reader');
-    assertSame('0.2.1', $manifest['version'] ?? null, 'manifest version is 0.2.1');
+    assertSame('0.2.2', $manifest['version'] ?? null, 'manifest version is 0.2.2');
     assertTrue(
         in_array('reader_item_states', (array)($manifest['uninstall']['tables'] ?? []), true),
         'manifest uninstall.tables includes reader_item_states'
@@ -551,12 +553,15 @@ XML;
     $controller->index();
     assertSame(403, $lastJson['status'] ?? null, 'user lacking reader_use gets 403');
 
-    // 5c. User with reader_use allowed; HTML render passes fullBleed => true
+    // 5c. User with reader_use allowed; HTML render passes fullBleed => true and Discover catalog
     $privs = ['reader_use'];
     $reqWantsJson = false;
     $controller->index();
     assertSame('@ext:reader/index', $lastView['view'] ?? null, 'HTML GET /reader renders @ext:reader/index');
     assertSame(true, $lastView['data']['fullBleed'] ?? null, 'HTML GET /reader passes fullBleed => true');
+    assertTrue(count($lastView['data']['discoverCategories'] ?? []) === 5, 'HTML GET /reader passes 5 discoverCategories');
+    assertTrue(count($lastView['data']['discoverFeeds'] ?? []) >= 20, 'HTML GET /reader passes >=20 discoverFeeds');
+    assertTrue(!array_key_exists('data', $lastView['data'] ?? []), 'HTML GET /reader never passes reserved data key');
 
     // 5d. POST subscribe enforces CSRF
     $reqWantsJson = true;
@@ -694,6 +699,123 @@ XML;
 
     $codeBad = $cliHandler(['nonexistent-cmd']);
     assertSame(1, $codeBad, 'cli unknown subcommand exits 1');
+
+    // =========================================================================
+    // TEST 7: DiscoverCatalog, /api/v1/reader/discover, and 3-Pane View Render
+    // =========================================================================
+    echo "7. Testing DiscoverCatalog, discover API endpoint, and 3-pane HTML render...\n";
+
+    $cats = DiscoverCatalog::categories();
+    assertSame(5, count($cats), 'DiscoverCatalog defines 5 categories');
+    $catSlugs = array_column($cats, 'slug');
+    foreach (['tech', 'open-source', 'science', 'design', 'world-news'] as $expectedSlug) {
+        assertTrue(in_array($expectedSlug, $catSlugs, true), "DiscoverCatalog includes {$expectedSlug} category");
+    }
+
+    $allCatalog = DiscoverCatalog::all();
+    assertTrue(count($allCatalog) >= 20, 'DiscoverCatalog has at least 20 curated public starter feeds');
+    foreach ($allCatalog as $entry) {
+        assertTrue(
+            str_starts_with($entry['feed_url'], 'https://') && FeedFetcher::isSafeHttpUrl($entry['feed_url']),
+            "DiscoverCatalog URL is safe https:// ({$entry['id']})"
+        );
+    }
+
+    $techOnly = DiscoverCatalog::filter('tech');
+    assertTrue(count($techOnly) >= 4, 'DiscoverCatalog filters by tech category');
+    foreach ($techOnly as $entry) {
+        assertSame('tech', $entry['category'], 'tech filter returns only tech entries');
+    }
+
+    $rustMatches = DiscoverCatalog::filter('', 'rust');
+    assertTrue(count($rustMatches) >= 1, 'DiscoverCatalog search query matches Rust Blog');
+    assertSame('rust-blog', $rustMatches[0]['id'] ?? null, 'DiscoverCatalog search returns rust-blog');
+
+    $annotated = DiscoverCatalog::filter('open-source', '', ['https://blog.rust-lang.org/feed.xml/']);
+    $rustAnnotated = array_values(array_filter($annotated, static fn (array $e): bool => $e['id'] === 'rust-blog'));
+    assertSame(true, $rustAnnotated[0]['subscribed'] ?? null, 'DiscoverCatalog annotates normalized subscribed URLs');
+
+    // 7b. Controller /api/v1/reader/discover RBAC & filtering
+    $lastJson = null;
+    $currentUser = null;
+    $privs = [];
+    $reqWantsJson = true;
+    $reqQuery = [];
+    $controller->discover();
+    assertSame(401, $lastJson['status'] ?? null, 'unauthenticated GET /api/v1/reader/discover returns 401');
+
+    $currentUser = ['id' => 1, 'username' => 'alice', 'is_admin' => 0];
+    $privs = [];
+    $controller->discover();
+    assertSame(403, $lastJson['status'] ?? null, 'user lacking reader_use gets 403 on discover');
+
+    $privs = ['reader_use'];
+    $reqQuery = ['category' => 'science', 'q' => 'nasa'];
+    $controller->discover();
+    assertSame(200, $lastJson['status'] ?? null, 'GET /api/v1/reader/discover returns 200');
+    assertSame('science', $lastJson['payload']['category'] ?? null, 'discover echoes category');
+    assertSame(1, $lastJson['payload']['total'] ?? null, 'discover filters science + nasa to 1 feed');
+    assertSame('nasa-breaking', $lastJson['payload']['feeds'][0]['id'] ?? null, 'discover returns NASA Breaking News');
+
+    // 7c. Render 3-pane views/index.phtml and verify SplitPane, TreeView, Discover Dialog, and HtmlSanitizer
+    $helpersFile = $coreAppDir . '/Core/helpers.php';
+    if (is_file($helpersFile)) {
+        require_once $helpersFile;
+    }
+    $viewVars = [
+        'isAdmin' => false,
+        'canAdmin' => false,
+        'csrfToken' => $validCsrf,
+        'view' => 'unread',
+        'filters' => ['view' => 'unread', 'folder' => '', 'source_id' => 0, 'q' => '', 'limit' => 50, 'offset' => 0],
+        'counts' => ['unread' => 2, 'starred' => 1, 'all' => 2],
+        'folders' => [['name' => 'Tech', 'feed_count' => 1, 'unread_count' => 2]],
+        'feeds' => [[
+            'source_id' => 10,
+            'display_title' => 'Example Tech',
+            'title' => 'Example Tech',
+            'feed_url' => 'https://feeds.example.com/rss.xml',
+            'folder_name' => 'Tech',
+            'format' => 'rss',
+            'unread_count' => 2,
+        ]],
+        'items' => [[
+            'id' => 101,
+            'source_id' => 10,
+            'source_title' => 'Example Tech',
+            'folder_name' => 'Tech',
+            'feed_url' => 'https://feeds.example.com/rss.xml',
+            'site_url' => 'https://example.com',
+            'format' => 'rss',
+            'title' => 'Hello 3-Pane World',
+            'link_url' => 'https://example.com/post-101',
+            'summary' => '<script>alert("xss")</script><p>Safe sanitized <strong>body</strong>.</p>',
+            'excerpt' => 'Safe sanitized body.',
+            'published_at' => '2026-01-01 12:00:00',
+            'is_read' => false,
+            'is_starred' => true,
+        ]],
+        'selectedItemId' => 101,
+        'discoverCategories' => DiscoverCatalog::categories(),
+        'discoverFeeds' => DiscoverCatalog::filter('', '', ['https://feeds.example.com/rss.xml']),
+        'tuckerAvailable' => false,
+    ];
+    ob_start();
+    (static function (string $__viewPath, array $__vars): void {
+        extract($__vars, EXTR_SKIP);
+        require $__viewPath;
+    })($moduleRoot . '/views/index.phtml', $viewVars);
+    $renderedHtml = (string)ob_get_clean();
+
+    assertTrue(str_contains($renderedHtml, '@container'), '3-pane workspace root declares @container for SplitPane rail');
+    assertTrue(str_contains($renderedHtml, 'ui-split-pane-workspace'), '3-pane view renders SplitPane workspace');
+    assertTrue(str_contains($renderedHtml, 'ui-tree-view'), '3-pane view renders TreeView navigation rail');
+    assertTrue(str_contains($renderedHtml, 'id="reader-list-pane"'), '3-pane view renders middle article list pane');
+    assertTrue(str_contains($renderedHtml, 'id="reader-inline-pane"'), '3-pane view renders right inline article reader pane');
+    assertTrue(str_contains($renderedHtml, 'id="reader-discover-dialog"'), '3-pane view renders Discover Feeds dialog');
+    assertTrue(str_contains($renderedHtml, 'data-discover-subscribe="1"'), 'Discover dialog renders 1-click Subscribe buttons');
+    assertTrue(str_contains($renderedHtml, 'Safe sanitized'), 'Inline reader renders sanitized article prose');
+    assertTrue(!str_contains($renderedHtml, 'alert("xss")'), 'Inline reader strips untrusted script tags via HtmlSanitizer');
 } finally {
     Database::disconnect();
     // Clean up temporary directory

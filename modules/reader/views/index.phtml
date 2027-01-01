@@ -17,14 +17,24 @@ use App\Core\Components\NativeSelect;
 use App\Core\Components\Prose;
 use App\Core\Components\SearchField;
 use App\Core\Components\SegmentedControl;
+use App\Core\Components\SplitPane;
 use App\Core\Components\Tabs;
 use App\Core\Components\Textarea;
+use App\Core\Components\TreeView;
+use App\Core\HtmlSanitizer;
+use WalkaboutExt\Reader\FeedFetcher;
 
 /**
- * Walkabout Reader workspace (/reader).
- * Option 3 hairline layout with view tabs, Compact/Magazine SegmentedControl switcher,
- * keyboard navigation (j/k/Enter/Space/m/s/o/r/?), right-side Prose Article Reader Drawer,
- * and a right-side Feeds & OPML drawer.
+ * Walkabout Reader 3-pane workspace (/reader).
+ *
+ * Layout:
+ * - Flush ModuleHeader with icon-only joined action group (Discover, Add Feed, Poll Now, Shortcuts).
+ * - SplitPane (`variant="workspace"`) directly below ModuleHeader:
+ *   - Pane 1 (left rail): TreeView navigation (All Items, Unread, Starred, Folders & Feeds with unread counts).
+ *   - Pane 2 (middle column): Scrollable article list with Compact/Magazine density, search, and read/star cues.
+ *   - Pane 3 (right column, md+): Full inline Article Reader with HtmlSanitizer-cleaned Prose, star/read toggles,
+ *     prev/next controls, and external link; collapses cleanly to the slide-over Article Drawer on smaller screens.
+ * - Curated Feed Discover Dialog with category filtering, search, and 1-click CSRF-protected Subscribe.
  *
  * @var bool $isAdmin
  * @var bool $canAdmin
@@ -35,6 +45,9 @@ use App\Core\Components\Textarea;
  * @var list<array{name: string, feed_count: int, unread_count: int}> $folders
  * @var list<array<string, mixed>> $feeds
  * @var list<array<string, mixed>> $items
+ * @var int $selectedItemId
+ * @var list<array{slug: string, label: string}> $discoverCategories
+ * @var list<array<string, mixed>> $discoverFeeds
  * @var bool $tuckerAvailable
  */
 $isAdmin = isset($isAdmin) ? (bool)$isAdmin : Auth::isAdmin();
@@ -46,6 +59,9 @@ $counts = is_array($counts ?? null) ? $counts : ['unread' => 0, 'starred' => 0, 
 $folders = is_array($folders ?? null) ? $folders : [];
 $feeds = is_array($feeds ?? null) ? $feeds : [];
 $items = is_array($items ?? null) ? $items : [];
+$selectedItemId = max(0, (int)($selectedItemId ?? 0));
+$discoverCategories = is_array($discoverCategories ?? null) ? $discoverCategories : [];
+$discoverFeeds = is_array($discoverFeeds ?? null) ? $discoverFeeds : [];
 $tuckerAvailable = !empty($tuckerAvailable);
 
 $filterFolder = trim((string)($filters['folder'] ?? ''));
@@ -100,7 +116,40 @@ $sourceInitials = static function (string $title): string {
     return mb_strtoupper(mb_substr($parts[0], 0, 2));
 };
 
-// Top-right ModuleHeader icon-only joined action group (Privileges button is auto-added for admins by `module => 'reader'`).
+// Sanitize article HTML explicitly through Core HtmlSanitizer before rendering in Prose.
+$sanitizeArticleHtml = static function (string $rawHtml): string {
+    $rawHtml = trim($rawHtml);
+    if ($rawHtml === '') {
+        return '';
+    }
+    $clean = '';
+    try {
+        $clean = HtmlSanitizer::clean($rawHtml, [
+            'allowed_tags' => [
+                'p', 'br', 'strong', 'b', 'em', 'i', 'u', 'code', 'pre',
+                'blockquote', 'ul', 'ol', 'li', 'a', 'hr', 'h2', 'h3', 'h4',
+            ],
+            'allow_images' => false,
+            'allow_external_images' => false,
+            'allow_links' => true,
+            'force_blank_links' => true,
+        ]);
+    } catch (\Throwable) {
+        $clean = FeedFetcher::sanitizeSummary($rawHtml);
+    }
+    return $clean !== '' ? Prose::collapseBreaks($clean) : '';
+};
+
+// 1. Top-right ModuleHeader icon-only joined action group (Privileges button auto-added for admins by `module => 'reader'`).
+$headerDiscoverBtn = Button::render('', [
+    'id' => 'reader-header-discover-btn',
+    'type' => 'button',
+    'variant' => 'secondary',
+    'size' => 'icon-sm',
+    'icon' => Icon::render('compass', ['size' => 'sm']),
+    'tooltip' => "Discover Feeds (d)\nBrowse curated starter feeds",
+    'attributes' => 'data-dialog-trigger="reader-discover-dialog"',
+]);
 $headerAddBtn = Button::render('', [
     'id' => 'reader-header-add-btn',
     'type' => 'button',
@@ -128,10 +177,197 @@ $headerShortcutsBtn = Button::render('', [
     'tooltip' => "Keyboard Shortcuts (?)\nView navigation and triage keys",
     'attributes' => 'data-dialog-trigger="reader-shortcuts-dialog"',
 ]);
-$headerActions = ButtonGroup::render([$headerAddBtn, $headerPollBtn, $headerShortcutsBtn], [
+$headerActions = ButtonGroup::render([$headerDiscoverBtn, $headerAddBtn, $headerPollBtn, $headerShortcutsBtn], [
     'variant' => 'joined',
     'size' => 'sm',
 ]);
+
+// 2. Build Left Navigation Rail (Pane 1): Smart Views + Folder/Feed TreeView.
+$noScopeFilter = ($filterFolder === '' && $filterSourceId === 0);
+$smartViewNodes = [
+    [
+        'label' => 'All Items',
+        'count' => $allCount,
+        'countAttrs' => 'data-reader-count-all="1"',
+        'icon' => Icon::render('layers', ['size' => 'xs']),
+        'href' => $buildReaderUrl(['view' => 'all', 'folder' => '', 'source' => 0]),
+        'active' => $noScopeFilter && $view === 'all',
+        'attrs' => 'data-rail-smart-view="all"',
+    ],
+    [
+        'label' => 'Unread',
+        'count' => $unreadCount,
+        'countAttrs' => 'data-reader-count-unread="1"',
+        'icon' => Icon::render('eye-off', ['size' => 'xs']),
+        'href' => $buildReaderUrl(['view' => 'unread', 'folder' => '', 'source' => 0]),
+        'active' => $noScopeFilter && $view === 'unread',
+        'attrs' => 'data-rail-smart-view="unread"',
+    ],
+    [
+        'label' => 'Starred',
+        'count' => $starredCount,
+        'countAttrs' => 'data-reader-count-starred="1"',
+        'icon' => Icon::render('check', ['size' => 'xs']),
+        'href' => $buildReaderUrl(['view' => 'starred', 'folder' => '', 'source' => 0]),
+        'active' => $noScopeFilter && $view === 'starred',
+        'attrs' => 'data-rail-smart-view="starred"',
+    ],
+];
+
+$feedsByFolder = [];
+$unfolderedFeeds = [];
+foreach ($feeds as $fd) {
+    $flName = trim((string)($fd['folder_name'] ?? ''));
+    if ($flName === '') {
+        $unfolderedFeeds[] = $fd;
+    } else {
+        $feedsByFolder[$flName][] = $fd;
+    }
+}
+
+$makeFeedLeaf = static function (array $fd) use ($filterSourceId, $buildReaderUrl): array {
+    $sid = (int)($fd['source_id'] ?? 0);
+    $title = (string)($fd['display_title'] ?? $fd['title'] ?? $fd['feed_url'] ?? 'Feed');
+    $unread = (int)($fd['unread_count'] ?? 0);
+    return [
+        'label' => $title,
+        'count' => $unread > 0 ? $unread : null,
+        'href' => $buildReaderUrl(['source' => $sid, 'folder' => '']),
+        'active' => $filterSourceId === $sid,
+        'attrs' => 'data-rail-filter-text="' . e(mb_strtolower($title)) . '"',
+    ];
+};
+
+$folderTreeNodes = [];
+foreach ($folders as $fl) {
+    $flName = trim((string)($fl['name'] ?? ''));
+    if ($flName === '') {
+        continue;
+    }
+    $flFeeds = $feedsByFolder[$flName] ?? [];
+    $children = [];
+    $containsActiveSource = false;
+    foreach ($flFeeds as $fd) {
+        $sid = (int)($fd['source_id'] ?? 0);
+        if ($filterSourceId === $sid) {
+            $containsActiveSource = true;
+        }
+        $children[] = $makeFeedLeaf($fd);
+    }
+    $flUnread = (int)($fl['unread_count'] ?? 0);
+    $isActiveFolder = ($filterFolder === $flName && $filterSourceId === 0);
+    $folderTreeNodes[] = [
+        'label' => $flName,
+        'count' => $flUnread > 0 ? $flUnread : count($flFeeds),
+        'icon' => Icon::render('folder', ['size' => 'xs', 'class' => 'text-text-muted']),
+        'href' => $buildReaderUrl(['folder' => $flName, 'source' => 0]),
+        'active' => $isActiveFolder,
+        'open' => $isActiveFolder || $containsActiveSource || count($folders) <= 4,
+        'children' => $children,
+        'nodeAttrs' => 'data-rail-folder-text="' . e(mb_strtolower($flName)) . '"',
+    ];
+}
+
+if ($unfolderedFeeds !== []) {
+    $unfChildren = [];
+    $unfUnread = 0;
+    $unfHasActive = false;
+    foreach ($unfolderedFeeds as $fd) {
+        $sid = (int)($fd['source_id'] ?? 0);
+        $unfUnread += (int)($fd['unread_count'] ?? 0);
+        if ($filterSourceId === $sid) {
+            $unfHasActive = true;
+        }
+        $unfChildren[] = $makeFeedLeaf($fd);
+    }
+    if ($folderTreeNodes === []) {
+        $folderTreeNodes = $unfChildren;
+    } else {
+        $folderTreeNodes[] = [
+            'label' => 'Unfoldered',
+            'count' => $unfUnread > 0 ? $unfUnread : count($unfolderedFeeds),
+            'icon' => Icon::render('globe', ['size' => 'xs', 'class' => 'text-text-muted']),
+            'active' => false,
+            'open' => $unfHasActive || $folderTreeNodes === [],
+            'children' => $unfChildren,
+            'nodeAttrs' => 'data-rail-folder-text="unfoldered"',
+        ];
+    }
+}
+
+$railManageBtn = Button::render('Manage', [
+    'type' => 'button',
+    'variant' => 'ghost',
+    'size' => 'xs',
+    'attributes' => 'data-dialog-trigger="reader-feeds-drawer"',
+]);
+
+$railLeftHeader = SearchField::render('reader_rail_q', [
+    'id' => 'reader-rail-search',
+    'size' => 'sm',
+    'placeholder' => 'Filter feeds or folders...',
+]);
+
+$railLeftBody = '<div id="reader-nav-rail" class="flex flex-col gap-3">'
+    . TreeView::render($smartViewNodes, [
+        'id' => 'reader-smart-views-tree',
+        'variant' => 'rail',
+        'ariaLabel' => 'Reading views',
+    ])
+    . '<div class="border-t border-border-subtle pt-1">'
+    . ($folderTreeNodes !== []
+        ? TreeView::render($folderTreeNodes, [
+            'id' => 'reader-folders-tree',
+            'variant' => 'rail',
+            'sectionLabel' => 'Subscriptions',
+            'sectionAction' => $railManageBtn,
+            'ariaLabel' => 'Folders and subscribed feeds',
+        ])
+        : '<div class="px-2.5 pt-2 pb-1 space-y-2">'
+            . '<div class="flex items-center justify-between gap-2">'
+            . '<span class="text-xs font-semibold uppercase tracking-wider text-text-secondary">Subscriptions</span>'
+            . $railManageBtn
+            . '</div>'
+            . '<p class="text-xs text-text-muted leading-relaxed">No feeds yet. Open Discover to pick starter feeds in one click.</p>'
+            . '</div>'
+    )
+    . '</div>'
+    . '</div>';
+
+$railLeftFooter = ButtonGroup::render([
+    Button::render('Discover', [
+        'type' => 'button',
+        'variant' => 'tonal',
+        'size' => 'sm',
+        'class' => 'flex-1',
+        'icon' => Icon::render('compass', ['size' => 'xs']),
+        'attributes' => 'data-dialog-trigger="reader-discover-dialog"',
+    ]),
+    Button::render('Add', [
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'icon' => Icon::render('plus', ['size' => 'xs']),
+        'attributes' => 'data-dialog-trigger="reader-feeds-drawer" data-reader-focus-add="1"',
+    ]),
+], ['variant' => 'joined', 'size' => 'sm', 'class' => 'w-full']);
+
+// 3. Determine active scope title and options for mobile filter bar.
+$activeScopeTitle = match ($view) {
+    'starred' => 'Starred Items',
+    'all' => 'All Items',
+    default => 'Unread Items',
+};
+if ($filterSourceId > 0) {
+    foreach ($feeds as $fd) {
+        if ((int)($fd['source_id'] ?? 0) === $filterSourceId) {
+            $activeScopeTitle = (string)($fd['display_title'] ?? $fd['title'] ?? 'Feed');
+            break;
+        }
+    }
+} elseif ($filterFolder !== '') {
+    $activeScopeTitle = $filterFolder;
+}
 
 $folderOptions = ['' => 'All folders'];
 foreach ($folders as $fl) {
@@ -154,15 +390,18 @@ foreach ($feeds as $fd) {
     $sourceOptions[(string)$sid] = $fUnread > 0 ? "{$label} ({$fUnread})" : $label;
 }
 
-// Build structured client payload for instant Article Reader Drawer rendering and keyboard navigation.
+// 4. Build sanitized client item payload & select initial article for Pane 3.
 $clientItems = [];
-foreach ($items as $item) {
+$initialItem = null;
+$initialIndex = 0;
+
+foreach ($items as $idx => $item) {
     $itemId = (int)($item['id'] ?? 0);
     $itemLink = trim((string)($item['link_url'] ?? ''));
     $siteUrl = trim((string)($item['site_url'] ?? ''));
     $publishedAt = (string)($item['published_at'] ?? '');
-    $summaryHtml = trim((string)($item['summary'] ?? ''));
-    $clientItems[] = [
+    $cleanSummaryHtml = $sanitizeArticleHtml((string)($item['summary'] ?? ''));
+    $prepared = [
         'id' => $itemId,
         'title' => (string)($item['title'] ?? 'Untitled'),
         'linkUrl' => $itemLink,
@@ -173,10 +412,20 @@ foreach ($items as $item) {
         'publishedAt' => $publishedAt,
         'publishedHuman' => $publishedAt !== '' ? format_human_date($publishedAt) : '',
         'excerpt' => trim((string)($item['excerpt'] ?? '')),
-        'summaryHtml' => $summaryHtml !== '' ? Prose::collapseBreaks($summaryHtml) : '',
+        'summaryHtml' => $cleanSummaryHtml,
         'isRead' => !empty($item['is_read']),
         'isStarred' => !empty($item['is_starred']),
     ];
+    $clientItems[] = $prepared;
+
+    if ($selectedItemId > 0 && $itemId === $selectedItemId) {
+        $initialItem = $prepared;
+        $initialIndex = $idx;
+    }
+}
+if ($initialItem === null && $clientItems !== []) {
+    $initialItem = $clientItems[0];
+    $initialIndex = 0;
 }
 
 $clientState = [
@@ -184,12 +433,15 @@ $clientState = [
     'view' => $view,
     'folder' => $filterFolder,
     'sourceId' => $filterSourceId,
+    'initialItemId' => $initialItem !== null ? (int)$initialItem['id'] : 0,
     'unreadCount' => $unreadCount,
     'starredCount' => $starredCount,
     'allCount' => $allCount,
     'icons' => [
         'eye' => Icon::render('eye', ['size' => 'sm']),
         'eyeOff' => Icon::render('eye-off', ['size' => 'sm']),
+        'check' => Icon::render('check', ['size' => 'xs']),
+        'plus' => Icon::render('plus', ['size' => 'xs']),
     ],
 ];
 
@@ -222,7 +474,512 @@ $viewTabs = [
     ],
 ];
 
-// Build Drawer HTML for Add Feed, Subscribed Feeds management, and OPML Import/Export.
+// 5. Build Workspace Right Header (Toolbar + Search + Mobile Filters).
+$markAllBtn = Button::render('Mark All Read', [
+    'id' => 'reader-mark-all-btn',
+    'type' => 'button',
+    'variant' => 'secondary',
+    'size' => 'sm',
+    'disabled' => $unreadCount === 0,
+    'icon' => Icon::render('check', ['size' => 'sm']),
+    'attributes' => 'data-reader-mark-all-read="true"',
+]);
+$discoverToolbarBtn = Button::render('Discover', [
+    'id' => 'reader-toolbar-discover-btn',
+    'type' => 'button',
+    'variant' => 'tonal',
+    'size' => 'sm',
+    'icon' => Icon::render('compass', ['size' => 'sm']),
+    'attributes' => 'data-dialog-trigger="reader-discover-dialog"',
+]);
+$manageFeedsBtn = Button::render('Feeds & OPML', [
+    'type' => 'button',
+    'variant' => 'secondary',
+    'size' => 'sm',
+    'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+    'attributes' => 'data-dialog-trigger="reader-feeds-drawer"',
+]);
+$toolbarActions = ButtonGroup::render([$discoverToolbarBtn, $markAllBtn, $manageFeedsBtn], [
+    'variant' => 'joined',
+    'size' => 'sm',
+]);
+
+$viewModeSwitcher = SegmentedControl::render(
+    'reader_view_mode',
+    [
+        [
+            'value' => 'compact',
+            'label' => 'Compact',
+            'tooltip' => 'Dense scannable headline rows',
+        ],
+        [
+            'value' => 'magazine',
+            'label' => 'Magazine',
+            'tooltip' => 'Editorial cards with lead excerpt and source badge',
+        ],
+    ],
+    'compact',
+    [
+        'id' => 'reader-view-mode-control',
+        'size' => 'sm',
+    ]
+);
+
+ob_start();
+?>
+<div class="px-4 sm:px-6 py-3 flex flex-col gap-3 min-w-0">
+  <div class="flex flex-wrap items-center justify-between gap-3 min-w-0">
+    <div class="min-w-0 flex flex-col gap-0.5">
+      <div class="flex items-center gap-2 min-w-0">
+        <h2 class="text-sm sm:text-base font-semibold text-text-primary truncate"><?= e($activeScopeTitle) ?></h2>
+        <?php if ($hasActiveFilters): ?>
+          <?= Button::render('Clear filters', [
+              'href' => '/reader?view=' . rawurlencode($view),
+              'variant' => 'ghost',
+              'size' => 'xs',
+          ]) ?>
+        <?php endif; ?>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted min-w-0">
+        <span data-reader-unread-summary class="text-text-secondary font-medium tabular-nums">
+          <?= $unreadCount ?> unread
+        </span>
+        <span aria-hidden="true">·</span>
+        <span class="tabular-nums"><?= $feedCount ?> <?= $feedCount === 1 ? 'feed' : 'feeds' ?></span>
+        <span aria-hidden="true" class="hidden sm:inline">·</span>
+        <span class="hidden sm:inline text-text-muted">
+          Fetcher: <?= $tuckerAvailable ? 'tucker' : 'PHP fallback' ?>
+        </span>
+        <span aria-hidden="true" class="hidden md:inline">·</span>
+        <span class="hidden md:flex items-center gap-1 text-text-muted">
+          <?= Kbd::render('?') ?>
+          <span>shortcuts</span>
+        </span>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2 ml-auto shrink-0">
+      <?= $viewModeSwitcher ?>
+      <?= $toolbarActions ?>
+    </div>
+  </div>
+
+  <!-- Responsive Navigation Tabs for narrow screens where left rail is collapsed -->
+  <div class="lg:hidden min-w-0">
+    <?= Tabs::render($viewTabs, $view, ['variant' => 'line', 'compact' => true, 'containerClass' => 'mb-0']) ?>
+  </div>
+
+  <!-- Stream Search & Mobile Folder/Feed Filter Bar -->
+  <?php if ($feedCount > 0): ?>
+    <form method="get" action="/reader" class="flex flex-col md:flex-row sm:items-center gap-2 min-w-0">
+      <input type="hidden" name="view" value="<?= e($view) ?>">
+      <?php if ($filterFolder !== ''): ?>
+        <input type="hidden" name="folder" value="<?= e($filterFolder) ?>" class="hidden lg:block">
+      <?php endif; ?>
+      <?php if ($filterSourceId > 0): ?>
+        <input type="hidden" name="source" value="<?= $filterSourceId ?>" class="hidden lg:block">
+      <?php endif; ?>
+      <div class="flex-1 min-w-0">
+        <?= SearchField::render('q', [
+            'id' => 'reader-filter-q',
+            'value' => $filterQ,
+            'placeholder' => 'Search article titles, summaries, or feeds...',
+            'size' => 'sm',
+        ]) ?>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 lg:hidden min-w-0">
+        <div class="flex-1 min-w-0">
+          <?= NativeSelect::render('folder', [
+              'id' => 'reader-filter-folder',
+              'options' => $folderOptions,
+              'value' => $filterFolder,
+              'size' => 'sm',
+              'no_wrapper' => true,
+          ]) ?>
+        </div>
+        <div class="flex-1 min-w-0">
+          <?= NativeSelect::render('source', [
+              'id' => 'reader-filter-source',
+              'options' => $sourceOptions,
+              'value' => $filterSourceId > 0 ? (string)$filterSourceId : '',
+              'size' => 'sm',
+              'no_wrapper' => true,
+          ]) ?>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <?= Button::render('Search', [
+            'type' => 'submit',
+            'variant' => 'secondary',
+            'size' => 'sm',
+        ]) ?>
+        <?php if ($filterQ !== ''): ?>
+          <?= Button::render('Reset', [
+              'href' => $buildReaderUrl(['q' => '']),
+              'variant' => 'ghost',
+              'size' => 'sm',
+          ]) ?>
+        <?php endif; ?>
+      </div>
+    </form>
+  <?php endif; ?>
+</div>
+<?php
+$workspaceRightHeader = (string)ob_get_clean();
+
+// 6. Build Inline Reader Pane (Pane 3) + Article List (Pane 2).
+$inlineNavButtons = ButtonGroup::render([
+    Button::render('', [
+        'id' => 'reader-inline-prev-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'icon-sm',
+        'disabled' => $initialItem === null || $initialIndex <= 0,
+        'icon' => Icon::render('chevron-left', ['size' => 'sm']),
+        'tooltip' => 'Previous Article (k)',
+        'attributes' => 'data-reader-pane-nav="prev"',
+    ]),
+    Button::render('', [
+        'id' => 'reader-inline-next-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'icon-sm',
+        'disabled' => $initialItem === null || count($clientItems) <= 1 || $initialIndex + 1 >= count($clientItems),
+        'icon' => Icon::render('chevron-right', ['size' => 'sm']),
+        'tooltip' => 'Next Article (j)',
+        'attributes' => 'data-reader-pane-nav="next"',
+    ]),
+], ['variant' => 'joined', 'size' => 'sm']);
+
+$initIsRead = $initialItem !== null && !empty($initialItem['isRead']);
+$initIsStarred = $initialItem !== null && !empty($initialItem['isStarred']);
+$initLink = $initialItem !== null ? (string)$initialItem['linkUrl'] : '';
+$initHasLink = $initLink !== '' && (bool)preg_match('#^https?://#i', $initLink);
+
+$inlineActionButtons = ButtonGroup::render([
+    Button::render('', [
+        'id' => 'reader-inline-read-btn',
+        'type' => 'button',
+        'variant' => 'secondary',
+        'size' => 'icon-sm',
+        'icon' => Icon::render($initIsRead ? 'eye-off' : 'eye', ['size' => 'sm']),
+        'tooltip' => $initIsRead ? 'Mark Unread (m)' : 'Mark Read (m)',
+        'attributes' => 'data-reader-pane-read="1"',
+    ]),
+    Button::render($initIsStarred ? 'Starred' : 'Star', [
+        'id' => 'reader-inline-star-btn',
+        'type' => 'button',
+        'variant' => $initIsStarred ? 'tonal' : 'secondary',
+        'size' => 'sm',
+        'tooltip' => $initIsStarred ? 'Remove Star (s)' : 'Star Article (s)',
+        'attributes' => 'data-reader-pane-star="1"',
+    ]),
+    Button::render('Open Original', [
+        'id' => 'reader-inline-open-btn',
+        'href' => $initHasLink ? $initLink : '#',
+        'variant' => 'tonal',
+        'size' => 'sm',
+        'class' => $initHasLink ? '' : 'hidden',
+        'icon' => Icon::render('external-link', ['size' => 'sm']),
+        'tooltip' => 'Open original article in new tab (o)',
+        'attributes' => 'target="_blank" rel="noopener noreferrer"',
+    ]),
+], ['variant' => 'joined', 'size' => 'sm']);
+
+ob_start();
+?>
+<div class="flex flex-col md:flex-row flex-1 min-h-0 min-w-0 bg-surface-base">
+  <!-- Pane 2: Scrollable Article List -->
+  <div id="reader-list-pane"
+       class="w-full md:w-88 shrink-0 border-r border-border-subtle bg-surface-base min-w-0 min-h-0 flex flex-col">
+    <?php if ($feedCount === 0): ?>
+      <div class="p-6">
+        <?= EmptyState::render([
+            'icon' => 'globe',
+            'title' => 'No Feeds Subscribed',
+            'description' => 'Pick curated feeds from Discover or add any RSS, Atom, or JSON Feed URL.',
+            'actions' => [
+                Button::render('Discover Feeds', [
+                    'type' => 'button',
+                    'variant' => 'primary',
+                    'size' => 'sm',
+                    'pill' => true,
+                    'icon' => Icon::render('compass', ['size' => 'sm']),
+                    'attributes' => 'data-dialog-trigger="reader-discover-dialog"',
+                ]),
+                Button::render('Add Feed', [
+                    'type' => 'button',
+                    'variant' => 'secondary',
+                    'size' => 'sm',
+                    'icon' => Icon::render('plus', ['size' => 'sm']),
+                    'attributes' => 'data-dialog-trigger="reader-feeds-drawer" data-reader-focus-add="1"',
+                ]),
+            ],
+        ]) ?>
+      </div>
+    <?php elseif ($items === []): ?>
+      <?php
+        $emptyTitle = match ($view) {
+            'starred' => 'No Starred Items',
+            'unread' => $hasActiveFilters ? 'No Unread Matches' : 'All Caught Up',
+            default => 'No Matching Articles',
+        };
+        $emptyDesc = $hasActiveFilters
+            ? 'No articles match your active folder, feed, or search filters.'
+            : ($view === 'unread'
+                ? 'Every item in this view has been read. Poll now to check for fresh articles.'
+                : 'Star articles to keep them handy, or switch back to All items.');
+        $emptyActions = [];
+        if ($hasActiveFilters) {
+            $emptyActions[] = Button::render('Clear Filters', [
+                'href' => '/reader?view=' . rawurlencode($view),
+                'variant' => 'secondary',
+                'size' => 'sm',
+            ]);
+        } elseif ($view !== 'all') {
+            $emptyActions[] = Button::render('View All Items', [
+                'href' => $buildReaderUrl(['view' => 'all']),
+                'variant' => 'secondary',
+                'size' => 'sm',
+            ]);
+        }
+        $emptyActions[] = Button::render('Poll Now', [
+            'type' => 'button',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+            'attributes' => 'data-reader-poll-now="true"',
+        ]);
+      ?>
+      <div class="p-6">
+        <?= EmptyState::render([
+            'icon' => 'file-text',
+            'title' => $emptyTitle,
+            'description' => $emptyDesc,
+            'actions' => $emptyActions,
+        ]) ?>
+      </div>
+    <?php else: ?>
+      <div id="reader-item-list"
+           data-view-mode="compact"
+           class="divide-y divide-border-subtle bg-surface-base overflow-y-auto flex-1 min-h-0 min-w-0">
+        <?php foreach ($items as $idx => $item):
+            $itemId = (int)($item['id'] ?? 0);
+            $itemTitle = (string)($item['title'] ?? 'Untitled');
+            $itemLink = trim((string)($item['link_url'] ?? ''));
+            $siteUrl = trim((string)($item['site_url'] ?? ''));
+            $itemHost = $extractHost($itemLink !== '' ? $itemLink : $siteUrl);
+            $sourceTitle = (string)($item['source_title'] ?? 'Feed');
+            $itemFolder = trim((string)($item['folder_name'] ?? ''));
+            $itemFormat = strtoupper((string)($item['format'] ?? 'rss'));
+            $publishedAt = (string)($item['published_at'] ?? '');
+            $publishedHuman = $publishedAt !== '' ? format_human_date($publishedAt) : '';
+            $excerpt = trim((string)($item['excerpt'] ?? ''));
+            $isRead = !empty($item['is_read']);
+            $isStarred = !empty($item['is_starred']);
+            $monogram = $sourceInitials($sourceTitle);
+            $isInitialSelected = ($initialItem !== null && (int)$initialItem['id'] === $itemId);
+
+            $readBtn = Button::render('', [
+                'type' => 'button',
+                'variant' => $isRead ? 'ghost' : 'secondary',
+                'size' => 'icon-sm',
+                'icon' => Icon::render($isRead ? 'eye-off' : 'eye', ['size' => 'sm']),
+                'tooltip' => $isRead ? "Mark Unread (m)\nMove item back to Unread" : "Mark Read (m)\nMark item as read",
+                'attributes' => 'data-reader-toggle-read="' . $itemId . '" data-next-read="' . ($isRead ? '0' : '1') . '"',
+            ]);
+            $starBtn = Button::render($isStarred ? 'Starred' : 'Star', [
+                'type' => 'button',
+                'variant' => $isStarred ? 'tonal' : 'ghost',
+                'size' => 'xs',
+                'tooltip' => $isStarred ? 'Remove Star (s)' : 'Star Article (s)',
+                'attributes' => 'data-reader-toggle-star="' . $itemId . '" data-is-starred="' . ($isStarred ? '1' : '0') . '"',
+            ]);
+            $rowActions = ButtonGroup::render([$readBtn, $starBtn], [
+                'variant' => 'joined',
+                'size' => 'sm',
+            ]);
+        ?>
+          <article class="px-4 py-3 transition-colors hover:bg-surface-elevated cursor-pointer min-w-0 <?= $isRead ? 'opacity-75' : '' ?> <?= $isInitialSelected ? 'bg-accent-container/40 border-l-2 border-accent' : '' ?>"
+                   data-reader-item-row="<?= $itemId ?>"
+                   data-reader-index="<?= $idx ?>"
+                   data-is-read="<?= $isRead ? '1' : '0' ?>"
+                   data-is-starred="<?= $isStarred ? '1' : '0' ?>"
+                   data-active="<?= $isInitialSelected ? '1' : '0' ?>">
+            <!-- Magazine Lead Header (shown only in Magazine mode) -->
+            <div data-magazine-only="1" class="hidden items-center justify-between gap-2 mb-2 min-w-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <div class="w-8 h-8 rounded-xl bg-accent-container/40 border border-accent-border/40 text-accent flex items-center justify-center font-semibold text-xs shrink-0 select-none" aria-hidden="true">
+                  <?= e($monogram) ?>
+                </div>
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-1 min-w-0">
+                    <?= Chip::render($sourceTitle, ['variant' => 'secondary', 'size' => 'sm']) ?>
+                    <?php if ($itemFolder !== ''): ?>
+                      <?= Chip::render($itemFolder, ['variant' => 'outline', 'size' => 'sm']) ?>
+                    <?php endif; ?>
+                  </div>
+                  <div class="flex items-center gap-1 text-xs text-text-muted mt-0.5 truncate">
+                    <span><?= e($itemFormat) ?></span>
+                    <?php if ($itemHost !== ''): ?>
+                      <span aria-hidden="true">·</span>
+                      <span class="truncate"><?= e($itemHost) ?></span>
+                    <?php endif; ?>
+                  </div>
+                </div>
+              </div>
+              <?php if ($publishedAt !== ''): ?>
+                <time datetime="<?= e($publishedAt) ?>" class="text-xs text-text-muted tabular-nums shrink-0">
+                  <?= e($publishedHuman) ?>
+                </time>
+              <?php endif; ?>
+            </div>
+
+            <div class="flex items-start gap-2.5 min-w-0">
+              <span data-reader-unread-dot
+                    class="mt-1.5 w-2 h-2 rounded-full shrink-0 <?= $isRead ? 'bg-transparent' : 'bg-accent' ?>"
+                    aria-hidden="true"></span>
+              <div class="min-w-0 flex-1 space-y-1">
+                <h3 class="text-sm leading-snug break-words <?= $isRead ? 'font-medium text-text-secondary' : 'font-semibold text-text-primary' ?>" data-reader-item-title>
+                  <a href="<?= e($itemLink !== '' ? $itemLink : ('#reader-item-' . $itemId)) ?>"
+                     data-reader-open-article="<?= $itemId ?>"
+                     class="hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 rounded">
+                    <?= e($itemTitle) ?>
+                  </a>
+                </h3>
+
+                <div data-compact-only="1" class="flex flex-wrap items-center gap-1.5 text-xs text-text-muted min-w-0">
+                  <span class="font-medium text-text-secondary truncate max-w-xs"><?= e($sourceTitle) ?></span>
+                  <?php if ($itemFolder !== ''): ?>
+                    <span aria-hidden="true">·</span>
+                    <span class="truncate max-w-xs"><?= e($itemFolder) ?></span>
+                  <?php endif; ?>
+                  <?php if ($publishedAt !== ''): ?>
+                    <span aria-hidden="true">·</span>
+                    <time datetime="<?= e($publishedAt) ?>" class="tabular-nums shrink-0">
+                      <?= e($publishedHuman) ?>
+                    </time>
+                  <?php endif; ?>
+                </div>
+
+                <?php if ($excerpt !== ''): ?>
+                  <p data-magazine-only="1" class="hidden text-xs text-text-secondary leading-relaxed line-clamp-2 break-words pt-1">
+                    <?= e($excerpt) ?>
+                  </p>
+                <?php endif; ?>
+
+                <div class="flex items-center justify-between gap-2 pt-1">
+                  <span data-reader-row-star-badge class="text-xs font-medium text-accent <?= $isStarred ? '' : 'hidden' ?>">Starred</span>
+                  <div class="flex items-center gap-1.5 ml-auto shrink-0">
+                    <?= $rowActions ?>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+  </div>
+
+  <!-- Pane 3: Inline Full Article Reader (visible md+, collapses to Drawer on smaller screens) -->
+  <div id="reader-inline-pane"
+       class="hidden md:flex flex-col flex-1 min-w-0 bg-surface-base overflow-y-auto">
+    <?php if ($initialItem === null): ?>
+      <div class="p-6 flex-1 flex items-center justify-center">
+        <?= EmptyState::render([
+            'icon' => 'book-open',
+            'title' => 'Ready to Read',
+            'description' => $feedCount === 0
+                ? 'Subscribe to feeds from the Discover catalog to populate your reading stream.'
+                : 'Select an article from the list to read its sanitized content right here.',
+            'actions' => $feedCount === 0
+                ? [
+                    Button::render('Browse Discover Catalog', [
+                        'type' => 'button',
+                        'variant' => 'primary',
+                        'size' => 'sm',
+                        'icon' => Icon::render('compass', ['size' => 'sm']),
+                        'attributes' => 'data-dialog-trigger="reader-discover-dialog"',
+                    ]),
+                ]
+                : [],
+        ]) ?>
+      </div>
+    <?php else: ?>
+      <!-- Sticky Inline Reader Action Bar -->
+      <div class="sticky top-0 z-10 px-6 py-2.5 border-b border-border-subtle bg-surface-base flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2 min-w-0">
+          <?= $inlineNavButtons ?>
+          <span id="reader-inline-position" class="text-xs text-text-muted tabular-nums">
+            <?= ($initialIndex + 1) . ' / ' . count($clientItems) ?>
+          </span>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <?= $inlineActionButtons ?>
+        </div>
+      </div>
+
+      <!-- Article Content Surface -->
+      <article class="px-6 py-6 max-w-3xl w-full space-y-5 min-w-0">
+        <header class="space-y-2.5 min-w-0">
+          <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+            <span id="reader-inline-source" class="inline-flex items-center rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 text-xs font-medium text-text-primary max-w-full truncate">
+              <?= e((string)$initialItem['sourceTitle']) ?>
+            </span>
+            <span id="reader-inline-folder" class="<?= $initialItem['folderName'] !== '' ? '' : 'hidden' ?> inline-flex items-center rounded-full border border-border-subtle px-2.5 py-0.5 text-xs text-text-secondary max-w-full truncate">
+              <?= e((string)$initialItem['folderName']) ?>
+            </span>
+            <span id="reader-inline-format" class="text-xs font-mono text-text-muted">
+              <?= e((string)$initialItem['format']) ?>
+            </span>
+            <span id="reader-inline-host" class="<?= $initialItem['host'] !== '' ? '' : 'hidden' ?> text-xs text-text-muted truncate max-w-full">
+              <?= $initialItem['host'] !== '' ? ('· ' . e((string)$initialItem['host'])) : '' ?>
+            </span>
+          </div>
+
+          <h2 id="reader-inline-title" class="text-xl font-bold text-text-primary leading-snug break-words">
+            <?= e((string)$initialItem['title']) ?>
+          </h2>
+
+          <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+            <time id="reader-inline-date"
+                  datetime="<?= e((string)$initialItem['publishedAt']) ?>"
+                  data-tooltip="<?= e((string)$initialItem['publishedAt']) ?>"
+                  class="tabular-nums">
+              <?= e((string)($initialItem['publishedHuman'] !== '' ? $initialItem['publishedHuman'] : $initialItem['publishedAt'])) ?>
+            </time>
+            <span id="reader-inline-status-label" class="text-text-secondary">
+              · <?= $initIsRead ? 'Read' : 'Unread' ?><?= $initIsStarred ? ' · Starred' : '' ?>
+            </span>
+          </div>
+        </header>
+
+        <div class="pt-4 border-t border-border-subtle min-w-0">
+          <?php
+            $initialProseBody = (string)$initialItem['summaryHtml'];
+            if ($initialProseBody === '') {
+                $fallbackText = (string)$initialItem['excerpt'] !== ''
+                    ? (string)$initialItem['excerpt']
+                    : 'This feed did not include an article body. Use Open Original to read the full story on the publisher site.';
+                $initialProseBody = '<p>' . e($fallbackText) . '</p>';
+            }
+          ?>
+          <?= Prose::render($initialProseBody, [
+              'size' => 'default',
+              'measure' => 'full',
+              'class' => 'break-words overflow-x-auto',
+              'attributes' => 'id="reader-inline-prose"',
+          ]) ?>
+        </div>
+      </article>
+    <?php endif; ?>
+  </div>
+</div>
+<?php
+$workspaceRightBody = (string)ob_get_clean();
+
+// 7. Build Feeds & OPML Management Drawer.
 ob_start();
 ?>
 <div class="space-y-6">
@@ -239,7 +996,7 @@ ob_start();
       <?= Input::render('folder', [
           'id' => 'reader-feed-folder',
           'label' => 'Folder (optional)',
-          'placeholder' => 'News, Engineering, Security',
+          'placeholder' => 'Tech, Open Source, Science',
       ]) ?>
       <?= Input::render('custom_title', [
           'id' => 'reader-feed-custom-title',
@@ -264,7 +1021,7 @@ ob_start();
       <h2 class="text-sm font-semibold text-text-primary">Subscribed Feeds (<?= $feedCount ?>)</h2>
     </div>
     <?php if ($feedCount === 0): ?>
-      <p class="text-xs text-text-muted">No subscriptions yet. Add an RSS, Atom, or JSON Feed URL above or import an OPML file below.</p>
+      <p class="text-xs text-text-muted">No subscriptions yet. Add a feed URL above, pick from Discover, or import an OPML file below.</p>
     <?php else: ?>
       <div id="reader-feed-list" class="divide-y divide-border-subtle border border-border-subtle rounded-xl overflow-hidden">
         <?php foreach ($feeds as $fd):
@@ -350,7 +1107,110 @@ $drawerFooter = Button::render('Close', [
     'attributes' => 'data-dialog-close="true"',
 ]);
 
-// Build Article Reader Drawer HTML (replaces legacy <details> excerpt with a clean Prose reading pane).
+// 8. Build Curated Feed Discover Dialog.
+ob_start();
+?>
+<div id="reader-discover-body" class="flex flex-col gap-4 min-w-0">
+  <div class="flex flex-col md:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-border-subtle">
+    <div id="reader-discover-categories" class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter catalog by category">
+      <?= Button::render('All', [
+          'type' => 'button',
+          'variant' => 'tonal',
+          'size' => 'xs',
+          'attributes' => 'data-discover-category="all" aria-pressed="true"',
+      ]) ?>
+      <?php foreach ($discoverCategories as $cat): ?>
+        <?= Button::render((string)$cat['label'], [
+            'type' => 'button',
+            'variant' => 'ghost',
+            'size' => 'xs',
+            'attributes' => 'data-discover-category="' . e((string)$cat['slug']) . '" aria-pressed="false"',
+        ]) ?>
+      <?php endforeach; ?>
+    </div>
+    <div class="w-full md:w-56 shrink-0">
+      <?= SearchField::render('discover_q', [
+          'id' => 'reader-discover-search',
+          'size' => 'sm',
+          'placeholder' => 'Search curated feeds...',
+      ]) ?>
+    </div>
+  </div>
+
+  <div class="flex items-center justify-between gap-2 text-xs text-text-muted">
+    <span id="reader-discover-count" class="tabular-nums"><?= count($discoverFeeds) ?> starter feeds</span>
+    <span>Click Subscribe to file into the matching category folder</span>
+  </div>
+
+  <div id="reader-discover-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-96 overflow-y-auto pr-1">
+    <?php foreach ($discoverFeeds as $entry):
+        $cId = (string)($entry['id'] ?? '');
+        $cTitle = (string)($entry['title'] ?? 'Feed');
+        $cCat = (string)($entry['category'] ?? '');
+        $cCatLabel = (string)($entry['category_label'] ?? '');
+        $cDesc = (string)($entry['description'] ?? '');
+        $cUrl = (string)($entry['feed_url'] ?? '');
+        $cSite = (string)($entry['site_url'] ?? '');
+        $cFormat = strtoupper((string)($entry['format'] ?? 'rss'));
+        $cHost = $extractHost($cSite !== '' ? $cSite : $cUrl);
+        $cSubscribed = !empty($entry['subscribed']);
+        $searchHaystack = mb_strtolower($cTitle . ' ' . $cDesc . ' ' . $cCatLabel . ' ' . $cHost);
+    ?>
+      <div class="p-3.5 rounded-xl border border-border-subtle bg-surface-raised flex flex-col justify-between gap-3 min-w-0"
+           data-discover-card="<?= e($cId) ?>"
+           data-discover-cat="<?= e($cCat) ?>"
+           data-discover-search="<?= e($searchHaystack) ?>">
+        <div class="space-y-1.5 min-w-0">
+          <div class="flex items-start justify-between gap-2 min-w-0">
+            <h3 class="text-sm font-semibold text-text-primary leading-snug break-words min-w-0">
+              <?= e($cTitle) ?>
+            </h3>
+            <?= Chip::render($cCatLabel, ['variant' => 'outline', 'size' => 'sm']) ?>
+          </div>
+          <p class="text-xs text-text-secondary leading-relaxed break-words">
+            <?= e($cDesc) ?>
+          </p>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-border-subtle min-w-0">
+          <div class="flex items-center gap-1.5 text-xs text-text-muted truncate min-w-0">
+            <span class="font-mono"><?= e($cFormat) ?></span>
+            <?php if ($cHost !== ''): ?>
+              <span aria-hidden="true">·</span>
+              <span class="truncate"><?= e($cHost) ?></span>
+            <?php endif; ?>
+          </div>
+          <?php if ($cSubscribed): ?>
+            <?= Button::render('Subscribed', [
+                'type' => 'button',
+                'variant' => 'tonal',
+                'size' => 'xs',
+                'disabled' => true,
+                'icon' => Icon::render('check', ['size' => 'xs']),
+                'attributes' => 'data-discover-subscribe="1" data-subscribed="1"',
+            ]) ?>
+          <?php else: ?>
+            <?= Button::render('Subscribe', [
+                'type' => 'button',
+                'variant' => 'primary',
+                'size' => 'xs',
+                'icon' => Icon::render('plus', ['size' => 'xs']),
+                'attributes' => 'data-discover-subscribe="1" data-feed-url="' . e($cUrl) . '" data-feed-folder="' . e($cCatLabel) . '" data-feed-title="' . e($cTitle) . '"',
+            ]) ?>
+          <?php endif; ?>
+        </div>
+      </div>
+    <?php endforeach; ?>
+  </div>
+
+  <p id="reader-discover-empty" class="hidden text-center text-xs text-text-muted py-6">
+    No starter feeds match your filter. Try another category or add a custom URL in Feeds &amp; OPML.
+  </p>
+</div>
+<?php
+$discoverDialogContent = (string)ob_get_clean();
+
+// 9. Build Responsive Mobile Article Reader Drawer (< md).
 $paneNavButtons = ButtonGroup::render([
     Button::render('', [
         'id' => 'reader-pane-prev-btn',
@@ -358,7 +1218,7 @@ $paneNavButtons = ButtonGroup::render([
         'variant' => 'secondary',
         'size' => 'icon-sm',
         'icon' => Icon::render('chevron-left', ['size' => 'sm']),
-        'tooltip' => "Previous Article (k)",
+        'tooltip' => 'Previous Article (k)',
         'attributes' => 'data-reader-pane-nav="prev"',
     ]),
     Button::render('', [
@@ -367,7 +1227,7 @@ $paneNavButtons = ButtonGroup::render([
         'variant' => 'secondary',
         'size' => 'icon-sm',
         'icon' => Icon::render('chevron-right', ['size' => 'sm']),
-        'tooltip' => "Next Article (j)",
+        'tooltip' => 'Next Article (j)',
         'attributes' => 'data-reader-pane-nav="next"',
     ]),
 ], ['variant' => 'joined', 'size' => 'sm']);
@@ -379,7 +1239,7 @@ $paneActionButtons = ButtonGroup::render([
         'variant' => 'secondary',
         'size' => 'icon-sm',
         'icon' => Icon::render('eye', ['size' => 'sm']),
-        'tooltip' => "Toggle Read/Unread (m)",
+        'tooltip' => 'Toggle Read/Unread (m)',
         'attributes' => 'data-reader-pane-read="1"',
     ]),
     Button::render('Star', [
@@ -387,7 +1247,7 @@ $paneActionButtons = ButtonGroup::render([
         'type' => 'button',
         'variant' => 'secondary',
         'size' => 'sm',
-        'tooltip' => "Toggle Star (s)",
+        'tooltip' => 'Toggle Star (s)',
         'attributes' => 'data-reader-pane-star="1"',
     ]),
     Button::render('Open Original', [
@@ -396,7 +1256,7 @@ $paneActionButtons = ButtonGroup::render([
         'variant' => 'tonal',
         'size' => 'sm',
         'icon' => Icon::render('external-link', ['size' => 'sm']),
-        'tooltip' => "Open original article in new tab (o)",
+        'tooltip' => 'Open original article in new tab (o)',
         'attributes' => 'target="_blank" rel="noopener noreferrer"',
     ]),
 ], ['variant' => 'joined', 'size' => 'sm']);
@@ -467,14 +1327,15 @@ $articleDrawerFooter = '<div class="flex flex-wrap items-center justify-between 
     . '</div>'
     . '</div>';
 
-// Build Keyboard Shortcuts Help Dialog (? key).
+// 10. Build Keyboard Shortcuts Help Dialog.
 $shortcutRows = [
     ['keys' => ['j'], 'label' => 'Next article'],
     ['keys' => ['k'], 'label' => 'Previous article'],
-    ['keys' => ['Enter', 'Space'], 'label' => 'Open or toggle active article in reader drawer'],
+    ['keys' => ['Enter', 'Space'], 'label' => 'Focus or open active article'],
     ['keys' => ['m'], 'label' => 'Toggle read / unread on active article'],
     ['keys' => ['s'], 'label' => 'Toggle star / save on active article'],
     ['keys' => ['o'], 'label' => 'Open original article in a new tab'],
+    ['keys' => ['d'], 'label' => 'Open Discover curated feed catalog'],
     ['keys' => ['r'], 'label' => 'Refresh feeds and reload stream'],
     ['keys' => ['?'], 'label' => 'Show or hide this keyboard shortcuts guide'],
     ['keys' => ['Esc'], 'label' => 'Close active drawer or dialog'],
@@ -499,49 +1360,6 @@ ob_start();
 </div>
 <?php
 $shortcutsDialogContent = (string)ob_get_clean();
-
-$markAllDisabled = $unreadCount === 0;
-$markAllBtn = Button::render('Mark All Read', [
-    'id' => 'reader-mark-all-btn',
-    'type' => 'button',
-    'variant' => 'secondary',
-    'size' => 'sm',
-    'disabled' => $markAllDisabled,
-    'icon' => Icon::render('check', ['size' => 'sm']),
-    'attributes' => 'data-reader-mark-all-read="true"',
-]);
-$manageFeedsBtn = Button::render('Feeds & OPML', [
-    'type' => 'button',
-    'variant' => 'secondary',
-    'size' => 'sm',
-    'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
-    'attributes' => 'data-dialog-trigger="reader-feeds-drawer"',
-]);
-$toolbarActions = ButtonGroup::render([$markAllBtn, $manageFeedsBtn], [
-    'variant' => 'joined',
-    'size' => 'sm',
-]);
-
-$viewModeSwitcher = SegmentedControl::render(
-    'reader_view_mode',
-    [
-        [
-            'value' => 'compact',
-            'label' => 'Compact',
-            'tooltip' => 'Dense scannable headline rows',
-        ],
-        [
-            'value' => 'magazine',
-            'label' => 'Magazine',
-            'tooltip' => 'Editorial cards with lead excerpt and source badge',
-        ],
-    ],
-    'compact',
-    [
-        'id' => 'reader-view-mode-control',
-        'size' => 'sm',
-    ]
-);
 ?>
 
 <?= ModuleHeader::render([
@@ -554,283 +1372,26 @@ $viewModeSwitcher = SegmentedControl::render(
 ]) ?>
 
 <div id="reader-workspace-root"
-     class="w-full max-w-5xl mx-auto px-6 sm:px-8 pb-10 flex flex-col gap-5 min-w-0"
+     class="@container w-full flex-1 min-h-0 flex flex-col min-w-0"
      data-reader-state="<?= e(json_encode($clientState, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}') ?>">
-
-  <?= Tabs::render($viewTabs, $view, ['variant' => 'line', 'compact' => true]) ?>
-
-  <!-- Compact Toolbar: Stream Summary, View-Mode Switcher & Actions -->
-  <div class="flex flex-wrap items-center justify-between gap-3 min-w-0">
-    <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted min-w-0">
-      <?= Icon::render('book-open', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
-      <span data-reader-unread-summary class="text-text-secondary font-medium tabular-nums">
-        <?= $unreadCount ?> unread
-      </span>
-      <span aria-hidden="true">·</span>
-      <span class="tabular-nums"><?= $feedCount ?> <?= $feedCount === 1 ? 'feed' : 'feeds' ?></span>
-      <span aria-hidden="true" class="hidden sm:inline">·</span>
-      <span class="hidden sm:inline text-text-muted">
-        Fetcher: <?= $tuckerAvailable ? 'tucker' : 'PHP fallback' ?>
-      </span>
-      <span aria-hidden="true" class="hidden md:inline">·</span>
-      <span class="hidden md:flex items-center gap-1 text-text-muted">
-        <?= Kbd::render('?') ?>
-        <span>shortcuts</span>
-      </span>
-    </div>
-
-    <div class="flex flex-wrap items-center gap-2 ml-auto shrink-0">
-      <?= $viewModeSwitcher ?>
-      <?= $toolbarActions ?>
-    </div>
-  </div>
-
-  <!-- Filter Bar -->
-  <?php if ($feedCount > 0): ?>
-    <form method="get" action="/reader" class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-      <input type="hidden" name="view" value="<?= e($view) ?>">
-      <div class="md:col-span-3 min-w-0">
-        <?= NativeSelect::render('folder', [
-            'id' => 'reader-filter-folder',
-            'options' => $folderOptions,
-            'value' => $filterFolder,
-            'size' => 'sm',
-            'no_wrapper' => true,
-        ]) ?>
-      </div>
-      <div class="md:col-span-3 min-w-0">
-        <?= NativeSelect::render('source', [
-            'id' => 'reader-filter-source',
-            'options' => $sourceOptions,
-            'value' => $filterSourceId > 0 ? (string)$filterSourceId : '',
-            'size' => 'sm',
-            'no_wrapper' => true,
-        ]) ?>
-      </div>
-      <div class="md:col-span-3 lg:col-span-4 min-w-0">
-        <?= SearchField::render('q', [
-            'id' => 'reader-filter-q',
-            'value' => $filterQ,
-            'placeholder' => 'Search titles and summaries...',
-            'size' => 'sm',
-        ]) ?>
-      </div>
-      <div class="md:col-span-2 flex items-center gap-2 justify-end">
-        <?= Button::render('Filter', [
-            'type' => 'submit',
-            'variant' => 'secondary',
-            'size' => 'sm',
-        ]) ?>
-        <?php if ($hasActiveFilters): ?>
-          <?= Button::render('Clear', [
-              'href' => '/reader?view=' . rawurlencode($view),
-              'variant' => 'ghost',
-              'size' => 'sm',
-          ]) ?>
-        <?php endif; ?>
-      </div>
-    </form>
-  <?php endif; ?>
-
-  <!-- Article Stream or Empty State -->
-  <?php if ($feedCount === 0): ?>
-    <?= EmptyState::render([
-        'icon' => 'globe',
-        'title' => 'No Feeds Subscribed Yet',
-        'description' => 'Subscribe to your favorite RSS, Atom, or JSON Feed 1.1 sites, or import an OPML 2.0 subscription list.',
-        'actions' => [
-            Button::render('Add Feed', [
-                'type' => 'button',
-                'variant' => 'primary',
-                'size' => 'sm',
-                'pill' => true,
-                'icon' => Icon::render('plus', ['size' => 'sm']),
-                'attributes' => 'data-dialog-trigger="reader-feeds-drawer" data-reader-focus-add="1"',
-            ]),
-        ],
-    ]) ?>
-  <?php elseif ($items === []): ?>
-    <?php
-      $emptyTitle = match ($view) {
-          'starred' => 'No Starred Items',
-          'unread' => $hasActiveFilters ? 'No Unread Matches' : 'All Caught Up',
-          default => 'No Matching Articles',
-      };
-      $emptyDesc = $hasActiveFilters
-          ? 'No items match your active folder, feed, or search filters.'
-          : ($view === 'unread'
-              ? 'You have read all items in your subscribed feeds. Poll now to check for fresh articles.'
-              : 'Star articles to keep them handy, or switch back to All items.');
-      $emptyActions = [];
-      if ($hasActiveFilters) {
-          $emptyActions[] = Button::render('Clear Filters', [
-              'href' => '/reader?view=' . rawurlencode($view),
-              'variant' => 'secondary',
-              'size' => 'sm',
-          ]);
-      } elseif ($view !== 'all') {
-          $emptyActions[] = Button::render('View All Items', [
-              'href' => $buildReaderUrl(['view' => 'all']),
-              'variant' => 'secondary',
-              'size' => 'sm',
-          ]);
-      }
-      $emptyActions[] = Button::render('Poll Now', [
-          'type' => 'button',
-          'variant' => 'primary',
-          'size' => 'sm',
-          'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
-          'attributes' => 'data-reader-poll-now="true"',
-      ]);
-    ?>
-    <?= EmptyState::render([
-        'icon' => 'file-text',
-        'title' => $emptyTitle,
-        'description' => $emptyDesc,
-        'actions' => $emptyActions,
-    ]) ?>
-  <?php else: ?>
-    <div id="reader-item-list"
-         data-view-mode="compact"
-         class="border border-border-subtle rounded-xl divide-y divide-border-subtle bg-surface-base overflow-hidden min-w-0">
-      <?php foreach ($items as $idx => $item):
-          $itemId = (int)($item['id'] ?? 0);
-          $itemTitle = (string)($item['title'] ?? 'Untitled');
-          $itemLink = trim((string)($item['link_url'] ?? ''));
-          $siteUrl = trim((string)($item['site_url'] ?? ''));
-          $itemHost = $extractHost($itemLink !== '' ? $itemLink : $siteUrl);
-          $sourceTitle = (string)($item['source_title'] ?? 'Feed');
-          $itemFolder = trim((string)($item['folder_name'] ?? ''));
-          $itemFormat = strtoupper((string)($item['format'] ?? 'rss'));
-          $publishedAt = (string)($item['published_at'] ?? '');
-          $publishedHuman = $publishedAt !== '' ? format_human_date($publishedAt) : '';
-          $excerpt = trim((string)($item['excerpt'] ?? ''));
-          $isRead = !empty($item['is_read']);
-          $isStarred = !empty($item['is_starred']);
-          $monogram = $sourceInitials($sourceTitle);
-
-          $openPaneBtn = Button::render('', [
-              'type' => 'button',
-              'variant' => 'ghost',
-              'size' => 'icon-sm',
-              'icon' => Icon::render('book-open', ['size' => 'sm']),
-              'tooltip' => "Read in Drawer (Enter)\nOpen sanitized article pane",
-              'attributes' => 'data-reader-open-article="' . $itemId . '"',
-          ]);
-          $readBtn = Button::render('', [
-              'type' => 'button',
-              'variant' => $isRead ? 'ghost' : 'secondary',
-              'size' => 'icon-sm',
-              'icon' => Icon::render($isRead ? 'eye-off' : 'eye', ['size' => 'sm']),
-              'tooltip' => $isRead ? "Mark Unread (m)\nMove item back to Unread" : "Mark Read (m)\nMark item as read",
-              'attributes' => 'data-reader-toggle-read="' . $itemId . '" data-next-read="' . ($isRead ? '0' : '1') . '"',
-          ]);
-          $starBtn = Button::render($isStarred ? 'Starred' : 'Star', [
-              'type' => 'button',
-              'variant' => $isStarred ? 'tonal' : 'ghost',
-              'size' => 'sm',
-              'tooltip' => $isStarred ? "Remove Star (s)" : "Star Article (s)",
-              'attributes' => 'data-reader-toggle-star="' . $itemId . '" data-is-starred="' . ($isStarred ? '1' : '0') . '"',
-          ]);
-          $rowButtons = [$openPaneBtn, $readBtn, $starBtn];
-          if ($itemLink !== '') {
-              $rowButtons[] = Button::render('', [
-                  'href' => $itemLink,
-                  'variant' => 'ghost',
-                  'size' => 'icon-sm',
-                  'icon' => Icon::render('external-link', ['size' => 'sm']),
-                  'tooltip' => "Open Original (o)\nOpen article in a new tab",
-                  'attributes' => 'target="_blank" rel="noopener noreferrer"',
-              ]);
-          }
-          $rowActions = ButtonGroup::render($rowButtons, [
-              'variant' => 'joined',
-              'size' => 'sm',
-          ]);
-      ?>
-        <article class="px-4 py-3 sm:px-5 transition-colors hover:bg-surface-raised cursor-pointer min-w-0 <?= $isRead ? 'opacity-75' : '' ?>"
-                 data-reader-item-row="<?= $itemId ?>"
-                 data-reader-index="<?= $idx ?>"
-                 data-is-read="<?= $isRead ? '1' : '0' ?>"
-                 data-is-starred="<?= $isStarred ? '1' : '0' ?>"
-                 data-active="0">
-          <!-- Magazine Visual Lead Header (shown only in Magazine view) -->
-          <div data-magazine-only="1" class="hidden items-center justify-between gap-3 mb-2.5 min-w-0">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <div class="w-9 h-9 rounded-xl bg-accent-container/40 border border-accent-border/40 text-accent flex items-center justify-center font-semibold text-xs shrink-0 select-none" aria-hidden="true">
-                <?= e($monogram) ?>
-              </div>
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                  <?= Chip::render($sourceTitle, ['variant' => 'secondary', 'size' => 'sm']) ?>
-                  <?php if ($itemFolder !== ''): ?>
-                    <?= Chip::render($itemFolder, ['variant' => 'outline', 'size' => 'sm']) ?>
-                  <?php endif; ?>
-                </div>
-                <div class="flex items-center gap-1.5 text-xs text-text-muted mt-0.5 truncate">
-                  <span><?= e($itemFormat) ?></span>
-                  <?php if ($itemHost !== ''): ?>
-                    <span aria-hidden="true">·</span>
-                    <span class="truncate"><?= e($itemHost) ?></span>
-                  <?php endif; ?>
-                </div>
-              </div>
-            </div>
-            <?php if ($publishedAt !== ''): ?>
-              <time datetime="<?= e($publishedAt) ?>" class="text-xs text-text-muted tabular-nums shrink-0">
-                <?= e($publishedHuman) ?>
-              </time>
-            <?php endif; ?>
-          </div>
-
-          <!-- Row / Card Main Body -->
-          <div data-reader-row-layout class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
-            <div class="flex items-start gap-2.5 min-w-0 flex-1">
-              <span data-reader-unread-dot
-                    class="mt-1.5 w-2 h-2 rounded-full shrink-0 <?= $isRead ? 'bg-transparent' : 'bg-accent' ?>"
-                    aria-hidden="true"></span>
-              <div class="min-w-0 flex-1 space-y-1">
-                <h2 class="text-sm leading-snug break-words <?= $isRead ? 'font-medium text-text-secondary' : 'font-semibold text-text-primary' ?>" data-reader-item-title>
-                  <a href="<?= e($itemLink !== '' ? $itemLink : ('#reader-item-' . $itemId)) ?>"
-                     data-reader-open-article="<?= $itemId ?>"
-                     class="hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 rounded">
-                    <?= e($itemTitle) ?>
-                  </a>
-                </h2>
-
-                <!-- Compact inline metadata strip (hidden in Magazine mode where header carries badges) -->
-                <div data-compact-only="1" class="flex flex-wrap items-center gap-1.5 text-xs text-text-muted min-w-0">
-                  <span class="font-medium text-text-secondary truncate max-w-xs"><?= e($sourceTitle) ?></span>
-                  <?php if ($itemFolder !== ''): ?>
-                    <span aria-hidden="true">·</span>
-                    <span class="truncate max-w-xs"><?= e($itemFolder) ?></span>
-                  <?php endif; ?>
-                  <?php if ($publishedAt !== ''): ?>
-                    <span aria-hidden="true">·</span>
-                    <time datetime="<?= e($publishedAt) ?>" class="tabular-nums shrink-0">
-                      <?= e($publishedHuman) ?>
-                    </time>
-                  <?php endif; ?>
-                </div>
-
-                <!-- Magazine lead excerpt (shown only in Magazine view) -->
-                <?php if ($excerpt !== ''): ?>
-                  <p data-magazine-only="1" class="hidden text-xs sm:text-sm text-text-secondary leading-relaxed line-clamp-2 break-words pt-0.5">
-                    <?= e($excerpt) ?>
-                  </p>
-                <?php endif; ?>
-              </div>
-            </div>
-
-            <div data-reader-row-actions class="flex items-center justify-end gap-2 shrink-0">
-              <?= $rowActions ?>
-            </div>
-          </div>
-        </article>
-      <?php endforeach; ?>
-    </div>
-  <?php endif; ?>
+  <?= SplitPane::render([
+      'variant' => 'workspace',
+      'leftLabel' => 'Feed folders and subscriptions',
+      'leftHeader' => $railLeftHeader,
+      'left' => $railLeftBody,
+      'leftFooter' => $railLeftFooter,
+      'rightHeader' => $workspaceRightHeader,
+      'right' => $workspaceRightBody,
+  ]) ?>
 </div>
+
+<?= Dialog::render([
+    'id' => 'reader-discover-dialog',
+    'size' => 'xl',
+    'title' => 'Discover Feeds',
+    'description' => 'Browse curated public feeds by category and subscribe in one click.',
+    'content' => $discoverDialogContent,
+]) ?>
 
 <?= Drawer::render([
     'id' => 'reader-article-drawer',
@@ -867,7 +1428,7 @@ $viewModeSwitcher = SegmentedControl::render(
   const root = document.getElementById('reader-workspace-root');
   if (!root) return;
 
-  // 1. Parse bootstrap state and preloaded sanitized article items.
+  // 1. Parse bootstrap state and preloaded HtmlSanitizer-cleaned article items.
   let state = {};
   try {
     state = JSON.parse(root.getAttribute('data-reader-state') || '{}');
@@ -898,11 +1459,13 @@ $viewModeSwitcher = SegmentedControl::render(
 
   const feedsDrawer = document.getElementById('reader-feeds-drawer');
   const articleDrawer = document.getElementById('reader-article-drawer');
+  const discoverDialog = document.getElementById('reader-discover-dialog');
   const shortcutsDialog = document.getElementById('reader-shortcuts-dialog');
   const itemListEl = document.getElementById('reader-item-list');
   const viewModeControl = document.getElementById('reader-view-mode-control');
   const unreadSummaryEl = root.querySelector('[data-reader-unread-summary]');
   const markAllBtnEl = document.getElementById('reader-mark-all-btn');
+  const railSearchInput = document.getElementById('reader-rail-search');
   const subscribeForm = document.getElementById('reader-subscribe-form');
   const subscribeError = document.getElementById('reader-subscribe-error');
   const subscribeSubmit = document.getElementById('reader-subscribe-submit');
@@ -910,24 +1473,54 @@ $viewModeSwitcher = SegmentedControl::render(
   const opmlError = document.getElementById('reader-opml-error');
   const opmlSubmit = document.getElementById('reader-opml-submit');
 
-  // Article Reader Drawer elements
-  const paneTitleEl = document.getElementById('reader-pane-title');
-  const paneSourceEl = document.getElementById('reader-pane-source');
-  const paneFolderEl = document.getElementById('reader-pane-folder');
-  const paneFormatEl = document.getElementById('reader-pane-format');
-  const paneHostEl = document.getElementById('reader-pane-host');
-  const paneDateEl = document.getElementById('reader-pane-date');
-  const paneStatusEl = document.getElementById('reader-pane-status-label');
-  const panePosEl = document.getElementById('reader-pane-position');
-  const paneProseEl = document.getElementById('reader-pane-prose');
-  const panePrevBtn = document.getElementById('reader-pane-prev-btn');
-  const paneNextBtn = document.getElementById('reader-pane-next-btn');
-  const paneReadBtn = document.getElementById('reader-pane-read-btn');
-  const paneStarBtn = document.getElementById('reader-pane-star-btn');
-  const paneOpenBtn = document.getElementById('reader-pane-open-btn');
-  const paneFooterOpenBtn = document.getElementById('reader-pane-footer-open-btn');
+  // Discover Catalog elements
+  const discoverSearchInput = document.getElementById('reader-discover-search');
+  const discoverGridEl = document.getElementById('reader-discover-grid');
+  const discoverCountEl = document.getElementById('reader-discover-count');
+  const discoverEmptyEl = document.getElementById('reader-discover-empty');
+  const discoverCatBar = document.getElementById('reader-discover-categories');
+  let activeDiscoverCategory = 'all';
+  let discoverSubscribedAny = false;
 
-  let activeItemId = 0;
+  // Dual Reader Surfaces: Inline Pane (desktop md+) and Slide-Over Drawer (mobile < md).
+  const readerSurfaces = [
+    {
+      title: document.getElementById('reader-inline-title'),
+      source: document.getElementById('reader-inline-source'),
+      folder: document.getElementById('reader-inline-folder'),
+      format: document.getElementById('reader-inline-format'),
+      host: document.getElementById('reader-inline-host'),
+      date: document.getElementById('reader-inline-date'),
+      status: document.getElementById('reader-inline-status-label'),
+      pos: document.getElementById('reader-inline-position'),
+      prose: document.getElementById('reader-inline-prose'),
+      prevBtn: document.getElementById('reader-inline-prev-btn'),
+      nextBtn: document.getElementById('reader-inline-next-btn'),
+      readBtn: document.getElementById('reader-inline-read-btn'),
+      starBtn: document.getElementById('reader-inline-star-btn'),
+      openBtn: document.getElementById('reader-inline-open-btn'),
+      footerOpenBtn: null,
+    },
+    {
+      title: document.getElementById('reader-pane-title'),
+      source: document.getElementById('reader-pane-source'),
+      folder: document.getElementById('reader-pane-folder'),
+      format: document.getElementById('reader-pane-format'),
+      host: document.getElementById('reader-pane-host'),
+      date: document.getElementById('reader-pane-date'),
+      status: document.getElementById('reader-pane-status-label'),
+      pos: document.getElementById('reader-pane-position'),
+      prose: document.getElementById('reader-pane-prose'),
+      prevBtn: document.getElementById('reader-pane-prev-btn'),
+      nextBtn: document.getElementById('reader-pane-next-btn'),
+      readBtn: document.getElementById('reader-pane-read-btn'),
+      starBtn: document.getElementById('reader-pane-star-btn'),
+      openBtn: document.getElementById('reader-pane-open-btn'),
+      footerOpenBtn: document.getElementById('reader-pane-footer-open-btn'),
+    },
+  ];
+
+  let activeItemId = Number(state.initialItemId || 0);
   let currentViewMode = 'compact';
   let isPolling = false;
 
@@ -939,6 +1532,10 @@ $viewModeSwitcher = SegmentedControl::render(
 
   function isSafeExternalUrl(url) {
     return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+  }
+
+  function isDesktopThreePane() {
+    return window.matchMedia && window.matchMedia('(min-width: 768px)').matches;
   }
 
   function getRows() {
@@ -976,7 +1573,7 @@ $viewModeSwitcher = SegmentedControl::render(
     return data;
   }
 
-  function updateUnreadSummary(counts) {
+  function updateCountsUi(counts) {
     if (!counts) return;
     if (typeof counts.unread === 'number') {
       state.unreadCount = counts.unread;
@@ -986,10 +1583,60 @@ $viewModeSwitcher = SegmentedControl::render(
       if (markAllBtnEl) {
         markAllBtnEl.disabled = counts.unread === 0;
       }
+      root.querySelectorAll('[data-reader-count-unread]').forEach(function (el) {
+        el.textContent = String(counts.unread);
+      });
+    }
+    if (typeof counts.starred === 'number') {
+      state.starredCount = counts.starred;
+      root.querySelectorAll('[data-reader-count-starred]').forEach(function (el) {
+        el.textContent = String(counts.starred);
+      });
+    }
+    if (typeof counts.all === 'number') {
+      state.allCount = counts.all;
+      root.querySelectorAll('[data-reader-count-all]').forEach(function (el) {
+        el.textContent = String(counts.all);
+      });
     }
   }
 
-  // 2. Compact / Magazine View-Mode Switcher (persisted in localStorage).
+  // 2. Left Rail Tree Filter (client-side live search across folders and feeds).
+  if (railSearchInput) {
+    railSearchInput.addEventListener('input', function () {
+      const q = railSearchInput.value.trim().toLowerCase();
+      const folderTree = document.getElementById('reader-folders-tree');
+      if (!folderTree) return;
+
+      const folderNodes = folderTree.querySelectorAll('.ui-nav-tree-node');
+      folderNodes.forEach(function (node) {
+        const folderText = (node.getAttribute('data-rail-folder-text') || '').toLowerCase();
+        const folderMatches = q !== '' && folderText.includes(q);
+        const leafLinks = node.querySelectorAll('[data-rail-filter-text]');
+        let visibleLeaves = 0;
+
+        leafLinks.forEach(function (leaf) {
+          const leafText = (leaf.getAttribute('data-rail-filter-text') || '').toLowerCase();
+          const show = q === '' || folderMatches || leafText.includes(q);
+          leaf.classList.toggle('hidden', !show);
+          if (show) visibleLeaves++;
+        });
+
+        const showNode = q === '' || folderMatches || visibleLeaves > 0;
+        node.classList.toggle('hidden', !showNode);
+      });
+
+      // Handle flat leaf-only trees (when user has no named folders).
+      if (folderNodes.length === 0) {
+        folderTree.querySelectorAll('[data-rail-filter-text]').forEach(function (leaf) {
+          const leafText = (leaf.getAttribute('data-rail-filter-text') || '').toLowerCase();
+          leaf.classList.toggle('hidden', q !== '' && !leafText.includes(q));
+        });
+      }
+    });
+  }
+
+  // 3. Compact / Magazine View-Mode Switcher (persisted in localStorage).
   function applyViewMode(mode, persist) {
     const next = mode === 'magazine' ? 'magazine' : 'compact';
     currentViewMode = next;
@@ -1006,57 +1653,7 @@ $viewModeSwitcher = SegmentedControl::render(
     const isMag = next === 'magazine';
     itemListEl.setAttribute('data-view-mode', next);
 
-    itemListEl.classList.toggle('border', !isMag);
-    itemListEl.classList.toggle('border-border-subtle', !isMag);
-    itemListEl.classList.toggle('rounded-xl', !isMag);
-    itemListEl.classList.toggle('divide-y', !isMag);
-    itemListEl.classList.toggle('divide-border-subtle', !isMag);
-    itemListEl.classList.toggle('bg-surface-base', !isMag);
-    itemListEl.classList.toggle('overflow-hidden', !isMag);
-
-    itemListEl.classList.toggle('grid', isMag);
-    itemListEl.classList.toggle('grid-cols-1', isMag);
-    itemListEl.classList.toggle('md:grid-cols-2', isMag);
-    itemListEl.classList.toggle('gap-4', isMag);
-
     getRows().forEach(function (row) {
-      // Compact classes
-      row.classList.toggle('px-4', !isMag);
-      row.classList.toggle('py-3', !isMag);
-      row.classList.toggle('sm:px-5', !isMag);
-
-      // Magazine card classes
-      row.classList.toggle('rounded-xl', isMag);
-      row.classList.toggle('border', isMag);
-      row.classList.toggle('border-border-subtle', isMag);
-      row.classList.toggle('bg-surface-raised', isMag);
-      row.classList.toggle('p-4', isMag);
-      row.classList.toggle('sm:p-5', isMag);
-      row.classList.toggle('flex', isMag);
-      row.classList.toggle('flex-col', isMag);
-      row.classList.toggle('justify-between', isMag);
-      row.classList.toggle('gap-3', isMag);
-
-      const layoutEl = row.querySelector('[data-reader-row-layout]');
-      if (layoutEl) {
-        layoutEl.classList.toggle('sm:flex-row', !isMag);
-        layoutEl.classList.toggle('sm:items-center', !isMag);
-        layoutEl.classList.toggle('flex-1', isMag);
-      }
-
-      const actionsEl = row.querySelector('[data-reader-row-actions]');
-      if (actionsEl) {
-        actionsEl.classList.toggle('pt-2', isMag);
-        actionsEl.classList.toggle('border-t', isMag);
-        actionsEl.classList.toggle('border-border-subtle', isMag);
-      }
-
-      const titleEl = row.querySelector('[data-reader-item-title]');
-      if (titleEl) {
-        titleEl.classList.toggle('text-sm', !isMag);
-        titleEl.classList.toggle('text-base', isMag);
-      }
-
       row.querySelectorAll('[data-magazine-only]').forEach(function (el) {
         el.classList.toggle('hidden', !isMag);
         if (el.tagName === 'DIV') {
@@ -1109,7 +1706,7 @@ $viewModeSwitcher = SegmentedControl::render(
     applyViewMode(saved, false);
   }
 
-  // 3. Active Row Selection & Smooth Scroll (j / k navigation).
+  // 4. Active Row Selection & Dual Surface Sync (Inline Pane + Mobile Drawer).
   function setActiveItem(itemId, scrollIntoView) {
     const rows = getRows();
     if (!rows.length) {
@@ -1124,20 +1721,136 @@ $viewModeSwitcher = SegmentedControl::render(
     rows.forEach(function (row) {
       const isSelected = row === targetRow;
       row.setAttribute('data-active', isSelected ? '1' : '0');
-      row.classList.toggle('ring-2', isSelected);
-      row.classList.toggle('ring-accent/60', isSelected);
       row.classList.toggle('bg-accent-container/40', isSelected);
-      if (currentViewMode === 'compact') {
-        row.classList.toggle('border-l-2', isSelected);
-        row.classList.toggle('border-accent', isSelected);
-      } else {
-        row.classList.remove('border-l-2');
-        row.classList.toggle('border-accent', isSelected);
-      }
+      row.classList.toggle('border-l-2', isSelected);
+      row.classList.toggle('border-accent', isSelected);
     });
 
     if (scrollIntoView) {
       targetRow.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+
+  function syncSurfaceToolbars(item) {
+    if (!item) return;
+    const rows = getRows();
+    const idx = rows.findIndex(function (r) {
+      return Number(r.getAttribute('data-reader-item-row') || 0) === item.id;
+    });
+
+    const posText = idx >= 0 ? String(idx + 1) + ' / ' + String(rows.length) : '';
+    const statusParts = [item.isRead ? 'Read' : 'Unread'];
+    if (item.isStarred) statusParts.push('Starred');
+    const statusText = '· ' + statusParts.join(' · ');
+    const hasLink = isSafeExternalUrl(item.linkUrl);
+
+    readerSurfaces.forEach(function (s) {
+      if (s.pos) s.pos.textContent = posText;
+      if (s.prevBtn) s.prevBtn.disabled = idx <= 0;
+      if (s.nextBtn) s.nextBtn.disabled = idx < 0 || idx + 1 >= rows.length;
+
+      if (s.readBtn) {
+        s.readBtn.setAttribute('data-tooltip', item.isRead ? 'Mark Unread (m)' : 'Mark Read (m)');
+        s.readBtn.setAttribute('aria-pressed', item.isRead ? 'true' : 'false');
+        if (icons.eye && icons.eyeOff) {
+          s.readBtn.innerHTML = item.isRead ? icons.eyeOff : icons.eye;
+        }
+      }
+      if (s.starBtn) {
+        s.starBtn.textContent = item.isStarred ? 'Starred' : 'Star';
+        s.starBtn.setAttribute('aria-pressed', item.isStarred ? 'true' : 'false');
+        s.starBtn.setAttribute('data-tooltip', item.isStarred ? 'Remove Star (s)' : 'Star Article (s)');
+      }
+      if (s.status) {
+        s.status.textContent = statusText;
+      }
+      [s.openBtn, s.footerOpenBtn].forEach(function (linkBtn) {
+        if (!linkBtn) return;
+        if (hasLink) {
+          linkBtn.setAttribute('href', item.linkUrl);
+          linkBtn.classList.remove('hidden');
+        } else {
+          linkBtn.setAttribute('href', '#');
+          linkBtn.classList.add('hidden');
+        }
+      });
+    });
+  }
+
+  function renderArticleContent(item) {
+    if (!item) return;
+
+    readerSurfaces.forEach(function (s) {
+      if (s.title) s.title.textContent = item.title || 'Untitled';
+      if (s.source) s.source.textContent = item.sourceTitle || 'Feed';
+      if (s.folder) {
+        if (item.folderName) {
+          s.folder.textContent = item.folderName;
+          s.folder.classList.remove('hidden');
+        } else {
+          s.folder.textContent = '';
+          s.folder.classList.add('hidden');
+        }
+      }
+      if (s.format) s.format.textContent = item.format || 'RSS';
+      if (s.host) {
+        if (item.host) {
+          s.host.textContent = '· ' + item.host;
+          s.host.classList.remove('hidden');
+        } else {
+          s.host.textContent = '';
+          s.host.classList.add('hidden');
+        }
+      }
+      if (s.date) {
+        s.date.textContent = item.publishedHuman || item.publishedAt || '';
+        if (item.publishedAt) {
+          s.date.setAttribute('datetime', item.publishedAt);
+          s.date.setAttribute('data-tooltip', item.publishedAt);
+        }
+      }
+      if (s.prose) {
+        if (item.summaryHtml) {
+          s.prose.innerHTML = item.summaryHtml;
+        } else if (item.excerpt) {
+          const p = document.createElement('p');
+          p.textContent = item.excerpt;
+          s.prose.innerHTML = '';
+          s.prose.appendChild(p);
+        } else {
+          const p = document.createElement('p');
+          p.className = 'text-text-muted';
+          p.textContent = 'This feed did not include an article body. Use Open Original to read the full story on the publisher site.';
+          s.prose.innerHTML = '';
+          s.prose.appendChild(p);
+        }
+      }
+    });
+
+    syncSurfaceToolbars(item);
+  }
+
+  function openArticle(itemId, openDrawerOnMobile) {
+    const item = itemById.get(itemId);
+    if (!item) return;
+
+    setActiveItem(itemId, false);
+    renderArticleContent(item);
+
+    const inlinePane = document.getElementById('reader-inline-pane');
+    if (inlinePane) inlinePane.scrollTop = 0;
+
+    if (openDrawerOnMobile && !isDesktopThreePane() && articleDrawer) {
+      if (!articleDrawer.open && typeof articleDrawer.showModal === 'function') {
+        articleDrawer.showModal();
+      }
+      const drawerScroll = document.getElementById('reader-pane-prose');
+      const scroller = drawerScroll ? drawerScroll.closest('.overflow-y-auto') : null;
+      if (scroller) scroller.scrollTop = 0;
+    }
+
+    if (!item.isRead) {
+      toggleReadState(itemId, true, true);
     }
   }
 
@@ -1157,13 +1870,12 @@ $viewModeSwitcher = SegmentedControl::render(
 
     const nextId = Number(rows[currentIdx].getAttribute('data-reader-item-row') || 0);
     setActiveItem(nextId, true);
-
-    if (articleDrawer && articleDrawer.open && nextId > 0) {
-      openArticleDrawer(nextId);
+    if (nextId > 0) {
+      openArticle(nextId, Boolean(articleDrawer && articleDrawer.open));
     }
   }
 
-  // 4. Sync Row & Article Drawer Read / Star UI.
+  // 5. Read / Star / Poll Mutations.
   function syncRowReadUi(itemId, isRead) {
     const item = itemById.get(itemId);
     if (item) item.isRead = isRead;
@@ -1198,7 +1910,7 @@ $viewModeSwitcher = SegmentedControl::render(
     }
 
     if (activeItemId === itemId) {
-      syncPaneToolbar(itemById.get(itemId));
+      syncSurfaceToolbars(itemById.get(itemId));
     }
   }
 
@@ -1215,56 +1927,15 @@ $viewModeSwitcher = SegmentedControl::render(
         starBtn.textContent = isStarred ? 'Starred' : 'Star';
         starBtn.setAttribute('data-tooltip', isStarred ? 'Remove Star (s)' : 'Star Article (s)');
       }
+      const starBadge = row.querySelector('[data-reader-row-star-badge]');
+      if (starBadge) {
+        starBadge.classList.toggle('hidden', !isStarred);
+      }
     }
 
     if (activeItemId === itemId) {
-      syncPaneToolbar(itemById.get(itemId));
+      syncSurfaceToolbars(itemById.get(itemId));
     }
-  }
-
-  function syncPaneToolbar(item) {
-    if (!item) return;
-    const rows = getRows();
-    const idx = rows.findIndex(function (r) {
-      return Number(r.getAttribute('data-reader-item-row') || 0) === item.id;
-    });
-
-    if (panePosEl) {
-      panePosEl.textContent = idx >= 0 ? String(idx + 1) + ' / ' + String(rows.length) : '';
-    }
-    if (panePrevBtn) panePrevBtn.disabled = idx <= 0;
-    if (paneNextBtn) paneNextBtn.disabled = idx < 0 || idx + 1 >= rows.length;
-
-    if (paneReadBtn) {
-      paneReadBtn.setAttribute('data-tooltip', item.isRead ? 'Mark Unread (m)' : 'Mark Read (m)');
-      paneReadBtn.setAttribute('aria-pressed', item.isRead ? 'true' : 'false');
-      if (icons.eye && icons.eyeOff) {
-        paneReadBtn.innerHTML = item.isRead ? icons.eyeOff : icons.eye;
-      }
-    }
-    if (paneStarBtn) {
-      paneStarBtn.textContent = item.isStarred ? 'Starred' : 'Star';
-      paneStarBtn.setAttribute('aria-pressed', item.isStarred ? 'true' : 'false');
-      paneStarBtn.setAttribute('data-tooltip', item.isStarred ? 'Remove Star (s)' : 'Star Article (s)');
-    }
-    if (paneStatusEl) {
-      const parts = [];
-      parts.push(item.isRead ? 'Read' : 'Unread');
-      if (item.isStarred) parts.push('Starred');
-      paneStatusEl.textContent = '· ' + parts.join(' · ');
-    }
-
-    const hasLink = isSafeExternalUrl(item.linkUrl);
-    [paneOpenBtn, paneFooterOpenBtn].forEach(function (linkBtn) {
-      if (!linkBtn) return;
-      if (hasLink) {
-        linkBtn.setAttribute('href', item.linkUrl);
-        linkBtn.classList.remove('hidden');
-      } else {
-        linkBtn.setAttribute('href', '#');
-        linkBtn.classList.add('hidden');
-      }
-    });
   }
 
   async function toggleReadState(itemId, nextRead, silent) {
@@ -1274,7 +1945,7 @@ $viewModeSwitcher = SegmentedControl::render(
         item_id: itemId,
         is_read: nextRead,
       });
-      updateUnreadSummary(data.counts);
+      updateCountsUi(data.counts);
       syncRowReadUi(itemId, nextRead);
       if (!silent) {
         notify(nextRead ? 'Marked as read.' : 'Marked as unread.', 'success');
@@ -1291,6 +1962,7 @@ $viewModeSwitcher = SegmentedControl::render(
     try {
       const data = await apiPost('/api/v1/reader/item/star', { item_id: itemId });
       const starred = Boolean(data.state && data.state.is_starred);
+      updateCountsUi(data.counts);
       syncRowStarUi(itemId, starred);
       notify(starred ? 'Article starred.' : 'Star removed.', 'success');
     } catch (err) {
@@ -1315,77 +1987,88 @@ $viewModeSwitcher = SegmentedControl::render(
     }
   }
 
-  // 5. Open Inline Article Reader Drawer with server-sanitized Prose content.
-  function openArticleDrawer(itemId) {
-    const item = itemById.get(itemId);
-    if (!item || !articleDrawer) return;
+  // 6. Curated Feed Discover Filtering & 1-Click Subscribe.
+  function applyDiscoverFilters() {
+    if (!discoverGridEl) return;
+    const q = discoverSearchInput ? discoverSearchInput.value.trim().toLowerCase() : '';
+    const cards = discoverGridEl.querySelectorAll('[data-discover-card]');
+    let visible = 0;
 
-    setActiveItem(itemId, false);
+    cards.forEach(function (card) {
+      const cat = (card.getAttribute('data-discover-cat') || '').toLowerCase();
+      const hay = (card.getAttribute('data-discover-search') || '').toLowerCase();
+      const catOk = activeDiscoverCategory === 'all' || cat === activeDiscoverCategory;
+      const qOk = q === '' || hay.includes(q);
+      const show = catOk && qOk;
+      card.classList.toggle('hidden', !show);
+      if (show) visible++;
+    });
 
-    if (paneTitleEl) paneTitleEl.textContent = item.title || 'Untitled';
-    if (paneSourceEl) paneSourceEl.textContent = item.sourceTitle || 'Feed';
-    if (paneFolderEl) {
-      if (item.folderName) {
-        paneFolderEl.textContent = item.folderName;
-        paneFolderEl.classList.remove('hidden');
-      } else {
-        paneFolderEl.textContent = '';
-        paneFolderEl.classList.add('hidden');
-      }
+    if (discoverCountEl) {
+      discoverCountEl.textContent = String(visible) + (visible === 1 ? ' starter feed' : ' starter feeds');
     }
-    if (paneFormatEl) paneFormatEl.textContent = item.format || 'RSS';
-    if (paneHostEl) {
-      if (item.host) {
-        paneHostEl.textContent = '· ' + item.host;
-        paneHostEl.classList.remove('hidden');
-      } else {
-        paneHostEl.textContent = '';
-        paneHostEl.classList.add('hidden');
-      }
-    }
-    if (paneDateEl) {
-      paneDateEl.textContent = item.publishedHuman || item.publishedAt || '';
-      if (item.publishedAt) {
-        paneDateEl.setAttribute('datetime', item.publishedAt);
-        paneDateEl.setAttribute('title', item.publishedAt);
-      }
-    }
-
-    if (paneProseEl) {
-      if (item.summaryHtml) {
-        paneProseEl.innerHTML = item.summaryHtml;
-      } else if (item.excerpt) {
-        const p = document.createElement('p');
-        p.textContent = item.excerpt;
-        paneProseEl.innerHTML = '';
-        paneProseEl.appendChild(p);
-      } else {
-        const p = document.createElement('p');
-        p.className = 'text-text-muted';
-        p.textContent = 'This feed did not include an article body. Use Open Original to read the full story on the publisher site.';
-        paneProseEl.innerHTML = '';
-        paneProseEl.appendChild(p);
-      }
-    }
-
-    syncPaneToolbar(item);
-
-    if (!articleDrawer.open && typeof articleDrawer.showModal === 'function') {
-      articleDrawer.showModal();
-    }
-
-    // Reset scroll position to top when switching articles.
-    const scrollContainer = paneProseEl ? paneProseEl.closest('.overflow-y-auto') : null;
-    if (scrollContainer) scrollContainer.scrollTop = 0;
-
-    // Auto-mark unread item as read on open (reversible anytime via `m`).
-    if (!item.isRead) {
-      toggleReadState(itemId, true, true);
+    if (discoverEmptyEl) {
+      discoverEmptyEl.classList.toggle('hidden', visible > 0);
     }
   }
 
-  // 6. Delegated Click Handlers.
+  if (discoverSearchInput) {
+    discoverSearchInput.addEventListener('input', applyDiscoverFilters);
+  }
+
+  if (discoverDialog) {
+    discoverDialog.addEventListener('close', function () {
+      if (discoverSubscribedAny) {
+        discoverSubscribedAny = false;
+        window.location.reload();
+      }
+    });
+  }
+
+  // 7. Delegated Click Handlers.
   document.addEventListener('click', async function (event) {
+    const catBtn = event.target.closest('[data-discover-category]');
+    if (catBtn && discoverCatBar && discoverCatBar.contains(catBtn)) {
+      activeDiscoverCategory = String(catBtn.getAttribute('data-discover-category') || 'all');
+      discoverCatBar.querySelectorAll('[data-discover-category]').forEach(function (b) {
+        const active = b === catBtn;
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        b.classList.toggle('ui-btn-tonal', active);
+        b.classList.toggle('ui-btn-ghost', !active);
+      });
+      applyDiscoverFilters();
+      return;
+    }
+
+    const discoverSubBtn = event.target.closest('[data-discover-subscribe]');
+    if (discoverSubBtn && !discoverSubBtn.disabled && discoverSubBtn.getAttribute('data-subscribed') !== '1') {
+      const feedUrl = String(discoverSubBtn.getAttribute('data-feed-url') || '').trim();
+      const folder = String(discoverSubBtn.getAttribute('data-feed-folder') || '').trim();
+      const title = String(discoverSubBtn.getAttribute('data-feed-title') || '').trim();
+      if (!feedUrl) return;
+
+      discoverSubBtn.disabled = true;
+      const originalHtml = discoverSubBtn.innerHTML;
+      discoverSubBtn.textContent = 'Subscribing...';
+
+      try {
+        await apiPost('/api/v1/reader/subscribe', {
+          feed_url: feedUrl,
+          folder: folder,
+          custom_title: title,
+        });
+        discoverSubscribedAny = true;
+        discoverSubBtn.setAttribute('data-subscribed', '1');
+        discoverSubBtn.innerHTML = (icons.check || '') + '<span>Subscribed</span>';
+        notify('Subscribed to ' + (title || feedUrl) + '.', 'success');
+      } catch (err) {
+        discoverSubBtn.disabled = false;
+        discoverSubBtn.innerHTML = originalHtml;
+        notify(err instanceof Error ? err.message : 'Unable to subscribe to feed.', 'error');
+      }
+      return;
+    }
+
     const focusAddTrigger = event.target.closest('[data-reader-focus-add]');
     if (focusAddTrigger) {
       window.setTimeout(function () {
@@ -1463,14 +2146,13 @@ $viewModeSwitcher = SegmentedControl::render(
 
     const openArticleTrigger = event.target.closest('[data-reader-open-article]');
     if (openArticleTrigger) {
-      // Allow Ctrl/Cmd/Shift-click on title links to open the original URL natively in a new tab.
       if (openArticleTrigger.tagName === 'A' && (event.ctrlKey || event.metaKey || event.shiftKey)) {
         return;
       }
       const itemId = Number(openArticleTrigger.getAttribute('data-reader-open-article') || 0);
       if (itemId > 0) {
         event.preventDefault();
-        openArticleDrawer(itemId);
+        openArticle(itemId, true);
       }
       return;
     }
@@ -1491,17 +2173,16 @@ $viewModeSwitcher = SegmentedControl::render(
       return;
     }
 
-    // Clicking anywhere on an article card/row (outside links/buttons) opens it in the Article Reader Drawer.
     const row = event.target.closest('[data-reader-item-row]');
     if (row && !event.target.closest('a, button, input, select, textarea')) {
       const itemId = Number(row.getAttribute('data-reader-item-row') || 0);
       if (itemId > 0) {
-        openArticleDrawer(itemId);
+        openArticle(itemId, true);
       }
     }
   });
 
-  // 7. Full Keyboard Navigation (j / k / Enter / Space / m / s / o / r / ?).
+  // 8. Keyboard Navigation (j / k / Enter / Space / m / s / o / d / r / ?).
   function isEditableTarget(el) {
     if (!el || el.nodeType !== 1) return false;
     if (el.isContentEditable) return true;
@@ -1512,6 +2193,7 @@ $viewModeSwitcher = SegmentedControl::render(
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return;
     if (feedsDrawer && feedsDrawer.open) return;
+    if (discoverDialog && discoverDialog.open) return;
 
     const key = event.key;
 
@@ -1527,6 +2209,15 @@ $viewModeSwitcher = SegmentedControl::render(
     }
 
     if (shortcutsDialog && shortcutsDialog.open) return;
+
+    if (key === 'd') {
+      if (!discoverDialog) return;
+      event.preventDefault();
+      if (typeof discoverDialog.showModal === 'function') {
+        discoverDialog.showModal();
+      }
+      return;
+    }
 
     if (key === 'j') {
       event.preventDefault();
@@ -1559,7 +2250,7 @@ $viewModeSwitcher = SegmentedControl::render(
         setActiveItem(Number(rows[0].getAttribute('data-reader-item-row') || 0), true);
       }
       if (activeItemId > 0) {
-        openArticleDrawer(activeItemId);
+        openArticle(activeItemId, true);
       }
       return;
     }
@@ -1609,7 +2300,7 @@ $viewModeSwitcher = SegmentedControl::render(
     }
   });
 
-  // 8. Subscribe & OPML Forms.
+  // 9. Subscribe & OPML Forms.
   if (subscribeForm) {
     subscribeForm.addEventListener('submit', async function (event) {
       event.preventDefault();

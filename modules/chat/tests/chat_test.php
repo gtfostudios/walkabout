@@ -183,7 +183,9 @@ if ($useDinky) {
             updated_at TEXT NOT NULL
         );
     SQL);
-    $chatMigrationSql = (string)file_get_contents($moduleRoot . '/migrations/0001_chat.dinky.sql');
+    $chatMigrationSql = (string)file_get_contents($moduleRoot . '/migrations/0001_chat.dinky.sql')
+        . "\n"
+        . (string)file_get_contents($moduleRoot . '/migrations/0002_chat_attachments.dinky.sql');
 } else {
     $db->exec(<<<'SQL'
         CREATE TABLE IF NOT EXISTS users (
@@ -204,7 +206,9 @@ if ($useDinky) {
             updated_at TEXT NOT NULL
         ) STRICT;
     SQL);
-    $chatMigrationSql = (string)file_get_contents($moduleRoot . '/migrations/0001_chat.sqlite.sql');
+    $chatMigrationSql = (string)file_get_contents($moduleRoot . '/migrations/0001_chat.sqlite.sql')
+        . "\n"
+        . (string)file_get_contents($moduleRoot . '/migrations/0002_chat_attachments.sqlite.sql');
 }
 
 // Execute migration statements cleanly
@@ -255,12 +259,15 @@ echo "Running Chat extension test suite (" . ($useDinky ? 'DinkyDB embedded' : '
 
 $manifest = Json::decodeArray((string)file_get_contents($moduleRoot . '/manifest.json'));
 assertSame('chat', $manifest['slug'] ?? null, 'Manifest slug is chat');
-assertSame('0.2.1', $manifest['version'] ?? null, 'Manifest version is 0.2.1');
+assertSame('0.2.2', $manifest['version'] ?? null, 'Manifest version is 0.2.2');
 assertSame('WalkaboutExt\\Chat\\', $manifest['namespace'] ?? null, 'Manifest namespace matches PSR-4');
 assertTrue(is_array($manifest['requires']['bins'] ?? null) && isset($manifest['requires']['bins']['remote']), 'Manifest bins are mode-scoped');
 assertTrue(is_file($moduleRoot . '/migrations/0001_chat.dinky.sql'), '0001_chat.dinky.sql exists');
 assertTrue(is_file($moduleRoot . '/migrations/0001_chat.sqlite.sql'), '0001_chat.sqlite.sql exists');
 assertTrue(is_file($moduleRoot . '/migrations/0001_chat.mysql.sql'), '0001_chat.mysql.sql exists');
+assertTrue(is_file($moduleRoot . '/migrations/0002_chat_attachments.dinky.sql'), '0002_chat_attachments.dinky.sql exists');
+assertTrue(is_file($moduleRoot . '/migrations/0002_chat_attachments.sqlite.sql'), '0002_chat_attachments.sqlite.sql exists');
+assertTrue(is_file($moduleRoot . '/migrations/0002_chat_attachments.mysql.sql'), '0002_chat_attachments.mysql.sql exists');
 
 // -------------------------------------------------------------------------
 // 4. DM Creation, Group Creation, Messages, Reactions, Read Receipts, Delete
@@ -674,6 +681,11 @@ assertTrue(str_contains($chatHtml, 'chat-msg-search-toggle') && str_contains($ch
 assertTrue(str_contains($chatHtml, 'chat-reply-preview') && str_contains($chatHtml, 'data-reply-msg-id'), 'Chat view renders reply preview bar and reply buttons');
 assertTrue(str_contains($chatHtml, 'data-edit-msg-id') && str_contains($chatHtml, '(edited)'), 'Chat view renders inline edit trigger and edited marker');
 assertTrue(str_contains($chatHtml, 'data-thread-presence='), 'Chat view renders left-rail DM presence StatusDot');
+assertTrue(str_contains($chatHtml, 'chat-call-dialog') && str_contains($chatHtml, 'chat-incoming-call-banner'), 'Chat view renders live WebRTC call modal and incoming call banner');
+assertTrue(str_contains($chatHtml, 'chat-attachment-panel') && str_contains($chatHtml, 'chat-attach-toggle-btn'), 'Chat view renders attachment uploader controls');
+assertTrue(str_contains($chatHtml, 'chat-media-preview-dialog'), 'Chat view mounts native Dialog for attachment previews');
+assertTrue(str_contains($chatHtml, 'chat-setting-stun-url'), 'Chat settings drawer renders configurable STUN URL input');
+assertTrue(!str_contains($chatHtml, 'lg:col-span-'), 'Chat view uses compiled responsive layout classes (zero lg:col-span-*)');
 
 // 6d. Call start/end & `chat_calls` privilege gating
 $ctrlBobNoCall = $makeController(
@@ -716,6 +728,255 @@ $ctrlEnd = $makeController($bobUser, ['chat_use', 'chat_calls'], [], [], $validC
 $ctrlEnd->endCall(['id' => (string)$callId]);
 assertSame(200, $lastJson['status'] ?? 0, 'endCall returns 200');
 assertSame(null, $chatService->activeCallForThread($dm1['id']), 'active_call is null after endCall');
+
+// 6d2. WebRTC STUN config, GET /api/calls/config, incoming call detection, join & decline
+$ctrlSaveStun = $makeController(
+    $aliceUser,
+    [],
+    [],
+    [
+        'chat_cooee_url' => 'wss://signal.example.test/ws',
+        'chat_stun_url' => 'stun:stun.example.test:3478',
+        'chat_turn_url' => 'turns:turn.example.test:5349',
+        'chat_turn_secret' => '',
+    ],
+    $validCsrf,
+    true
+);
+$ctrlSaveStun->saveSettings();
+assertSame(200, $lastJson['status'] ?? 0, 'Admin can save configurable STUN URL');
+assertSame('stun:stun.example.test:3478', $lastJson['payload']['cooeeStatus']['stun_url'] ?? '', 'STUN URL persisted cleanly');
+
+assertThrows(
+    static fn () => ChatConfig::normalizeStunUrl('http://not-a-stun.example.test'),
+    \InvalidArgumentException::class,
+    422,
+    'Invalid STUN scheme rejected with 422'
+);
+
+$ctrlCallCfg = $makeController($bobUser, ['chat_use', 'chat_calls'], [], [], null, true);
+$ctrlCallCfg->callConfig();
+assertSame(200, $lastJson['status'] ?? 0, 'GET /api/calls/config returns 200');
+assertSame(true, $lastJson['payload']['configured'] ?? false, 'callConfig reports configured=true');
+assertSame(true, $lastJson['payload']['can_call'] ?? false, 'callConfig reports can_call=true for privileged user');
+assertSame(true, $lastJson['payload']['stun_configured'] ?? false, 'callConfig reports stun_configured=true');
+assertSame(2, count($lastJson['payload']['ice_servers'] ?? []), 'callConfig builds both STUN and TURN ICE entries');
+$cfgJson = Json::encode($lastJson['payload'] ?? []);
+assertTrue(!str_contains($cfgJson, 'super-secret-turn-key-123'), 'callConfig never leaks raw TURN secret');
+
+// Bob starts a call -> Alice sees incoming call -> Carol (non-member) cannot join -> Alice joins -> Alice ends
+$ctrlBobStart2 = $makeController(
+    $bobUser,
+    ['chat_use', 'chat_calls'],
+    [],
+    ['thread_id' => $dm1['id'], 'call_type' => 'audio'],
+    $validCsrf,
+    true
+);
+$ctrlBobStart2->startCall();
+$callId2 = (int)($lastJson['payload']['call']['id'] ?? 0);
+assertTrue($callId2 > 0, 'Second call started by Bob');
+
+$incomingForAlice = $chatService->incomingCallForUser($aliceId);
+assertSame($callId2, $incomingForAlice['id'] ?? 0, 'Alice detects incoming ringing call from Bob');
+assertSame('Bob Builder', $incomingForAlice['caller_name'] ?? '', 'Incoming call includes caller_name');
+assertSame(null, $chatService->incomingCallForUser($bobId), 'Caller does not see own call as incoming');
+
+$carolUser = ['id' => $carolId, 'username' => 'carol', 'display_name' => 'Carol Coder', 'is_admin' => 0];
+$ctrlCarolJoin = $makeController($carolUser, ['chat_use', 'chat_calls'], [], [], $validCsrf, true);
+$ctrlCarolJoin->joinCall(['id' => (string)$callId2]);
+assertSame(403, $lastJson['status'] ?? 0, 'Non-member cannot join another thread call');
+
+$ctrlAliceJoin = $makeController($aliceUser, ['chat_use', 'chat_calls'], [], [], $validCsrf, true);
+$ctrlAliceJoin->joinCall(['id' => (string)$callId2]);
+assertSame(200, $lastJson['status'] ?? 0, 'Thread member Alice joins ringing call');
+assertSame('active', $lastJson['payload']['call']['status'] ?? '', 'Joined call transitions to active');
+assertTrue(!empty($lastJson['payload']['signaling']['room'] ?? ''), 'Join returns signaling room');
+assertSame(null, $chatService->incomingCallForUser($aliceId), 'Active call is no longer reported as ringing incoming');
+
+$ctrlAliceEnd2 = $makeController($aliceUser, [], [], [], $validCsrf, true);
+$ctrlAliceEnd2->endCall(['id' => (string)$callId2]);
+assertSame(200, $lastJson['status'] ?? 0, 'Joined call ended cleanly');
+
+// Start a third call and test POST /api/calls/{id}/decline
+$ctrlBobStart3 = $makeController(
+    $bobUser,
+    ['chat_use', 'chat_calls'],
+    [],
+    ['thread_id' => $dm1['id'], 'call_type' => 'video'],
+    $validCsrf,
+    true
+);
+$ctrlBobStart3->startCall();
+$callId3 = (int)($lastJson['payload']['call']['id'] ?? 0);
+$ctrlAliceDecline = $makeController($aliceUser, [], [], [], $validCsrf, true);
+$ctrlAliceDecline->declineCall(['id' => (string)$callId3]);
+assertSame(200, $lastJson['status'] ?? 0, 'POST /api/calls/{id}/decline returns 200');
+assertSame('declined', $lastJson['payload']['call']['status'] ?? '', 'Declined call status is declined');
+assertSame(null, $chatService->activeCallForThread($dm1['id']), 'Declined call clears active call');
+
+// 6d3. Media Attachments: upload validation, MIME allowlist, size cap, storage, auth download & inline safety
+$lastBinary = null;
+$makeAttachmentCtrl = static function (
+    ?array $user,
+    array $privs,
+    array $query,
+    array $body,
+    ?string $csrf,
+    bool $wantsJson,
+    array $files = []
+) use ($chatService, &$lastJson, &$lastView, &$lastRedirect, &$lastBinary): ChatController {
+    $lastJson = null;
+    $lastView = null;
+    $lastRedirect = null;
+    $lastBinary = null;
+    return new ChatController(
+        service: $chatService,
+        jsonResponder: static function (int $status, array $payload) use (&$lastJson): void {
+            $lastJson = ['status' => $status, 'payload' => $payload];
+        },
+        viewResponder: static function (string $viewRef, array $data, int $status) use (&$lastView): void {
+            $lastView = ['view' => $viewRef, 'data' => $data, 'status' => $status];
+        },
+        redirectResponder: static function (string $url) use (&$lastRedirect): void {
+            $lastRedirect = $url;
+        },
+        userResolver: static fn (): ?array => $user,
+        privilegeChecker: static fn (string $slug): bool => in_array($slug, $privs, true),
+        bodyResolver: static fn (): array => $body,
+        queryResolver: static fn (): array => $query,
+        csrfResolver: static fn (): ?string => $csrf,
+        wantsJsonResolver: static fn (): bool => $wantsJson,
+        filesResolver: static fn (): array => $files,
+        binaryResponder: static function (int $status, array $headers, string $path) use (&$lastBinary): void {
+            $lastBinary = ['status' => $status, 'headers' => $headers, 'path' => $path];
+        }
+    );
+};
+
+// Minimal valid 1x1 PNG binary
+$pngBytes = base64_decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    true
+);
+assertTrue(is_string($pngBytes) && strlen($pngBytes) > 20, 'Valid test PNG payload constructed');
+
+$pngTmp = $tmpRoot . '/upload_test.png';
+file_put_contents($pngTmp, $pngBytes);
+
+// CSRF failure on attachment upload -> 403
+$ctrlAttBadCsrf = $makeAttachmentCtrl(
+    $aliceUser,
+    ['chat_use'],
+    [],
+    ['body' => 'Should fail CSRF'],
+    'bad-csrf',
+    true,
+    ['attachment' => ['name' => 'photo.png', 'type' => 'image/png', 'tmp_name' => $pngTmp, 'error' => UPLOAD_ERR_OK, 'size' => strlen($pngBytes)]]
+);
+$ctrlAttBadCsrf->uploadAttachment(['id' => (string)$dm1['id']]);
+assertSame(403, $lastJson['status'] ?? 0, 'Attachment upload rejects invalid CSRF with 403');
+
+// Valid PNG upload -> 200, stored outside webroot under storage/chat/attachments
+$ctrlAttPng = $makeAttachmentCtrl(
+    $aliceUser,
+    ['chat_use'],
+    [],
+    ['body' => 'Look at this screenshot'],
+    $validCsrf,
+    true,
+    ['attachment' => ['name' => '../../evil/photo "test".png', 'type' => 'image/png', 'tmp_name' => $pngTmp, 'error' => UPLOAD_ERR_OK, 'size' => strlen($pngBytes)]]
+);
+$ctrlAttPng->uploadAttachment(['id' => (string)$dm1['id']]);
+assertSame(200, $lastJson['status'] ?? 0, 'Valid PNG attachment upload returns 200');
+$pngAtt = $lastJson['payload']['attachment'] ?? [];
+$pngMsg = $lastJson['payload']['message'] ?? [];
+$pngAttId = (int)($pngAtt['id'] ?? 0);
+assertTrue($pngAttId > 0, 'Attachment row created with positive ID');
+assertSame(true, $pngAtt['is_image'] ?? false, 'PNG attachment flagged as is_image=true');
+assertSame('image/png', $pngAtt['mime_type'] ?? '', 'Detected real binary MIME is image/png');
+assertSame('photo _test_.png', $pngAtt['original_name'] ?? '', 'Original filename is sanitized against path traversal & quotes');
+assertSame($pngAttId, $pngMsg['attachments'][0]['id'] ?? 0, 'Message payload embeds attachment metadata');
+
+// Disallowed MIME (disguised HTML/SVG claiming to be .png) -> rejected with 422
+$svgTmp = $tmpRoot . '/evil.png';
+file_put_contents($svgTmp, '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+$ctrlAttSvg = $makeAttachmentCtrl(
+    $aliceUser,
+    ['chat_use'],
+    [],
+    [],
+    $validCsrf,
+    true,
+    ['attachment' => ['name' => 'fake.png', 'type' => 'image/png', 'tmp_name' => $svgTmp, 'error' => UPLOAD_ERR_OK, 'size' => filesize($svgTmp)]]
+);
+$ctrlAttSvg->uploadAttachment(['id' => (string)$dm1['id']]);
+assertSame(422, $lastJson['status'] ?? 0, 'Disguised SVG/HTML payload rejected by binary MIME allowlist');
+
+// Oversized attachment (>10 MiB) -> rejected with 422
+$bigTmp = $tmpRoot . '/oversized.txt';
+$bigFh = fopen($bigTmp, 'wb');
+assertTrue($bigFh !== false, 'Created temporary oversized test file');
+fseek($bigFh, ChatService::MAX_ATTACHMENT_BYTES + 1024);
+fwrite($bigFh, 'x');
+fclose($bigFh);
+$ctrlAttBig = $makeAttachmentCtrl(
+    $aliceUser,
+    ['chat_use'],
+    [],
+    [],
+    $validCsrf,
+    true,
+    ['attachment' => ['name' => 'huge.txt', 'type' => 'text/plain', 'tmp_name' => $bigTmp, 'error' => UPLOAD_ERR_OK, 'size' => filesize($bigTmp)]]
+);
+$ctrlAttBig->uploadAttachment(['id' => (string)$dm1['id']]);
+assertSame(422, $lastJson['status'] ?? 0, 'Attachment exceeding MAX_ATTACHMENT_BYTES rejected with 422');
+@unlink($bigTmp);
+
+// Text attachment upload with empty body (file-only message)
+$txtTmp = $tmpRoot . '/notes.txt';
+file_put_contents($txtTmp, "Hello attachment world\nLine 2\n");
+$ctrlAttTxt = $makeAttachmentCtrl(
+    $bobUser,
+    ['chat_use'],
+    [],
+    ['body' => ''],
+    $validCsrf,
+    true,
+    ['attachment' => ['name' => 'notes.txt', 'type' => 'text/plain', 'tmp_name' => $txtTmp, 'error' => UPLOAD_ERR_OK, 'size' => filesize($txtTmp)]]
+);
+$ctrlAttTxt->uploadAttachment(['id' => (string)$dm1['id']]);
+assertSame(200, $lastJson['status'] ?? 0, 'File-only text attachment upload succeeds with empty body');
+$txtAttId = (int)($lastJson['payload']['attachment']['id'] ?? 0);
+assertSame(false, $lastJson['payload']['attachment']['is_image'] ?? true, 'Text file flagged is_image=false');
+
+// Authorized download (Bob is member of dm1) -> 200 with strict security headers
+$ctrlDlBobInline = $makeAttachmentCtrl($bobUser, ['chat_use'], ['inline' => '1'], [], null, true);
+$ctrlDlBobInline->downloadAttachment(['id' => (string)$pngAttId]);
+assertSame(200, $lastBinary['status'] ?? 0, 'Thread member Bob can download PNG inline');
+assertSame('image/png', $lastBinary['headers']['Content-Type'] ?? '', 'Download sets real Content-Type');
+assertTrue(str_starts_with((string)($lastBinary['headers']['Content-Disposition'] ?? ''), 'inline;'), 'PNG inline=1 uses Content-Disposition: inline');
+assertSame('nosniff', $lastBinary['headers']['X-Content-Type-Options'] ?? '', 'Download sets X-Content-Type-Options: nosniff');
+assertSame("default-src 'none'; sandbox", $lastBinary['headers']['Content-Security-Policy'] ?? '', 'Download sets sandboxed CSP header');
+assertTrue(is_file((string)($lastBinary['path'] ?? '')), 'Resolved attachment path exists inside chat storage');
+
+// Text file forced to attachment disposition even when ?inline=1 requested
+$ctrlDlTxtInline = $makeAttachmentCtrl($aliceUser, ['chat_use'], ['inline' => '1'], [], null, true);
+$ctrlDlTxtInline->downloadAttachment(['id' => (string)$txtAttId]);
+assertSame(200, $lastBinary['status'] ?? 0, 'Thread member Alice can download text attachment');
+assertTrue(str_starts_with((string)($lastBinary['headers']['Content-Disposition'] ?? ''), 'attachment;'), 'Non-inline-safe text/plain forces Content-Disposition: attachment');
+
+// Unauthorized download (Carol is NOT a member of Alice-Bob DM) -> 403
+$ctrlDlCarol = $makeAttachmentCtrl($carolUser, ['chat_use'], [], [], null, true);
+$ctrlDlCarol->downloadAttachment(['id' => (string)$pngAttId]);
+assertSame(403, $lastJson['status'] ?? 0, 'Non-member Carol receives 403 on attachment download');
+assertSame(null, $lastBinary, 'Non-member never receives attachment binary');
+
+// Soft-deleting parent message hides attachment (404)
+$chatService->deleteMessage((int)$pngMsg['id'], $aliceId, true);
+$ctrlDlDeleted = $makeAttachmentCtrl($bobUser, ['chat_use'], [], [], null, true);
+$ctrlDlDeleted->downloadAttachment(['id' => (string)$pngAttId]);
+assertSame(404, $lastJson['status'] ?? 0, 'Attachment of soft-deleted message returns 404');
 
 // 6e. Content negotiation (`Accept` header prefers HTML on mixed browser Accept)
 assertSame(

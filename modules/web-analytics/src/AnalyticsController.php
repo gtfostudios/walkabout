@@ -102,7 +102,7 @@ final class AnalyticsController extends Controller
     }
 
     /**
-     * GET /admin/analytics?range=24h|7d|30d[&format=json]
+     * GET /admin/analytics?zone=<id|all>&range=24h|7d|30d[&format=json]
      *
      * @param array<string, string> $params
      */
@@ -116,13 +116,20 @@ final class AnalyticsController extends Controller
         $isAdmin = !empty($user['is_admin']);
         $query = $this->requestQuery();
         $range = CloudflareAnalyticsClient::normalizeRange((string)($query['range'] ?? CloudflareAnalyticsClient::DEFAULT_RANGE));
+        $requestedZone = trim((string)($query['zone'] ?? ''));
         $csrfToken = CSRF::token();
 
         // Release session lock before external Cloudflare GraphQL I/O.
         $this->closeSessionLock();
 
         $publicConfig = $this->config->publicState();
-        $result = $this->client->fetchSummary($range, false);
+        $selection = CloudflareAnalyticsClient::resolveZoneSelection(
+            $publicConfig['zones'],
+            $requestedZone !== '' ? $requestedZone : null
+        );
+        $activeZone = $selection['zone_key'];
+
+        $result = $this->client->fetchSummary($range, false, $activeZone !== '' ? $activeZone : null);
         $summary = is_array($result['summary'] ?? null) ? $result['summary'] : null;
         $error = ($publicConfig['configured'] && !empty($result['error'])) ? (string)$result['error'] : null;
 
@@ -130,6 +137,8 @@ final class AnalyticsController extends Controller
             $this->emitJsonOk([
                 'configured' => $publicConfig['configured'],
                 'range' => $range,
+                'zone' => $activeZone,
+                'zones' => $publicConfig['zones'],
                 'cached' => !empty($result['cached']),
                 'offline' => !empty($result['offline']),
                 'config' => $publicConfig,
@@ -148,6 +157,8 @@ final class AnalyticsController extends Controller
             'canAdmin' => true,
             'csrfToken' => $csrfToken,
             'activeRange' => $range,
+            'activeZone' => $activeZone,
+            'zones' => $publicConfig['zones'],
             'configState' => $publicConfig,
             'configured' => $publicConfig['configured'],
             'summary' => $summary,
@@ -158,8 +169,8 @@ final class AnalyticsController extends Controller
     /**
      * POST /admin/analytics/settings
      *
-     * Supports saving Cloudflare Zone ID + encrypted API Token, testing connectivity,
-     * and clearing stored credentials (`action=clear`).
+     * Supports saving single or multiple Cloudflare zones + encrypted API Token,
+     * testing connectivity, and clearing stored credentials (`action=clear`).
      *
      * @param array<string, string> $params
      */
@@ -176,8 +187,9 @@ final class AnalyticsController extends Controller
 
         $body = $this->requestBody();
         $range = CloudflareAnalyticsClient::normalizeRange((string)($body['range'] ?? CloudflareAnalyticsClient::DEFAULT_RANGE));
+        $requestedZone = trim((string)($body['zone'] ?? ''));
         $action = strtolower(trim((string)($body['action'] ?? 'save')));
-        $returnUrl = '/admin/analytics?range=' . rawurlencode($range);
+        $returnUrl = $this->buildAnalyticsUrl($range, $requestedZone);
 
         // 1. Clear stored credentials and cached responses.
         if ($action === 'clear') {
@@ -194,19 +206,36 @@ final class AnalyticsController extends Controller
             }
 
             $this->recordFlash('Cloudflare Web Analytics configuration cleared.', 'success');
-            $this->redirectTo($returnUrl);
+            $this->redirectTo($this->buildAnalyticsUrl($range));
             return;
         }
 
+        $zonesInput = trim((string)($body['zones'] ?? ''));
         $zoneId = trim((string)($body['zone_id'] ?? ''));
         $zoneName = trim((string)($body['zone_name'] ?? ''));
         $apiToken = trim((string)($body['api_token'] ?? ''));
 
         // 2. Test connectivity without overwriting saved settings.
         if ($action === 'test') {
+            $testZoneId = $zoneId;
+            if ($zonesInput !== '') {
+                try {
+                    $parsedZones = AnalyticsConfig::parseZonesInput($zonesInput);
+                    $testZoneId = $parsedZones[0]['id'];
+                } catch (InvalidArgumentException $e) {
+                    if ($this->wantsJson()) {
+                        $this->emitJsonError($e->getMessage(), 422);
+                        return;
+                    }
+                    $this->recordFlash($e->getMessage(), 'error');
+                    $this->redirectTo($returnUrl);
+                    return;
+                }
+            }
+
             $this->closeSessionLock();
             $probe = $this->client->testConnection(
-                $zoneId !== '' ? $zoneId : null,
+                $testZoneId !== '' ? $testZoneId : null,
                 $apiToken !== '' ? $apiToken : null
             );
 
@@ -230,7 +259,12 @@ final class AnalyticsController extends Controller
 
         // 3. Validate and save settings with encrypted API token.
         try {
-            $this->config->save($zoneId, $zoneName, $apiToken !== '' ? $apiToken : null);
+            $this->config->save(
+                $zoneId,
+                $zoneName,
+                $apiToken !== '' ? $apiToken : null,
+                $zonesInput !== '' ? $zonesInput : null
+            );
             $this->client->invalidateCache();
         } catch (InvalidArgumentException $e) {
             if ($this->wantsJson()) {
@@ -245,10 +279,16 @@ final class AnalyticsController extends Controller
         $this->closeSessionLock();
         $probe = $this->client->testConnection();
         $publicConfig = $this->config->publicState();
+        $nextSelection = CloudflareAnalyticsClient::resolveZoneSelection(
+            $publicConfig['zones'],
+            $requestedZone !== '' ? $requestedZone : null
+        );
+        $savedReturnUrl = $this->buildAnalyticsUrl($range, $nextSelection['zone_key']);
 
         if ($this->wantsJson()) {
             $this->emitJsonOk([
                 'saved' => true,
+                'zone' => $nextSelection['zone_key'],
                 'config' => $publicConfig,
                 'connection' => $probe,
             ]);
@@ -263,7 +303,8 @@ final class AnalyticsController extends Controller
                 'warning'
             );
         }
-        $this->redirectTo($returnUrl);
+        $this->redirectTo($savedReturnUrl);
+        return;
     }
 
     /**
@@ -287,15 +328,24 @@ final class AnalyticsController extends Controller
         $body = $this->requestBody();
         $query = $this->requestQuery();
         $range = CloudflareAnalyticsClient::normalizeRange((string)($body['range'] ?? $query['range'] ?? CloudflareAnalyticsClient::DEFAULT_RANGE));
-        $returnUrl = '/admin/analytics?range=' . rawurlencode($range);
+        $requestedZone = trim((string)($body['zone'] ?? $query['zone'] ?? ''));
+
+        $publicConfig = $this->config->publicState();
+        $selection = CloudflareAnalyticsClient::resolveZoneSelection(
+            $publicConfig['zones'],
+            $requestedZone !== '' ? $requestedZone : null
+        );
+        $activeZone = $selection['zone_key'];
+        $returnUrl = $this->buildAnalyticsUrl($range, $activeZone);
 
         $this->closeSessionLock();
-        $result = $this->client->fetchSummary($range, true);
+        $result = $this->client->fetchSummary($range, true, $activeZone !== '' ? $activeZone : null);
 
         if ($this->wantsJson()) {
             if (!empty($result['ok'])) {
                 $this->emitJsonOk([
                     'range' => $range,
+                    'zone' => $activeZone,
                     'cached' => false,
                     'summary' => $result['summary'],
                 ]);
@@ -305,6 +355,7 @@ final class AnalyticsController extends Controller
                     'configured' => !empty($result['configured']),
                     'offline' => !empty($result['offline']),
                     'range' => $range,
+                    'zone' => $activeZone,
                 ]);
             }
             return;
@@ -316,6 +367,7 @@ final class AnalyticsController extends Controller
             $this->recordFlash((string)($result['error'] ?? 'Unable to refresh analytics.'), 'warning');
         }
         $this->redirectTo($returnUrl);
+        return;
     }
 
     // -------------------------------------------------------------------------
@@ -331,8 +383,11 @@ final class AnalyticsController extends Controller
         if ($user === null) {
             if ($this->wantsJson()) {
                 $this->emitJsonError('Authentication required.', 401);
+            } elseif ($this->redirectResponder !== null) {
+                ($this->redirectResponder)('/login');
             } else {
-                $this->redirectTo('/login');
+                Router::redirectTo('/login', 302);
+                exit;
             }
             return null;
         }
@@ -503,12 +558,22 @@ final class AnalyticsController extends Controller
         Alert::flash($message, $type);
     }
 
+    private function buildAnalyticsUrl(string $range, string $zone = ''): string
+    {
+        $query = [];
+        if ($zone !== '') {
+            $query['zone'] = $zone;
+        }
+        $query['range'] = $range;
+        return '/admin/analytics?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+    }
+
     private function redirectTo(string $url): void
     {
         if ($this->redirectResponder !== null) {
             ($this->redirectResponder)($url);
             return;
         }
-        Router::redirectTo($url);
+        Router::redirectTo($url, 302);
     }
 }

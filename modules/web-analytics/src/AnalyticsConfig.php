@@ -21,6 +21,7 @@ final class AnalyticsConfig
 {
     public const string SETTING_ZONE_ID = 'web_analytics_zone_id';
     public const string SETTING_ZONE_NAME = 'web_analytics_zone_name';
+    public const string SETTING_ZONES = 'web_analytics_zones';
     public const string SETTING_TOKEN_ENC = 'web_analytics_api_token_enc';
     public const string TOKEN_CRYPTO_CONTEXT = 'web-analytics-cf-token';
 
@@ -123,6 +124,78 @@ final class AnalyticsConfig
     }
 
     /**
+     * Parse a multi-zone configuration string (newline-, comma-, or semicolon-separated
+     * `zone_id:domain` or bare `zone_id` entries) into a deduplicated, validated zone list.
+     *
+     * @return list<array{id: string, name: string}>
+     */
+    public static function parseZonesInput(string $raw): array
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            throw new InvalidArgumentException('At least one Cloudflare Zone ID is required.');
+        }
+
+        $entries = preg_split('/[\r\n,;]+/', $trimmed);
+        if (!is_array($entries)) {
+            throw new InvalidArgumentException('Unable to parse Cloudflare zones list.');
+        }
+
+        /** @var array<string, array{id: string, name: string}> $byId */
+        $byId = [];
+        foreach ($entries as $entry) {
+            $item = trim($entry);
+            if ($item === '') {
+                continue;
+            }
+
+            if (str_contains($item, ':')) {
+                [$rawId, $rawName] = explode(':', $item, 2);
+            } elseif (str_contains($item, '=')) {
+                [$rawId, $rawName] = explode('=', $item, 2);
+            } else {
+                $rawId = $item;
+                $rawName = '';
+            }
+
+            $cleanId = self::validateZoneId($rawId);
+            $cleanName = self::validateZoneName($rawName);
+            $displayName = $cleanName !== '' ? $cleanName : $cleanId;
+
+            if (!isset($byId[$cleanId])) {
+                $byId[$cleanId] = ['id' => $cleanId, 'name' => $displayName];
+            } elseif ($cleanName !== '') {
+                $byId[$cleanId]['name'] = $cleanName;
+            }
+        }
+
+        if ($byId === []) {
+            throw new InvalidArgumentException('At least one Cloudflare Zone ID is required.');
+        }
+
+        return array_values($byId);
+    }
+
+    /**
+     * Format a normalized zone list into one `zone_id:domain` entry per line for forms.
+     *
+     * @param list<array{id: string, name: string}> $zones
+     */
+    public static function formatZonesText(array $zones): string
+    {
+        $lines = [];
+        foreach ($zones as $zone) {
+            $id = trim((string)($zone['id'] ?? ''));
+            if ($id === '') {
+                continue;
+            }
+            $name = trim((string)($zone['name'] ?? ''));
+            $lines[] = ($name !== '' && $name !== $id) ? ($id . ':' . $name) : $id;
+        }
+        return implode("\n", $lines);
+    }
+
+    /**
      * Load internal configuration including decrypted API token (never pass directly to views/JSON).
      *
      * @return array{
@@ -130,6 +203,7 @@ final class AnalyticsConfig
      *   source: string,
      *   zone_id: string,
      *   zone_name: string,
+     *   zones: list<array{id: string, name: string}>,
      *   api_token: string,
      *   has_token: bool,
      *   token_mask: string
@@ -140,15 +214,20 @@ final class AnalyticsConfig
         // 1. Prefer encrypted settings stored in App\Core\Setting.
         $dbZoneId = trim((string)$this->getSetting(self::SETTING_ZONE_ID, ''));
         $dbZoneName = trim((string)$this->getSetting(self::SETTING_ZONE_NAME, ''));
+        $dbZonesRaw = trim((string)$this->getSetting(self::SETTING_ZONES, ''));
         $dbTokenEnc = trim((string)$this->getSetting(self::SETTING_TOKEN_ENC, ''));
         $dbToken = $dbTokenEnc !== '' ? $this->decryptToken($dbTokenEnc) : '';
 
-        if ($dbZoneId !== '' && $dbToken !== '') {
+        $dbZones = $this->decodeStoredZones($dbZonesRaw, $dbZoneId, $dbZoneName);
+
+        if ($dbZones !== [] && $dbToken !== '') {
+            $primary = $dbZones[0];
             return [
                 'configured' => true,
                 'source' => 'database',
-                'zone_id' => $dbZoneId,
-                'zone_name' => $dbZoneName !== '' ? $dbZoneName : $dbZoneId,
+                'zone_id' => $primary['id'],
+                'zone_name' => $primary['name'],
+                'zones' => $dbZones,
                 'api_token' => $dbToken,
                 'has_token' => true,
                 'token_mask' => self::maskToken($dbToken),
@@ -163,6 +242,7 @@ final class AnalyticsConfig
                 'source' => 'config_file',
                 'zone_id' => $fallback['zone_id'],
                 'zone_name' => $fallback['zone_name'],
+                'zones' => $fallback['zones'],
                 'api_token' => $fallback['api_token'],
                 'has_token' => true,
                 'token_mask' => self::maskToken($fallback['api_token']),
@@ -173,8 +253,9 @@ final class AnalyticsConfig
         return [
             'configured' => false,
             'source' => 'none',
-            'zone_id' => $dbZoneId,
-            'zone_name' => $dbZoneName,
+            'zone_id' => $dbZones !== [] ? $dbZones[0]['id'] : $dbZoneId,
+            'zone_name' => $dbZones !== [] ? $dbZones[0]['name'] : $dbZoneName,
+            'zones' => $dbZones,
             'api_token' => '',
             'has_token' => $dbToken !== '',
             'token_mask' => self::maskToken($dbToken),
@@ -189,6 +270,8 @@ final class AnalyticsConfig
      *   source: string,
      *   zone_id: string,
      *   zone_name: string,
+     *   zones: list<array{id: string, name: string}>,
+     *   zones_text: string,
      *   has_token: bool,
      *   token_mask: string
      * }
@@ -201,6 +284,8 @@ final class AnalyticsConfig
             'source' => $cfg['source'],
             'zone_id' => $cfg['zone_id'],
             'zone_name' => $cfg['zone_name'],
+            'zones' => $cfg['zones'],
+            'zones_text' => self::formatZonesText($cfg['zones']),
             'has_token' => $cfg['has_token'],
             'token_mask' => $cfg['token_mask'],
         ];
@@ -212,13 +297,30 @@ final class AnalyticsConfig
     }
 
     /**
-     * Save Zone ID, optional Zone Name, and encrypted API token into `App\Core\Setting`.
+     * Save one or more zones and encrypted API token into `App\Core\Setting`.
+     * When `$zonesInput` is supplied, parses `zone_id:domain` entries (newline or comma separated)
+     * while keeping legacy `web_analytics_zone_id`/`web_analytics_zone_name` synchronized to the first zone.
      * When `$plainToken` is omitted/blank, preserves any existing configured token and encrypts it into DB.
      */
-    public function save(string $zoneId, string $zoneName = '', ?string $plainToken = null): void
-    {
-        $cleanZoneId = self::validateZoneId($zoneId);
-        $cleanZoneName = self::validateZoneName($zoneName);
+    public function save(
+        string $zoneId,
+        string $zoneName = '',
+        ?string $plainToken = null,
+        ?string $zonesInput = null
+    ): void {
+        if ($zonesInput !== null && trim($zonesInput) !== '') {
+            $zones = self::parseZonesInput($zonesInput);
+            $primaryId = $zones[0]['id'];
+            $primaryName = $zones[0]['name'] !== $primaryId ? $zones[0]['name'] : '';
+        } else {
+            $primaryId = self::validateZoneId($zoneId);
+            $primaryName = self::validateZoneName($zoneName);
+            $zones = [[
+                'id' => $primaryId,
+                'name' => $primaryName !== '' ? $primaryName : $primaryId,
+            ]];
+        }
+
         $cleanToken = $plainToken !== null ? trim($plainToken) : '';
 
         if ($cleanToken === '') {
@@ -230,8 +332,10 @@ final class AnalyticsConfig
         }
 
         $encryptedToken = $this->encryptToken($cleanToken);
-        $this->setSetting(self::SETTING_ZONE_ID, $cleanZoneId);
-        $this->setSetting(self::SETTING_ZONE_NAME, $cleanZoneName);
+        $zonesJson = json_encode($zones, JSON_UNESCAPED_SLASHES);
+        $this->setSetting(self::SETTING_ZONE_ID, $primaryId);
+        $this->setSetting(self::SETTING_ZONE_NAME, $primaryName);
+        $this->setSetting(self::SETTING_ZONES, is_string($zonesJson) ? $zonesJson : '[]');
         $this->setSetting(self::SETTING_TOKEN_ENC, $encryptedToken);
     }
 
@@ -242,6 +346,7 @@ final class AnalyticsConfig
     {
         $this->setSetting(self::SETTING_ZONE_ID, '');
         $this->setSetting(self::SETTING_ZONE_NAME, '');
+        $this->setSetting(self::SETTING_ZONES, '');
         $this->setSetting(self::SETTING_TOKEN_ENC, '');
 
         if ($removeFallbackFile) {
@@ -261,7 +366,60 @@ final class AnalyticsConfig
     }
 
     /**
-     * @return array{zone_id: string, zone_name: string, api_token: string}|null
+     * Decode stored zones JSON/text with backward-compatible fallback to single `zone_id`.
+     *
+     * @return list<array{id: string, name: string}>
+     */
+    private function decodeStoredZones(string $zonesRaw, string $legacyZoneId, string $legacyZoneName): array
+    {
+        /** @var array<string, array{id: string, name: string}> $byId */
+        $byId = [];
+
+        if ($zonesRaw !== '') {
+            $decoded = json_decode($zonesRaw, true);
+            if (is_array($decoded)) {
+                foreach ($decoded as $item) {
+                    if (!is_array($item)) {
+                        continue;
+                    }
+                    $id = trim((string)($item['id'] ?? ''));
+                    $name = strtolower(trim((string)($item['name'] ?? '')));
+                    if ($id === '' || isset($byId[$id])) {
+                        continue;
+                    }
+                    $byId[$id] = ['id' => $id, 'name' => $name !== '' ? $name : $id];
+                }
+            } else {
+                try {
+                    foreach (self::parseZonesInput($zonesRaw) as $z) {
+                        $byId[$z['id']] = $z;
+                    }
+                } catch (InvalidArgumentException) {
+                    // Ignore malformed legacy text and fall back to single zone_id below.
+                }
+            }
+        }
+
+        if ($byId === []) {
+            if ($legacyZoneId !== '') {
+                $normName = strtolower(trim($legacyZoneName));
+                $byId[$legacyZoneId] = [
+                    'id' => $legacyZoneId,
+                    'name' => $normName !== '' ? $normName : $legacyZoneId,
+                ];
+            }
+        }
+
+        return array_values($byId);
+    }
+
+    /**
+     * @return array{
+     *   zone_id: string,
+     *   zone_name: string,
+     *   zones: list<array{id: string, name: string}>,
+     *   api_token: string
+     * }|null
      */
     private function loadFallbackFile(): ?array
     {
@@ -280,26 +438,45 @@ final class AnalyticsConfig
             return null;
         }
 
-        $zoneId = trim((string)($raw['zone_id'] ?? ''));
-        $zoneName = trim((string)($raw['zone_name'] ?? ''));
+        /** @var array<string, array{id: string, name: string}> $zonesById */
+        $zonesById = [];
 
-        if ($zoneId === '' && is_array($raw['zones'] ?? null) && $raw['zones'] !== []) {
-            $firstKey = array_key_first($raw['zones']);
-            if ($firstKey !== null) {
-                $zoneId = trim((string)$raw['zones'][$firstKey]);
-                if ($zoneName === '' && is_string($firstKey)) {
-                    $zoneName = trim($firstKey);
+        if (is_array($raw['zones'] ?? null)) {
+            foreach ($raw['zones'] as $key => $val) {
+                if (is_array($val)) {
+                    $id = trim((string)($val['id'] ?? $val['zone_id'] ?? ''));
+                    $name = strtolower(trim((string)($val['name'] ?? $val['zone_name'] ?? '')));
+                    if ($id !== '' && !isset($zonesById[$id])) {
+                        $zonesById[$id] = ['id' => $id, 'name' => $name !== '' ? $name : $id];
+                    }
+                } elseif (is_string($val)) {
+                    $id = trim($val);
+                    $name = is_string($key) ? strtolower(trim($key)) : '';
+                    if ($id !== '' && !isset($zonesById[$id])) {
+                        $zonesById[$id] = ['id' => $id, 'name' => $name !== '' ? $name : $id];
+                    }
                 }
             }
         }
 
-        if ($zoneId === '') {
+        $zoneId = trim((string)($raw['zone_id'] ?? ''));
+        $zoneName = strtolower(trim((string)($raw['zone_name'] ?? '')));
+        if ($zoneId !== '' && !isset($zonesById[$zoneId])) {
+            $zonesById = array_merge(
+                [$zoneId => ['id' => $zoneId, 'name' => $zoneName !== '' ? $zoneName : $zoneId]],
+                $zonesById
+            );
+        }
+
+        if ($zonesById === []) {
             return null;
         }
 
+        $zones = array_values($zonesById);
         return [
-            'zone_id' => $zoneId,
-            'zone_name' => $zoneName !== '' ? strtolower($zoneName) : $zoneId,
+            'zone_id' => $zones[0]['id'],
+            'zone_name' => $zones[0]['name'],
+            'zones' => $zones,
             'api_token' => $token,
         ];
     }

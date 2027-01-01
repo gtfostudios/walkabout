@@ -1,7 +1,7 @@
 {
   "slug": "friends",
   "name": "Friends",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "status": "stable",
   "license": "MIT",
   "enabled": true,
@@ -16,7 +16,7 @@
     "remote_platforms": ["linux", "windows"]
   },
   "uninstall": {
-    "tables": ["user_blocks", "user_friends"],
+    "tables": ["friend_privacy_overrides", "user_blocks", "user_friends"],
     "config_files": [],
     "setting_prefixes": ["friends_"],
     "storage_paths": [],

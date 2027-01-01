@@ -4,15 +4,17 @@ declare(strict_types=1);
 
 namespace WalkaboutExt\Chat;
 
+use App\Core\Config;
 use App\Core\EventBus;
+use App\Core\FileStore;
 use App\Core\Json;
 use InvalidArgumentException;
 use RuntimeException;
 
 /**
- * Pure-human Chat business service for DMs, group threads, reactions, WebRTC call signaling,
- * optional `friends` EventBus blocking checks, and extension hooks (`chat.message.created`,
- * `chat.thread.participants`, `chat.ui.composer_actions`).
+ * Pure-human Chat business service for DMs, group threads, reactions, media attachments,
+ * WebRTC call signaling, optional `friends` EventBus blocking checks, and extension hooks
+ * (`chat.message.created`, `chat.thread.participants`, `chat.ui.composer_actions`).
  */
 final class ChatService
 {
@@ -20,6 +22,46 @@ final class ChatService
     public const int MAX_BODY_LENGTH = 4000;
     public const int MAX_EMOJI_BYTES = 32;
     public const int PREVIEW_LENGTH = 120;
+    public const int MAX_ATTACHMENT_BYTES = 10_485_760;
+
+    /** @var array<string, string> Strict binary MIME => safe storage extension allowlist (no SVG/HTML/scripts). */
+    public const array ALLOWED_ATTACHMENT_MIMES = [
+        'image/jpeg' => 'jpg',
+        'image/png' => 'png',
+        'image/gif' => 'gif',
+        'image/webp' => 'webp',
+        'application/pdf' => 'pdf',
+        'text/plain' => 'txt',
+        'text/csv' => 'csv',
+        'application/zip' => 'zip',
+        'audio/mpeg' => 'mp3',
+        'audio/ogg' => 'ogg',
+        'audio/wav' => 'wav',
+        'video/mp4' => 'mp4',
+        'video/webm' => 'webm',
+    ];
+
+    /** @var list<string> */
+    public const array IMAGE_MIMES = [
+        'image/jpeg',
+        'image/png',
+        'image/gif',
+        'image/webp',
+    ];
+
+    /** @var list<string> MIME types permitted for Content-Disposition: inline preview. */
+    public const array INLINE_SAFE_MIMES = [
+        'image/jpeg',
+        'image/png',
+        'image/gif',
+        'image/webp',
+        'application/pdf',
+        'audio/mpeg',
+        'audio/ogg',
+        'audio/wav',
+        'video/mp4',
+        'video/webm',
+    ];
 
     private ChatRepository $repo;
     private ChatConfig $config;
@@ -369,11 +411,18 @@ final class ChatService
 
         $usersById = $this->repo->findUsersByIds($senderIds);
         $reactionsByMsg = $this->repo->listReactionsByMessageIds($messageIds, $userId);
+        $attachmentsByMsg = $this->repo->listAttachmentsByMessageIds($messageIds);
 
         $out = [];
         foreach ($rawMessages as $m) {
             $mid = (int)$m['id'];
-            $out[] = $this->formatMessage($m, $usersById, $reactionsByMsg[$mid] ?? [], $replyRowsById);
+            $out[] = $this->formatMessage(
+                $m,
+                $usersById,
+                $reactionsByMsg[$mid] ?? [],
+                $replyRowsById,
+                $attachmentsByMsg[$mid] ?? []
+            );
         }
         return $out;
     }
@@ -501,7 +550,328 @@ final class ChatService
 
         $users = $this->repo->findUsersByIds($senderIds);
         $reactions = $this->repo->listReactionsByMessageIds([$messageId], $userId)[$messageId] ?? [];
-        return $this->formatMessage($msg, $users, $reactions, $replyRowsById);
+        $attachments = $this->repo->listAttachmentsByMessageIds([$messageId])[$messageId] ?? [];
+        return $this->formatMessage($msg, $users, $reactions, $replyRowsById, $attachments);
+    }
+
+    // -------------------------------------------------------------------------
+    // Media Attachments (FileStore + Auth-Gated Download)
+    // -------------------------------------------------------------------------
+
+    public static function attachmentStorageDir(): string
+    {
+        return Config::storagePath('chat/attachments');
+    }
+
+    public static function sanitizeOriginalFilename(string $raw, string $fallbackExt = 'bin'): string
+    {
+        $base = basename(str_replace('\\', '/', trim($raw)));
+        $clean = preg_replace('/[\x00-\x1F\x7F"\\\\\/<>:|?*]+/', '_', $base) ?? '';
+        $clean = trim(preg_replace('/\s+/', ' ', $clean) ?? '');
+        if ($clean === '' || $clean === '.' || $clean === '..') {
+            $safeExt = preg_replace('/[^a-z0-9]/i', '', $fallbackExt) ?: 'bin';
+            return 'attachment.' . strtolower($safeExt);
+        }
+        if (strlen($clean) > 160) {
+            $ext = pathinfo($clean, PATHINFO_EXTENSION);
+            $stem = pathinfo($clean, PATHINFO_FILENAME);
+            $clean = substr($stem, 0, max(1, 155 - strlen($ext))) . ($ext !== '' ? '.' . $ext : '');
+        }
+        return $clean;
+    }
+
+    /**
+     * Validate and store an uploaded attachment into extension-scoped storage, create a chat
+     * message with optional caption and reply target, and link the attachment row.
+     *
+     * @param array<string, mixed> $fileEntry Single normalized `$_FILES` entry
+     * @return array{message: array<string, mixed>, attachment: array<string, mixed>}
+     */
+    public function uploadAttachment(
+        int $threadId,
+        int $userId,
+        array $fileEntry,
+        string $caption = '',
+        ?int $replyToId = null
+    ): array {
+        // 1. Verify membership and DM block status
+        $thread = $this->repo->findRawThreadForUser($threadId, $userId);
+        if ($thread === null) {
+            throw new RuntimeException('Thread not found or access denied.', 403);
+        }
+
+        if ((string)($thread['thread_type'] ?? 'dm') === 'dm') {
+            $members = $this->repo->listMembersByThreadIds([$threadId])[$threadId] ?? [];
+            foreach ($members as $member) {
+                if ($member['id'] !== $userId && $this->isBlocked($userId, $member['id'])) {
+                    throw new RuntimeException('Messaging is blocked between these users.', 403);
+                }
+            }
+        }
+
+        // 2. Validate optional caption and reply target
+        $cleanCaption = trim(str_replace("\r\n", "\n", $caption));
+        if (strlen($cleanCaption) > self::MAX_BODY_LENGTH) {
+            throw new InvalidArgumentException('Message exceeds maximum length of ' . self::MAX_BODY_LENGTH . ' bytes.', 422);
+        }
+
+        $replyRowsById = [];
+        $metadataJson = '{}';
+        if ($replyToId !== null && $replyToId > 0) {
+            $target = $this->repo->findRawMessage($replyToId);
+            if (
+                $target === null
+                || (int)$target['thread_id'] !== $threadId
+                || ($target['deleted_at'] !== null && (string)$target['deleted_at'] !== '')
+            ) {
+                throw new InvalidArgumentException('Replied message was not found in this thread.', 422);
+            }
+            $replyRowsById[$replyToId] = $target;
+            $metadataJson = Json::encode(['reply_to_id' => $replyToId]);
+        }
+
+        // 3. Validate binary MIME, size limit, and store upload safely outside webroot
+        $stored = $this->storeValidatedAttachment($fileEntry);
+        if (empty($stored['ok'])) {
+            throw new InvalidArgumentException((string)($stored['error'] ?? 'Unable to store attachment.'), 422);
+        }
+
+        $mime = (string)($stored['mime'] ?? 'application/octet-stream');
+        $ext = self::ALLOWED_ATTACHMENT_MIMES[$mime] ?? 'bin';
+        $originalName = self::sanitizeOriginalFilename((string)($fileEntry['name'] ?? ''), $ext);
+        $isImage = in_array($mime, self::IMAGE_MIMES, true);
+
+        // 4. Persist message + attachment row (unlink stored file if DB insert fails)
+        try {
+            $msgRow = $this->repo->insertMessage($threadId, $userId, $cleanCaption, 'user', $metadataJson);
+            $messageId = (int)$msgRow['id'];
+            $attRow = $this->repo->insertAttachment(
+                $threadId,
+                $messageId,
+                $userId,
+                (string)$stored['filename'],
+                $originalName,
+                $mime,
+                (int)($stored['size'] ?? 0),
+                $isImage
+            );
+            $this->repo->touchThread($threadId, (string)$msgRow['created_at']);
+            $this->repo->updateLastReadMessageId($threadId, $userId, $messageId);
+        } catch (\Throwable $e) {
+            if (!empty($stored['path']) && is_file((string)$stored['path'])) {
+                @unlink((string)$stored['path']);
+            }
+            throw $e;
+        }
+
+        $formattedAttachment = self::formatAttachment($attRow);
+
+        try {
+            EventBus::trigger('chat.message.created', [
+                'thread_id' => $threadId,
+                'message_id' => $messageId,
+                'sender_user_id' => $userId,
+                'body' => $cleanCaption,
+                'reply_to_id' => ($replyToId !== null && $replyToId > 0) ? $replyToId : null,
+                'attachments' => [$formattedAttachment],
+            ]);
+        } catch (\Throwable) {
+            // Listener isolation: message and attachment are stored cleanly.
+        }
+
+        $senderIds = [$userId];
+        foreach ($replyRowsById as $rm) {
+            if (isset($rm['sender_user_id']) && is_numeric($rm['sender_user_id'])) {
+                $senderIds[] = (int)$rm['sender_user_id'];
+            }
+        }
+        $users = $this->repo->findUsersByIds($senderIds);
+        $formattedMessage = $this->formatMessage($msgRow, $users, [], $replyRowsById, [$attRow]);
+
+        return [
+            'message' => $formattedMessage,
+            'attachment' => $formattedAttachment,
+        ];
+    }
+
+    /**
+     * Authorize thread membership and resolve the contained disk path for an attachment download.
+     *
+     * @return array{
+     *   attachment: array<string, mixed>,
+     *   path: string,
+     *   mime: string,
+     *   disposition: string,
+     *   filename: string,
+     *   size: int
+     * }
+     */
+    public function resolveAttachmentForDownload(
+        int $attachmentId,
+        int $userId,
+        bool $requestInline = false
+    ): array {
+        $att = $this->repo->findAttachment($attachmentId);
+        if ($att === null) {
+            throw new RuntimeException('Attachment not found.', 404);
+        }
+
+        $threadId = (int)$att['thread_id'];
+        $this->assertMember($threadId, $userId);
+
+        $msg = $this->repo->findRawMessage((int)$att['message_id']);
+        if ($msg === null || ($msg['deleted_at'] !== null && (string)$msg['deleted_at'] !== '')) {
+            throw new RuntimeException('Attachment not found.', 404);
+        }
+
+        $resolved = FileStore::resolveContained(self::attachmentStorageDir(), (string)$att['storage_filename']);
+        if ($resolved === null || !is_file($resolved)) {
+            throw new RuntimeException('Attachment file is unavailable.', 404);
+        }
+
+        $mime = (string)$att['mime_type'];
+        if (!array_key_exists($mime, self::ALLOWED_ATTACHMENT_MIMES)) {
+            $mime = 'application/octet-stream';
+        }
+        $inlineOk = $requestInline && in_array($mime, self::INLINE_SAFE_MIMES, true);
+
+        return [
+            'attachment' => self::formatAttachment($att),
+            'path' => $resolved,
+            'mime' => $mime,
+            'disposition' => $inlineOk ? 'inline' : 'attachment',
+            'filename' => self::sanitizeOriginalFilename((string)$att['original_name']),
+            'size' => (int)(@filesize($resolved) ?: $att['file_size']),
+        ];
+    }
+
+    /**
+     * Store a validated upload using `FileStore::storeUpload()` when `NativeMime` is available,
+     * with a deterministic binary-magic + `FileStore::writeAtomic()` fallback for Core builds
+     * where `App\Core\NativeMime` is absent.
+     *
+     * @param array<string, mixed> $fileEntry
+     * @return array{ok: bool, path?: string, filename?: string, mime?: string, size?: int, error?: string}
+     */
+    private function storeValidatedAttachment(array $fileEntry): array
+    {
+        $destDir = self::attachmentStorageDir();
+        if (class_exists('App\\Core\\NativeMime')) {
+            return FileStore::storeUpload(
+                $fileEntry,
+                $destDir,
+                self::ALLOWED_ATTACHMENT_MIMES,
+                self::MAX_ATTACHMENT_BYTES,
+                'chat_'
+            );
+        }
+
+        // 1. Validate upload transport state, SAPI provenance, and real disk byte size
+        $errCode = (int)($fileEntry['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($errCode !== UPLOAD_ERR_OK) {
+            return ['ok' => false, 'error' => 'File upload did not complete cleanly.'];
+        }
+
+        $tmpPath = (string)($fileEntry['tmp_name'] ?? '');
+        if ($tmpPath === '' || !is_file($tmpPath)) {
+            return ['ok' => false, 'error' => 'Uploaded temporary file is missing.'];
+        }
+
+        $isCli = (PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg');
+        if (!$isCli && !is_uploaded_file($tmpPath)) {
+            return ['ok' => false, 'error' => 'Invalid upload source.'];
+        }
+
+        $size = (int)(@filesize($tmpPath) ?: 0);
+        if ($size <= 0) {
+            return ['ok' => false, 'error' => 'Uploaded file is empty.'];
+        }
+        if ($size > self::MAX_ATTACHMENT_BYTES) {
+            return ['ok' => false, 'error' => 'File exceeds the 10 MB size limit.'];
+        }
+
+        // 2. Inspect actual file bytes (never trust client filename or MIME header)
+        $bytes = @file_get_contents($tmpPath);
+        if (!is_string($bytes) || $bytes === '') {
+            return ['ok' => false, 'error' => 'Unable to read uploaded file.'];
+        }
+        $mime = self::sniffBinaryMime($bytes, (string)($fileEntry['name'] ?? ''));
+        if (!array_key_exists($mime, self::ALLOWED_ATTACHMENT_MIMES)) {
+            return ['ok' => false, 'error' => sprintf('Unsupported file type (%s).', $mime)];
+        }
+
+        // 3. Persist atomically with random filename and 0640 permissions via FileStore
+        $ext = self::ALLOWED_ATTACHMENT_MIMES[$mime];
+        $filename = 'chat_' . bin2hex(random_bytes(16)) . '.' . $ext;
+        $destPath = rtrim($destDir, '/\\') . DIRECTORY_SEPARATOR . $filename;
+        try {
+            FileStore::writeAtomic($destPath, $bytes, 0640, 0750);
+        } catch (\Throwable) {
+            return ['ok' => false, 'error' => 'Failed to save uploaded file.'];
+        }
+
+        return [
+            'ok' => true,
+            'path' => $destPath,
+            'filename' => $filename,
+            'mime' => $mime,
+            'size' => strlen($bytes),
+        ];
+    }
+
+    /**
+     * Deterministic binary magic-byte MIME sniffer (rejects HTML/SVG/XML/PHP even when disguised).
+     */
+    private static function sniffBinaryMime(string $bytes, string $clientName = ''): string
+    {
+        $len = strlen($bytes);
+        if ($len >= 8 && str_starts_with($bytes, "\x89PNG\r\n\x1A\n")) {
+            return 'image/png';
+        }
+        if ($len >= 3 && str_starts_with($bytes, "\xFF\xD8\xFF")) {
+            return 'image/jpeg';
+        }
+        if ($len >= 6 && (str_starts_with($bytes, 'GIF87a') || str_starts_with($bytes, 'GIF89a'))) {
+            return 'image/gif';
+        }
+        if ($len >= 12 && substr($bytes, 0, 4) === 'RIFF' && substr($bytes, 8, 4) === 'WEBP') {
+            return 'image/webp';
+        }
+        if ($len >= 12 && substr($bytes, 0, 4) === 'RIFF' && substr($bytes, 8, 4) === 'WAVE') {
+            return 'audio/wav';
+        }
+        if ($len >= 5 && str_starts_with($bytes, '%PDF-')) {
+            return 'application/pdf';
+        }
+        if ($len >= 4 && str_starts_with($bytes, "PK\x03\x04")) {
+            return 'application/zip';
+        }
+        if ($len >= 4 && str_starts_with($bytes, 'OggS')) {
+            return 'audio/ogg';
+        }
+        if ($len >= 3 && (str_starts_with($bytes, 'ID3') || (ord($bytes[0]) === 0xFF && (ord($bytes[1]) & 0xE0) === 0xE0))) {
+            return 'audio/mpeg';
+        }
+        if ($len >= 4 && str_starts_with($bytes, "\x1A\x45\xDF\xA3")) {
+            return 'video/webm';
+        }
+        if ($len >= 12 && substr($bytes, 4, 4) === 'ftyp') {
+            return 'video/mp4';
+        }
+
+        // Plain UTF-8 text / CSV check: reject binary NUL bytes and markup/script payloads
+        if (!str_contains($bytes, "\x00")) {
+            $head = ltrim(substr($bytes, 0, 512));
+            if (preg_match('/^(?:<\?php|<\?xml|<!doctype|<html|<svg|<script\b)/i', $head) === 1) {
+                return 'text/html';
+            }
+            if (preg_match('/^[\t\n\r\x20-\x7E\x80-\xFF]+$/', substr($bytes, 0, 4096)) === 1) {
+                $ext = strtolower((string)pathinfo($clientName, PATHINFO_EXTENSION));
+                return $ext === 'csv' ? 'text/csv' : 'text/plain';
+            }
+        }
+
+        return 'application/octet-stream';
     }
 
     /**
@@ -608,12 +978,67 @@ final class ChatService
         }
 
         $call = $this->repo->insertCall($threadId, $userId, $cleanType);
+        $call = $this->enrichCallWithCaller($call);
         $signaling = $this->config->buildSignalingPayload((int)$call['id'], $threadId, $userId, $cleanType);
 
         return [
             'call' => $call,
             'signaling' => $signaling,
         ];
+    }
+
+    /**
+     * Join/answer a ringing or active call in a thread the user belongs to.
+     *
+     * @return array{call: array<string, mixed>, signaling: array<string, mixed>}
+     */
+    public function joinCall(int $callId, int $userId): array
+    {
+        $call = $this->repo->findCall($callId);
+        if ($call === null) {
+            throw new RuntimeException('Call not found.', 404);
+        }
+
+        $threadId = (int)$call['thread_id'];
+        $this->assertMember($threadId, $userId);
+
+        if ($call['ended_at'] !== null || !in_array($call['status'], ['ringing', 'active'], true)) {
+            throw new RuntimeException('This call has already ended.', 409);
+        }
+
+        if ($call['status'] === 'ringing') {
+            $this->repo->updateCallStatus($callId, 'active', false);
+            $call = $this->repo->findCall($callId) ?? $call;
+        }
+
+        $call = $this->enrichCallWithCaller($call);
+        $signaling = $this->config->buildSignalingPayload($callId, $threadId, $userId, (string)$call['call_type']);
+
+        return [
+            'call' => $call,
+            'signaling' => $signaling,
+        ];
+    }
+
+    /**
+     * Decline a ringing call (allowed for thread members or admin).
+     *
+     * @return array<string, mixed>
+     */
+    public function declineCall(int $callId, int $userId, bool $isAdmin = false): array
+    {
+        $call = $this->repo->findCall($callId);
+        if ($call === null) {
+            throw new RuntimeException('Call not found.', 404);
+        }
+
+        $threadId = (int)$call['thread_id'];
+        if (!$isAdmin && !$this->repo->isMember($threadId, $userId)) {
+            throw new RuntimeException('You do not have permission to decline this call.', 403);
+        }
+
+        $this->repo->updateCallStatus($callId, 'declined', true);
+        return $this->enrichCallWithCaller($this->repo->findCall($callId) ?? $call);
     }
 
     /**
@@ -634,7 +1059,7 @@ final class ChatService
         }
 
         $this->repo->endCall($callId);
-        return $this->repo->findCall($callId) ?? $call;
+        return $this->enrichCallWithCaller($this->repo->findCall($callId) ?? $call);
     }
 
     /**
@@ -642,7 +1067,39 @@ final class ChatService
      */
     public function activeCallForThread(int $threadId): ?array
     {
-        return $this->repo->findActiveCallForThread($threadId);
+        $call = $this->repo->findActiveCallForThread($threadId);
+        return $call !== null ? $this->enrichCallWithCaller($call) : null;
+    }
+
+    /**
+     * Return the newest ringing incoming call from another participant across the user's threads.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function incomingCallForUser(int $userId): ?array
+    {
+        $call = $this->repo->findIncomingCallForUser($userId);
+        return $call !== null ? $this->enrichCallWithCaller($call) : null;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function callConfigForUser(int $userId, bool $canCall): array
+    {
+        return $this->config->buildClientCallConfig($userId, $canCall);
+    }
+
+    /**
+     * @param array<string, mixed> $call
+     * @return array<string, mixed>
+     */
+    private function enrichCallWithCaller(array $call): array
+    {
+        $callerId = (int)($call['caller_user_id'] ?? 0);
+        $users = $callerId > 0 ? $this->repo->findUsersByIds([$callerId]) : [];
+        $call['caller_name'] = $users[$callerId]['display_name'] ?? 'Participant';
+        return $call;
     }
 
     // -------------------------------------------------------------------------
@@ -724,7 +1181,7 @@ final class ChatService
         $preview = '';
         if ($latest !== null) {
             $singleLine = trim((string)(preg_replace('/\s+/', ' ', $latest['body']) ?? $latest['body']));
-            $preview = self::truncateUtf8($singleLine, self::PREVIEW_LENGTH);
+            $preview = $singleLine !== '' ? self::truncateUtf8($singleLine, self::PREVIEW_LENGTH) : '[Attachment]';
         }
 
         $lastAt = $latest !== null && $latest['created_at'] !== ''
@@ -749,6 +1206,7 @@ final class ChatService
      * @param array<int, array{id: int, username: string, display_name: string}> $usersById
      * @param list<array{emoji: string, count: int, reacted_by_me: bool}> $reactions
      * @param array<int, array<string, mixed>> $replyRowsById
+     * @param list<array<string, mixed>> $rawAttachments
      * @return array{
      *   id: int,
      *   thread_id: int,
@@ -760,14 +1218,16 @@ final class ChatService
      *   created_at: string,
      *   reply_to_id: ?int,
      *   reply_to: ?array{id: int, sender_name: string, body_preview: string, deleted: bool},
-     *   reactions: list<array{emoji: string, count: int, reacted_by_me: bool}>
+     *   reactions: list<array{emoji: string, count: int, reacted_by_me: bool}>,
+     *   attachments: list<array<string, mixed>>
      * }
      */
     private function formatMessage(
         array $row,
         array $usersById,
         array $reactions,
-        array $replyRowsById = []
+        array $replyRowsById = [],
+        array $rawAttachments = []
     ): array {
         $senderType = (string)($row['sender_type'] ?? 'user');
         $senderUid = isset($row['sender_user_id']) && is_numeric($row['sender_user_id'])
@@ -813,6 +1273,11 @@ final class ChatService
             }
         }
 
+        $formattedAttachments = [];
+        foreach ($rawAttachments as $att) {
+            $formattedAttachments[] = self::formatAttachment($att);
+        }
+
         return [
             'id' => (int)$row['id'],
             'thread_id' => (int)$row['thread_id'],
@@ -825,6 +1290,43 @@ final class ChatService
             'reply_to_id' => $replyToId,
             'reply_to' => $replyTo,
             'reactions' => $reactions,
+            'attachments' => $formattedAttachments,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $att
+     * @return array{
+     *   id: int,
+     *   message_id: int,
+     *   thread_id: int,
+     *   original_name: string,
+     *   mime_type: string,
+     *   file_size: int,
+     *   is_image: bool,
+     *   inline_previewable: bool,
+     *   url: string,
+     *   inline_url: string,
+     *   created_at: string
+     * }
+     */
+    private static function formatAttachment(array $att): array
+    {
+        $id = (int)($att['id'] ?? 0);
+        $mime = (string)($att['mime_type'] ?? 'application/octet-stream');
+        $url = '/api/chat/attachments/' . $id;
+        return [
+            'id' => $id,
+            'message_id' => (int)($att['message_id'] ?? 0),
+            'thread_id' => (int)($att['thread_id'] ?? 0),
+            'original_name' => (string)($att['original_name'] ?? 'attachment'),
+            'mime_type' => $mime,
+            'file_size' => max(0, (int)($att['file_size'] ?? 0)),
+            'is_image' => !empty($att['is_image']),
+            'inline_previewable' => in_array($mime, self::INLINE_SAFE_MIMES, true),
+            'url' => $url,
+            'inline_url' => $url . '?inline=1',
+            'created_at' => (string)($att['created_at'] ?? ''),
         ];
     }
 

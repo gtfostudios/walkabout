@@ -29,7 +29,7 @@ use RuntimeException;
  */
 final class FriendsController extends Controller
 {
-    private const VALID_TABS = ['friends', 'requests', 'find', 'blocked'];
+    private const VALID_TABS = ['friends', 'requests', 'suggestions', 'find', 'blocked'];
 
     private FriendsService $service;
 
@@ -131,10 +131,11 @@ final class FriendsController extends Controller
         $activeTab = in_array($rawTab, self::VALID_TABS, true) ? $rawTab : 'friends';
         $q = trim((string)($query['q'] ?? ''));
 
-        $counts = ['friends' => 0, 'incoming' => 0, 'outgoing' => 0, 'blocked' => 0];
+        $counts = ['friends' => 0, 'incoming' => 0, 'outgoing' => 0, 'suggestions' => 0, 'blocked' => 0];
         $friends = [];
         $incoming = [];
         $outgoing = [];
+        $suggestions = [];
         $candidates = [];
         $blocked = [];
         $error = '';
@@ -146,6 +147,8 @@ final class FriendsController extends Controller
             } elseif ($activeTab === 'requests') {
                 $incoming = $this->service->listIncomingRequests($userId);
                 $outgoing = $this->service->listOutgoingRequests($userId);
+            } elseif ($activeTab === 'suggestions') {
+                $suggestions = $this->service->listPeopleYouMayKnow($userId, 30);
             } elseif ($activeTab === 'find') {
                 $candidates = $this->service->searchEligibleUsers($userId, $q, 40);
             } elseif ($activeTab === 'blocked') {
@@ -166,6 +169,7 @@ final class FriendsController extends Controller
                 'friends' => $friends,
                 'incoming_requests' => $incoming,
                 'outgoing_requests' => $outgoing,
+                'suggestions' => $suggestions,
                 'candidates' => $candidates,
                 'blocked' => $blocked,
                 'error' => $error !== '' ? $error : null,
@@ -186,6 +190,7 @@ final class FriendsController extends Controller
             'friends' => $friends,
             'incomingRequests' => $incoming,
             'outgoingRequests' => $outgoing,
+            'suggestions' => $suggestions,
             'candidates' => $candidates,
             'blockedUsers' => $blocked,
             'csrfToken' => CSRF::token(),
@@ -218,6 +223,117 @@ final class FriendsController extends Controller
             ]);
         } catch (\Throwable $e) {
             $this->emitJsonError($e->getMessage(), 500);
+        }
+    }
+
+    /**
+     * GET /api/friends/suggestions?limit=...
+     *
+     * @param array<string, string> $params
+     */
+    public function suggestions(array $params = []): void
+    {
+        $user = $this->authorizeUser(true);
+        if ($user === null) {
+            return;
+        }
+
+        $query = $this->requestQuery();
+        $limit = max(1, min(50, (int)($query['limit'] ?? 20)));
+
+        try {
+            $suggestions = $this->service->listPeopleYouMayKnow((int)$user['id'], $limit);
+            $this->emitJsonOk([
+                'count' => count($suggestions),
+                'suggestions' => $suggestions,
+            ]);
+        } catch (\Throwable $e) {
+            $this->emitJsonError($e->getMessage(), 500);
+        }
+    }
+
+    /**
+     * GET /api/friends/privacy/{id}
+     *
+     * @param array<string, string> $params
+     */
+    public function getPrivacy(array $params = []): void
+    {
+        $user = $this->authorizeUser(true);
+        if ($user === null) {
+            return;
+        }
+
+        $query = $this->requestQuery();
+        $friendUserId = isset($params['id']) && is_numeric($params['id'])
+            ? (int)$params['id']
+            : (isset($query['friend_user_id']) && is_numeric($query['friend_user_id']) ? (int)$query['friend_user_id'] : 0);
+
+        try {
+            $result = $this->service->getFriendPrivacy((int)$user['id'], $friendUserId);
+            $this->emitJsonOk($result);
+        } catch (InvalidArgumentException|RuntimeException $e) {
+            $code = (int)$e->getCode();
+            $status = in_array($code, [400, 403, 404, 409], true) ? $code : 400;
+            $this->emitJsonError($e->getMessage(), $status);
+        } catch (\Throwable) {
+            $this->emitJsonError('Unable to load friend privacy settings.', 500);
+        }
+    }
+
+    /**
+     * POST /api/friends/privacy or POST /api/friends/privacy/{id}
+     *
+     * @param array<string, string> $params
+     */
+    public function updatePrivacy(array $params = []): void
+    {
+        $user = $this->authorizeUser();
+        if ($user === null) {
+            return;
+        }
+
+        $body = $this->requestBody();
+        $returnTo = $this->resolveReturnTo($body, '/friends?tab=friends');
+
+        if (!$this->verifyCsrfToken($body)) {
+            if ($this->wantsJson()) {
+                $this->emitJsonError('Invalid or expired CSRF token.', 403);
+            } else {
+                $this->recordFlash('Invalid or expired security token. Please try again.', 'error');
+                $this->redirectTo($returnTo);
+            }
+            return;
+        }
+
+        $friendUserId = isset($params['id']) && is_numeric($params['id'])
+            ? (int)$params['id']
+            : $this->extractTargetUserId($body);
+
+        try {
+            $result = $this->service->updateFriendPrivacy((int)$user['id'], $friendUserId, $body);
+            if ($this->wantsJson()) {
+                $this->emitJsonOk($result);
+            } else {
+                $this->recordFlash((string)($result['message'] ?? 'Privacy updated.'), 'success');
+                $this->redirectTo($returnTo);
+            }
+        } catch (InvalidArgumentException|RuntimeException $e) {
+            $code = (int)$e->getCode();
+            $status = in_array($code, [400, 403, 404, 409], true) ? $code : 400;
+            if ($this->wantsJson()) {
+                $this->emitJsonError($e->getMessage(), $status);
+            } else {
+                $this->recordFlash($e->getMessage(), 'error');
+                $this->redirectTo($returnTo);
+            }
+        } catch (\Throwable) {
+            if ($this->wantsJson()) {
+                $this->emitJsonError('Unable to save privacy preferences.', 500);
+            } else {
+                $this->recordFlash('Unable to save privacy preferences.', 'error');
+                $this->redirectTo($returnTo);
+            }
         }
     }
 
@@ -388,7 +504,7 @@ final class FriendsController extends Controller
             if ($forceJson || $this->wantsJson()) {
                 $this->emitJsonError('Authentication required.', 401);
             } else {
-                $this->redirectTo('/login');
+                $this->redirectTo('/login', true);
             }
             return null;
         }
@@ -642,12 +758,15 @@ final class FriendsController extends Controller
         Alert::flash($message, $type);
     }
 
-    private function redirectTo(string $url): void
+    private function redirectTo(string $url, bool $terminate = false): void
     {
         if ($this->redirectResponder !== null) {
             ($this->redirectResponder)($url);
             return;
         }
-        Router::redirectTo($url);
+        Router::redirectTo($url, 302);
+        if ($terminate) {
+            exit;
+        }
     }
 }
