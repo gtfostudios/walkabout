@@ -24,6 +24,6 @@ Lookup: `walkabout sdk blueprint <arch> --ai` | `walkabout sdk search <q> --ai` 
 - Modules/Time/Format: EventBus, ExtensionLoader, ModuleRegistry, Scheduler [host cron], DateTimeHelper [date()], Format [number_format], Alert::flash [$_SESSION flash], Autoloader
 - Global Helpers: e() [htmlspecialchars], csp_nonce() [<script> nonce], csrf_field(), csrf_token(), request_id(), __(), format_human_date(), format_date(), format_bytes(), format_duration()
 
-**EventBus Hooks:** admin.settings.tabs, admin.settings.updated, auth.google.locked, auth.login.succeeded, auth.logout, auth.mobile_clients, db.query:slow, layout.head_tags, nav.command_palette, scheduler.tasks, setup.completed, user.deleted
+**EventBus Hooks:** admin.settings.tabs, admin.settings.updated, auth.google.locked, auth.login.succeeded, auth.logout, auth.mobile_clients, db.query:slow, layout.head_tags, module.access.changed, module.removing, nav.command_palette, scheduler.tasks, setup.completed, user.deleted
 **Tokens:** tokens.surfaces [hex bg], tokens.text [hex text], tokens.borders [hex border], tokens.status [raw red/green], tokens.expressive
 **Blueprints:** settings-page, crud-table, dashboard, modal-form, background-module, cli-extension

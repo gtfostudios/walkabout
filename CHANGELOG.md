@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.7 (2026-12-31)
+- Added decoupled module lifecycle management, cross-OS provisioner v2, and 4-tier module removal (`keep-data`, `purge-data`, `purge-system`, `purge-all`) with deterministic module registry tarball verification and manifest v2 contract support.
+- Rebuilt Module Access and Privilege Management to the Option 3 hairline stream layout with `SwitchControl` drawers and universal default-deny module access control, plus built Core Admin UIs (`Users`, `Modules`, `Sessions`, `Settings`) with exact sidebar active matching.
+- Added a DB-backed `Session` tracker, bundled Floating UI tooltips, wired flash `Toast` notifications across Core pages, and added `ModuleHeader` guardrail validation (`UI-HEADER-STATUS-CHIP` and flush header checks) enforced in `walkabout sdk check --core`.
+- Fixed cold-request `Setting::all()` lazy database connection initialization for `/auth/google` and redirected Google OAuth login and browser `/admin` hits cleanly to the `/` dashboard.
+
 ## v0.5.6 (2026-12-31)
 - Fixed `DinkyConnection::connectServer()`, `findFfiLibrary()`, and `detectCapabilities()` under PHP-FPM `open_basedir` restrictions by invoking `DinkyDb\Client::unix()` directly instead of gating on `file_exists()` and avoiding out-of-bounds filesystem probes.
 - Added `DinkyConnection::ensureServerDatabase()` with strict database identifier validation (`CREATE DATABASE IF NOT EXISTS <name>` via `'default'`), wired into opt-in `auto_create => true` DB configs, `walkabout init`, and `walkabout db migrate-engine`.

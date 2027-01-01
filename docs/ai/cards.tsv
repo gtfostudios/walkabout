@@ -1300,7 +1300,7 @@ ModuleHeader	option	title	Main title of the module (string; rendered as `sr-only
 ModuleHeader	option	subtitle	Optional subtitle or description text (string)	-
 ModuleHeader	option	brand	Optional frameless brand lockup HTML (e.g. `BrandLogo::render(['app' => 'flix', 'href' => ''])`); replaces `icon` + visible `<h1>`	-
 ModuleHeader	option	icon	SVG markup, predefined icon name, Lucide icon slug, `<img>` (rendered frameless), or false (string|bool)	-
-ModuleHeader	option	meta	Optional right-side status metadata HTML (e.g. freshness chip / timestamp)	-
+ModuleHeader	option	meta	Optional lightweight plain-text metadata HTML (NEVER status chips, badges, or StatusDot pills; place status indicators in the page toolbar or body below)	-
 ModuleHeader	option	actions	Optional right-side action controls HTML (Button or ButtonGroup; prefer icon-sm + tooltip)	-
 ModuleHeader	option	variant	'flat' (default), 'glass' (floating card), or 'accent' (left glowing accent border)	-
 ModuleHeader	option	class	Custom CSS classes to add to the wrapper container (string)	-
@@ -1309,11 +1309,12 @@ ModuleHeader	option	glow	Boolean to render a subtle background light glow under 
 ModuleHeader	option	back	DEPRECATED - do not use. Renders a legacy Back button before the icon; place back/prev/next navigation directly beneath ModuleHeader inside the body containe...	-
 ModuleHeader	option	max_width	Tailwind max-width class (e.g. 'max-w-7xl') to align the header content with the body wrapper (flat variant only)	-
 ModuleHeader	rule	avoid	Never put navigation (`Back`, `Prev`/`Next`, directory links) in ModuleHeader - place a slim nav row directly beneath it.	-
-ModuleHeader	rule	avoid	Never put status chips inside `actions` (use `meta`) or raw ungrouped buttons when 2+ actions exist (use joined `ButtonGroup`, `size="icon-sm"` + `tooltip`).	-
+ModuleHeader	rule	avoid	Never put status chips, badges, or StatusDot pills in ModuleHeader (`meta` or `actions`) - top-right is strictly for icons and joined icon `ButtonGroup`s; put status in the body toolbar.	-
+ModuleHeader	rule	avoid	Never put raw ungrouped buttons when 2+ actions exist (use joined `ButtonGroup`, `size="icon-sm"` + `tooltip`).	-
 ModuleHeader	rule	spacing	Default `mb-4` (`mb-0` only on split-pane workspaces with `h-16` column headers).	-
 ModuleHeader	rule	placement	Full-bleed first child of `<main>` (never inside a padded card or narrow column).	-
 ModuleHeader	rule	a11y	For branded apps (`public/assets/images/brand/apps/<slug>/`), pass `brand => BrandLogo::render(...)` (keeps `<h1>` as `sr-only`); else pass explicit Lucide `icon` slug.	-
-ModuleHeader	pairs	pairsWith	BrandLogo, ButtonGroup, Button, Chip, Tabs, Stat	-
+ModuleHeader	pairs	pairsWith	BrandLogo, ButtonGroup, Button, Icon, Tabs, Stat	-
 ModuleHeader	example	php	<?= ModuleHeader::render(['title' => 'My Module', 'icon' => 'boxes', 'actions' => Button::render('Add', ['variant' => 'tonal'])]) ?>	-
 MultiRangeSlider	meta	kind	ui	forms
 MultiRangeSlider	meta	fqcn	App\Core\Components\MultiRangeSlider	class
@@ -2392,6 +2393,7 @@ Auth	method	id	Auth::id(): ?int	-
 Auth	method	user	Auth::user(): ?array	Load live user record from DB (returns null if missing or deactivated).
 Auth	method	isAdmin	Auth::isAdmin(): bool	-
 Auth	method	hasPrivilege	Auth::hasPrivilege($slug): bool	-
+Auth	method	hasAnyPrivilege	Auth::hasAnyPrivilege($slugs): bool	Check whether the current user holds ANY of the provided privilege slugs (admins always pass).
 Auth	method	hasExplicitPrivilege	Auth::hasExplicitPrivilege($slug): bool	-
 Auth	rule	avoid	Never call session_start() directly or hardcode usernames; gate actions via Auth::hasPrivilege() or Auth::hasExplicitPrivilege().	-
 Auth	example	php	if (!\App\Core\Auth::hasExplicitPrivilege('my-module.manage')) { http_response_code(403); return; }	-
@@ -2483,6 +2485,8 @@ MigrationRunner	meta	fqcn	App\Core\Database\MigrationRunner	class
 MigrationRunner	meta	replaces	manual schema.sql imports	Use Core API instead of raw PHP primitive
 MigrationRunner	method	run	MigrationRunner->run($dryRun = false): array	Run all pending Core and enabled extension migrations under an exclusive file lock.
 MigrationRunner	method	adaptSqliteSqlForDinky	MigrationRunner::adaptSqliteSqlForDinky($sql): string	Adapt a SQLite extension migration script for DinkyDB: strips trailing SQLite-only `STRICT` table option and normaliz...
+MigrationRunner	method	extractCreatedTables	MigrationRunner::extractCreatedTables($sql): array	Extract declared `CREATE TABLE` names from a SQL migration script.
+MigrationRunner	method	makeSqlIdempotentForHeal	MigrationRunner::makeSqlIdempotentForHeal($sql, $driver): string	Upgrade CREATE TABLE/INDEX statements with IF NOT EXISTS so healing partially-dropped extension tables never fails on...
 MigrationRunner	rule	avoid	Always ship paired NNNN_name.sqlite.sql and NNNN_name.mysql.sql files (optional .dinky.sql; .sqlite.sql auto-adapts on DinkyDB); never ALTER Core tables.	-
 MigrationRunner	example	php	$applied = (new \App\Core\Database\MigrationRunner(\App\Core\Database::getInstance()))->run();	-
 DateTimeHelper	meta	kind	php	format
@@ -2517,13 +2521,13 @@ ExtensionLoader	meta	kind	php	modules
 ExtensionLoader	meta	fqcn	App\Core\ExtensionLoader	class
 ExtensionLoader	meta	replaces	hardcoded module require lists	Use Core API instead of raw PHP primitive
 ExtensionLoader	method	extensionsDir	ExtensionLoader::extensionsDir(): string	-
-ExtensionLoader	method	all	ExtensionLoader::all(): array	Discover all enabled extension manifests in topological dependency order.
-ExtensionLoader	method	checkPrerequisites	ExtensionLoader::checkPrerequisites($manifest): array	Check declared prerequisites (`php_extensions`, `extensions`, `bins`) for an extension.
-ExtensionLoader	method	registerAutoloading	ExtensionLoader::registerAutoloading(): void	-
-ExtensionLoader	method	boot	ExtensionLoader::boot(): void	-
-ExtensionLoader	method	get	ExtensionLoader::get($slug): ?array	-
-ExtensionLoader	method	isLoaded	ExtensionLoader::isLoaded($slug): bool	-
-ExtensionLoader	method	moduleDefinitions	ExtensionLoader::moduleDefinitions(): array	-
+ExtensionLoader	method	stateFilePath	ExtensionLoader::stateFilePath(): string	-
+ExtensionLoader	method	loadStateMap	ExtensionLoader::loadStateMap(): array	Load instance-owned module enable/disable overrides from `<root>/config/extensions-state.json`.
+ExtensionLoader	method	saveStateMap	ExtensionLoader::saveStateMap($state): void	Atomically write `<root>/config/extensions-state.json` using temp file + rename.
+ExtensionLoader	method	getModuleState	ExtensionLoader::getModuleState($slug): array	Return effective enabled state and source (`state` or `manifest`) for a module slug.
+ExtensionLoader	method	setModuleState	ExtensionLoader::setModuleState($slug, $enabled): array	Set an instance-owned enable/disable override without modifying `manifest.json`.
+ExtensionLoader	method	clearModuleState	ExtensionLoader::clearModuleState($slug): array	Remove a module override from `<root>/config/extensions-state.json`.
+ExtensionLoader	method	discoverAllManifests	ExtensionLoader::discoverAllManifests(): array	Discover all valid extension manifests (both enabled and disabled) with resolved state metadata.
 ExtensionLoader	example	php	if (\App\Core\ExtensionLoader::isLoaded('my-module')) { /* active */ }	-
 FileStore	meta	kind	php	storage
 FileStore	meta	fqcn	App\Core\FileStore	class
@@ -2618,6 +2622,14 @@ Logger	method	exception	Logger::exception($channel, $e, $context = []): void	Log
 Logger	method	redact	Logger::redact($context, $depth = 0): array	Recursively redacts sensitive keys and Bearer/credential strings from log context.
 Logger	rule	avoid	Never log raw API keys, passwords, cookies, or Authorization headers directly.	-
 Logger	example	php	\App\Core\Logger::info('my-mod.synced', ['count' => count($rows)]);	-
+ModuleLifecycle	meta	kind	php	core
+ModuleLifecycle	meta	fqcn	App\Core\ModuleLifecycle	class
+ModuleLifecycle	method	validateSlug	ModuleLifecycle::validateSlug($slug): string	-
+ModuleLifecycle	method	isCoreTable	ModuleLifecycle::isCoreTable($table): bool	-
+ModuleLifecycle	method	removeHook	ModuleLifecycle::removeHook($slug): array	Execute non-destructive `module remove` hook: fire `module.removing`, prune scheduler state/locks for `<slug>`, and r...
+ModuleLifecycle	method	purge	ModuleLifecycle::purge($slug, $noBackup = false): array	Execute destructive `module remove --purge`: strictly validate every declared table and path, create a backup archive...
+ModuleLifecycle	method	pruneSchedulerArtifacts	ModuleLifecycle::pruneSchedulerArtifacts($slug): array	Remove `<slug>:*` entries from `storage/scheduler-state.json` and delete matching `storage/locks/sched-<slug>_*` lock...
+ModuleLifecycle	example	php	\App\Core\ModuleLifecycle::...;	-
 ModuleRegistry	meta	kind	php	modules
 ModuleRegistry	meta	fqcn	App\Core\ModuleRegistry	class
 ModuleRegistry	meta	replaces	hardcoded sidebar navigation arrays	Use Core API instead of raw PHP primitive
@@ -2647,6 +2659,17 @@ Paginator	method	prevPage	Paginator->prevPage(): ?int	-
 Paginator	method	nextPage	Paginator->nextPage(): ?int	-
 Paginator	method	toArray	Paginator->toArray(): array	Exports standard pagination metadata for JSON APIs and views.
 Paginator	example	php	$pager = \App\Core\Paginator::fromQuery($total, (int)($_GET['page'] ?? 1), 25);	-
+PrivilegeService	meta	kind	php	core
+PrivilegeService	meta	fqcn	App\Core\PrivilegeService	class
+PrivilegeService	method	manifestPrivilegeSpecs	PrivilegeService::manifestPrivilegeSpecs($moduleSlug, $manifest): array	Normalize `module.privileges` from a manifest (accepts plain slugs or rich objects).
+PrivilegeService	method	manifestPrivilegeSlugs	PrivilegeService::manifestPrivilegeSlugs($moduleSlug, $manifest): array	Return just the privilege slugs declared by a module manifest.
+PrivilegeService	method	syncModulePrivileges	PrivilegeService::syncModulePrivileges($moduleSlug, $manifest = null): array	Idempotently sync a module's manifest privileges into the `privileges` table.
+PrivilegeService	method	userCanAccessModule	PrivilegeService::userCanAccessModule($moduleSlug, $manifest = null): bool	Check whether the current user can access a module (default-deny when privileges are declared).
+PrivilegeService	method	getModuleAccessState	PrivilegeService::getModuleAccessState($moduleSlug): array	Load complete access data for `/admin/modules/{slug}/access`.
+PrivilegeService	method	setUserModulePrivileges	PrivilegeService::setUserModulePrivileges($userId, $moduleSlug, $privilegeSlugs, $grantedBy = null): void	Replace a non-admin user's direct privileges for a specific module.
+PrivilegeService	method	setGroupModulePrivileges	PrivilegeService::setGroupModulePrivileges($groupId, $moduleSlug, $privilegeSlugs): void	Replace a privilege group's privileges for a specific module.
+PrivilegeService	method	getUserModulePrivileges	PrivilegeService::getUserModulePrivileges($userId, $moduleSlug): array	Read a single user's direct, group-inherited, and effective privilege slugs for a module.
+PrivilegeService	example	php	\App\Core\PrivilegeService::...;	-
 Request	meta	kind	php	http
 Request	meta	fqcn	App\Core\Request	class
 Request	meta	replaces	raw $_GET/$_POST/php://input parsing	Use Core API instead of raw PHP primitive
@@ -2688,6 +2711,17 @@ Scheduler	method	matchesCron	Scheduler::matchesCron($expr, $timestamp): bool	Eva
 Scheduler	method	pruneSessions	Scheduler::pruneSessions($context = []): array	-
 Scheduler	method	pruneApiTokens	Scheduler::pruneApiTokens($context = []): array	-
 Scheduler	example	php	\App\Core\EventBus::listen('scheduler.tasks', fn(array $t) => [...$t, ['name' => 'my-mod:sync', 'cron' => '*/15 * * * *', 'handler' => fn() => sync()]]);	-
+Session	meta	kind	php	core
+Session	meta	fqcn	App\Core\Session	class
+Session	method	ensureStarted	Session::ensureStarted(): void	Ensures the session storage array is initialized safely in both web and CLI/test contexts.
+Session	method	closeEarly	Session::closeEarly(): void	-
+Session	method	userId	Session::userId(): int	-
+Session	method	isAuthenticated	Session::isAuthenticated(): bool	-
+Session	method	username	Session::username(): string	-
+Session	method	get	Session::get($key, $default = null): mixed	-
+Session	method	set	Session::set($key, $value): void	-
+Session	method	forget	Session::forget(...$keys): void	-
+Session	example	php	\App\Core\Session::...;	-
 Setting	meta	kind	php	config
 Setting	meta	fqcn	App\Core\Setting	class
 Setting	meta	replaces	ad-hoc JSON/INI module settings files	Use Core API instead of raw PHP primitive
@@ -2824,6 +2858,14 @@ layout.head_tags	meta	fqcn	App\Core\EventBus	hook
 layout.head_tags	meta	replaces	editing Core app.phtml/standalone.phtml layouts	-
 layout.head_tags	rule	contract	Filter callback MUST return the modified value.	-
 layout.head_tags	example	php	EventBus::listen('layout.head_tags', fn(array $tags) => [...$tags, '<meta name="x-ext" content="1">']);	-
+module.access.changed	meta	kind	event	event
+module.access.changed	meta	fqcn	App\Core\EventBus	hook
+module.access.changed	rule	contract	Event listener returns void; keep fast and side-effect isolated.	-
+module.access.changed	example	php	EventBus::listen('module.access.changed', fn($payload) => $payload);	-
+module.removing	meta	kind	event	event
+module.removing	meta	fqcn	App\Core\EventBus	hook
+module.removing	rule	contract	Event listener returns void; keep fast and side-effect isolated.	-
+module.removing	example	php	EventBus::listen('module.removing', fn($payload) => $payload);	-
 nav.command_palette	meta	kind	event	filter
 nav.command_palette	meta	fqcn	App\Core\EventBus	hook
 nav.command_palette	meta	replaces	editing Core navigation/search templates	-
@@ -2891,7 +2933,7 @@ tokens.expressive	rule	avoid	Respect prefers-reduced-motion via built-in ui-* ut
 tokens.expressive	example	phtml	<div class="ui-kpi-value text-2xl font-bold text-text-primary">1,284</div>	-
 settings-page	meta	kind	blueprint	page
 settings-page	meta	replaces	ad-hoc settings forms, raw POST handlers	-
-settings-page	option	shell	ModuleHeader -> ModuleHeader::render(['title' => 'Settings', 'icon' => 'settings'])	No Back links or status chips in actions slot
+settings-page	option	shell	ModuleHeader -> ModuleHeader::render(['title' => 'Settings', 'icon' => 'settings'])	No Back links or status chips/badges in ModuleHeader (top-right is for icons and joined icon ButtonGroups only)
 settings-page	option	container	Tabs -> Tabs::render($tabs, ['variant' => 'line', 'compact' => true])	No duplicate Settings tab if gear button opens Dialog
 settings-page	option	grouping	SettingGroup -> SettingGroup::render(['title' => 'General', 'content' => $fields])	No nested floating glass cards around forms (UI-FORM-GLASS-BOX)
 settings-page	option	controls	Input / Select / SwitchControl -> Input::render('api_url', ['label' => 'Endpoint'])	No raw <input>, <select>, or <textarea> elements
@@ -2915,7 +2957,7 @@ crud-table	option	data	Database + MigrationRunner -> Database::query('SELECT ...
 crud-table	example	cli	walkabout sdk blueprint crud-table --ai	-
 dashboard	meta	kind	blueprint	page
 dashboard	meta	replaces	ad-hoc stat divs and hand-rolled charts	-
-dashboard	option	shell	ModuleHeader -> ModuleHeader::render(['title' => 'Overview', 'icon' => 'layout-dashboard', 'meta' => $freshnessChip])	Place freshness chips in meta slot, never in actions
+dashboard	option	shell	ModuleHeader -> ModuleHeader::render(['title' => 'Overview', 'icon' => 'layout-dashboard', 'actions' => $actionGroup])	Never place status chips or badges in ModuleHeader top-right; reserve for icons and joined icon ButtonGroups
 dashboard	option	kpis	Stat::strip -> Stat::strip($kpis, ['align' => 'center'])	Use ui-kpi-value tabular-nums; do not nest glowing Stat inside Card
 dashboard	option	layout	BentoGrid / Grid -> BentoGrid::render($tiles)	Use @container breakpoints inside <main class="@container">
 dashboard	option	charts	Chart + SparklineTile -> Chart::render('line', $series, ['height' => 240])	Use semantic Chart::PALETTE; never hardcode hex colors

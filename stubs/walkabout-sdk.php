@@ -77,7 +77,9 @@ namespace App\Core {
     /**
      * Zero-coupling ExtensionLoader v2 for Walkabout Core.
      *
-     * Scans `Config::extensionsDir()/<slug>/manifest.json`, validates prerequisites (`requires`),
+     * Scans `Config::extensionsDir()/<slug>/manifest.json`, overlays instance-owned enable/disable
+     * state from `config/extensions-state.json` (never mutating `manifest.json`), validates
+     * mode-aware cross-OS prerequisites (`requires`) without triggering `open_basedir` warnings,
      * resolves topological load order (`requires.extensions`), and wires:
      * - PSR-4 autoloading
      * - `bootstrap.php` EventBus listeners & UI/settings hooks
@@ -86,8 +88,21 @@ namespace App\Core {
     final class ExtensionLoader
     {
         public static function extensionsDir(): string {}
+        public static function stateFilePath(): string {}
+        public static function loadStateMap(): array {}
+        public static function saveStateMap(array $state): void {}
+        public static function getModuleState(string $slug): array {}
+        public static function setModuleState(string $slug, bool $enabled): array {}
+        public static function clearModuleState(string $slug): array {}
+        public static function discoverAllManifests(): array {}
+        public static function findManifest(string $slug): ?array {}
         public static function all(): array {}
-        public static function checkPrerequisites(array $manifest): array {}
+        public static function checkPrerequisites(array $manifest, ?string $mode = NULL): array {}
+        public static function resolveModuleMode(array $manifest, ?string $explicitMode = NULL): string {}
+        public static function extractModeScopedList(mixed $raw, string $mode): array {}
+        public static function isPathAllowedByOpenBasedir(string $path, ?string $openBasedirOverride = NULL): bool {}
+        public static function isBinaryAvailable(string $bin, ?bool $isWindows = NULL, ?string $pathEnv = NULL, ?string $openBasedirOverride = NULL): bool {}
+        public static function isServiceAvailable(string $service, ?bool $isWindows = NULL, ?string $openBasedirOverride = NULL): bool {}
         public static function registerAutoloading(): void {}
         public static function boot(): void {}
         public static function get(string $slug): ?array {}
@@ -259,5 +274,7 @@ namespace App\Core\Database {
         public function __construct(\PDO|\App\Core\Database\DinkyConnection $pdo, ?string $migrationsPath = NULL) {}
         public function run(bool $dryRun = false): array {}
         public static function adaptSqliteSqlForDinky(string $sql): string {}
+        public static function extractCreatedTables(string $sql): array {}
+        public static function makeSqlIdempotentForHeal(string $sql, string $driver): string {}
     }
 }

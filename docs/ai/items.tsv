@@ -164,13 +164,16 @@ php	HttpConditional	http	ad-hoc ETag/304 checks	HttpConditional::respondIfFresh(
 php	HttpResponse	http	raw header('Content-Type: application/json')	$response->json()	App\Core\HttpResponse	Immutable HTTP response value object for status, headers, and JSON body parsing.
 php	Json	json	json_encode, json_decode	Json::encode($data)	App\Core\Json	Strict, fail-closed JSON encoder/decoder enforcing `JSON_THROW_ON_ERROR` across Walkabout.
 php	Logger	logging	error_log	Logger::error('sync.failed', ['id' => $id])	App\Core\Logger	Structured application logger with automatic request correlation ID, user ID tagging, and sensitive-key/token redaction before writing to PHP-FPM's error log.
+php	ModuleLifecycle	core	-	ModuleLifecycle::validateSlug($slug)	App\Core\ModuleLifecycle	Extension removal hooks, pre-purge backups, and fail-closed Core-table purge guards.
 php	ModuleRegistry	modules	hardcoded sidebar navigation arrays	ModuleRegistry::isActive($slug)	App\Core\ModuleRegistry	Multi-engine module registry backed by ExtensionLoader for active module discovery and sidebar trees.
 php	Onboarding	auth	-	Onboarding::needsSetup()	App\Core\Onboarding	First-run admin onboarding and one-time Setup Claim Token manager.
 php	Paginator	db	manual OFFSET/LIMIT page math	Paginator::fromQuery($total, $page, $perPage)	App\Core\Paginator	Immutable offset pagination value object ensuring consistent bounds clamping, SQL OFFSET/LIMIT math, and JSON/view metadata across Walkabout modules.
+php	PrivilegeService	core	-	PrivilegeService::manifestPrivilegeSpecs($moduleSlug, $manifest)	App\Core\PrivilegeService	Multi-engine (DinkyDB + SQLite + MariaDB) module access & privilege service.
 php	Request	http	raw $_GET/$_POST/php://input parsing	$request->inputs()	App\Core\Request	Structured HTTP request wrapper for query, JSON/form body, headers, and content negotiation.
 php	Route	routing	-	$route->middleware($fn)	App\Core\Route	Route definition value object supporting per-route middleware chains.
 php	Router	routing	raw $_SERVER[REQUEST_URI] switches	Router::get('/ext/path', [Ctrl::class, 'index'])	App\Core\Router	Zero-coupling Core HTTP router used by extensions/<slug>/routes.php.
 php	Scheduler	scheduler	ad-hoc host crontabs per module	Scheduler::run($taskName)	App\Core\Scheduler	Declarative zero-dependency cron task scheduler extensible via the scheduler.tasks EventBus filter.
+php	Session	core	-	Session::ensureStarted()	App\Core\Session	Clean session facade and DB-backed active session tracker for Walkabout Core.
 php	Setting	config	ad-hoc JSON/INI module settings files	Setting::get('my_mod_enabled', '1')	App\Core\Setting	Dual-engine key-value system settings store with in-memory caching.
 php	Theme	theme	hardcoded dark/light CSS overrides	Theme::getActiveTheme()	App\Core\Theme	Theme registry and CSS custom-property renderer backing Walkabout semantic design tokens.
 php	UserAgent	http	ad-hoc $_SERVER[HTTP_USER_AGENT] regexes	UserAgent::browser($ua)	App\Core\UserAgent	Canonical User-Agent parser returning normalized browser, OS, and OS family labels.
@@ -194,6 +197,8 @@ event	auth.logout	event	editing Core AuthController logout flow	EventBus::listen
 event	auth.mobile_clients	filter	hardcoding OAuth/token clients in Core AuthController	EventBus::listen('auth.mobile_clients', $callback)	App\Core\EventBus	Filter: register mobile OAuth or scoped API token clients for extensions.
 event	db.query:slow	event	custom PDO query timing wrappers	EventBus::listen('db.query:slow', $callback)	App\Core\EventBus	Event: fired when a Core Database query exceeds the slow-query telemetry threshold.
 event	layout.head_tags	filter	editing Core app.phtml/standalone.phtml layouts	EventBus::listen('layout.head_tags', $callback)	App\Core\EventBus	Filter: inject safe <meta> or <link> head tags (e.g. PWA manifest) into Walkabout layouts.
+event	module.access.changed	event	-	EventBus::listen('module.access.changed', $callback)	App\Core\EventBus	Core EventBus event hook 'module.access.changed'.
+event	module.removing	event	-	EventBus::listen('module.removing', $callback)	App\Core\EventBus	Core EventBus event hook 'module.removing'.
 event	nav.command_palette	filter	editing Core navigation/search templates	EventBus::listen('nav.command_palette', $callback)	App\Core\EventBus	Filter: append Command-K palette entries (label, url, icon, keywords) from extensions.
 event	scheduler.tasks	filter	separate OS cron entries per extension	EventBus::listen('scheduler.tasks', $callback)	App\Core\EventBus	Filter: register recurring background cron tasks with Walkabout Core Scheduler.
 event	setup.completed	event	editing Core Onboarding	EventBus::listen('setup.completed', $callback)	App\Core\EventBus	Event: fired once first-run admin setup finishes (user_id, username).
