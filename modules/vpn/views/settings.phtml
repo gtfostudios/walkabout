@@ -1,0 +1,42 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Core\Components\Alert;
+use App\Core\Components\Button;
+use App\Core\Components\Card;
+use App\Core\Components\Icon;
+use App\Core\Components\ModuleHeader;
+
+/** @var array<string, mixed>|null $vpnConfig */
+?>
+
+<?= ModuleHeader::render([
+    'title' => 'VPN',
+    'subtitle' => 'Module Settings',
+    'icon' => 'shield',
+    'module' => 'vpn',
+    'settings_href' => '/admin/vpn/settings',
+    'settings_active' => true,
+    'actions' => Button::render('Back to VPN', [
+        'href' => '/vpn',
+        'variant' => 'secondary',
+        'size' => 'sm',
+        'icon' => Icon::render('arrow-left', ['size' => 'sm']),
+    ]),
+]) ?>
+
+<div class="w-full max-w-5xl mx-auto px-4 sm:px-6 pb-10 space-y-5">
+  <?= Alert::render([
+      'variant' => 'info',
+      'title' => 'Gateway Configuration',
+      'description' => 'Gateway endpoint, listen port, subnet, and companion daemon settings will live here once the walkabout-vpn daemon is built. Use the key icon in the top-right header to manage user access and privileges.',
+  ]) ?>
+
+  <?= Card::render([
+      'title' => 'Current Gateway Settings',
+      'content' => is_array($vpnConfig)
+          ? '<pre class="text-xs font-mono text-text-secondary bg-surface-sunken border border-border-subtle rounded-xl p-4 overflow-x-auto">' . e(json_encode($vpnConfig, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}') . '</pre>'
+          : '<p class="text-sm text-text-secondary">No <code class="px-1.5 py-0.5 rounded bg-surface-sunken border border-border-subtle font-mono text-xs text-text-primary">config/vpn.php</code> file present yet.</p>',
+  ]) ?>
+</div>

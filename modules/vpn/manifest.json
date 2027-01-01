@@ -70,7 +70,24 @@
     "description": "Self-service WireGuard VPN peer provisioning with QR codes (requires companion VPN daemon).",
     "category": "security",
     "route_prefixes": ["/vpn", "/admin/vpn"],
-    "privileges": ["vpn_split", "vpn_full", "vpn_admin"],
+    "settings_route": "/admin/vpn/settings",
+    "privileges": [
+      {
+        "slug": "vpn_split",
+        "name": "Split-Tunnel VPN",
+        "description": "Create and manage personal split-tunnel WireGuard peers (LAN and DNS routing)."
+      },
+      {
+        "slug": "vpn_full",
+        "name": "Full-Tunnel VPN",
+        "description": "Create and manage full-tunnel WireGuard peers routing all internet traffic through the gateway."
+      },
+      {
+        "slug": "vpn_admin",
+        "name": "VPN Admin",
+        "description": "Manage all peers, gateway settings, and diagnostics."
+      }
+    ],
     "sort_order": 50
   }
 }
