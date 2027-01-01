@@ -115,6 +115,11 @@ final class VpnController extends Controller
             $error = $e->getMessage();
         }
 
+        $upstreams = $this->safeLoadUpstreams();
+        $routingRules = $this->safeLoadRoutingRules((int)$user['id'], true);
+        $providers = $this->safeProviderCatalog();
+        $servicePresets = $this->safeServicePresets();
+
         $this->renderPage('@ext:vpn/index', [
             'title' => 'VPN',
             'fullBleed' => true,
@@ -126,6 +131,10 @@ final class VpnController extends Controller
             'canAdmin' => $canAdmin,
             'gateways' => $gateways,
             'peers' => $peers,
+            'upstreams' => $upstreams,
+            'routingRules' => $routingRules,
+            'providers' => $providers,
+            'servicePresets' => $servicePresets,
             'settings' => $settings,
             'csrfToken' => CSRF::token(),
             'prereqs' => $this->loadPrereqs($gateways),
@@ -169,6 +178,11 @@ final class VpnController extends Controller
             $error = $e->getMessage();
         }
 
+        $upstreams = $this->safeLoadUpstreams();
+        $routingRules = $this->safeLoadRoutingRules(null, true);
+        $providers = $this->safeProviderCatalog();
+        $servicePresets = $this->safeServicePresets();
+
         $this->renderPage('@ext:vpn/admin', [
             'title' => 'VPN Administration',
             'fullBleed' => true,
@@ -181,6 +195,10 @@ final class VpnController extends Controller
             'gateways' => $gateways,
             'peers' => $peers,
             'users' => $users,
+            'upstreams' => $upstreams,
+            'routingRules' => $routingRules,
+            'providers' => $providers,
+            'servicePresets' => $servicePresets,
             'settings' => $settings,
             'csrfToken' => CSRF::token(),
             'prereqs' => $this->loadPrereqs($gateways),
@@ -219,6 +237,11 @@ final class VpnController extends Controller
             $error = $e->getMessage();
         }
 
+        $upstreams = $this->safeLoadUpstreams();
+        $routingRules = $this->safeLoadRoutingRules(null, true);
+        $providers = $this->safeProviderCatalog();
+        $servicePresets = $this->safeServicePresets();
+
         $this->renderPage('@ext:vpn/settings', [
             'title' => 'VPN Settings',
             'fullBleed' => true,
@@ -227,6 +250,10 @@ final class VpnController extends Controller
             'isAdmin' => $isAdmin,
             'canAdmin' => $canAdmin,
             'gateways' => $gateways,
+            'upstreams' => $upstreams,
+            'routingRules' => $routingRules,
+            'providers' => $providers,
+            'servicePresets' => $servicePresets,
             'settings' => $settings,
             'csrfToken' => CSRF::token(),
             'prereqs' => $this->loadPrereqs($gateways),
@@ -626,6 +653,9 @@ final class VpnController extends Controller
         if (!$wantsJson) {
             $body['dns_sync_enabled'] = !empty($body['dns_sync_enabled']) ? '1' : '0';
             $body['ddns_enabled'] = !empty($body['ddns_enabled']) ? '1' : '0';
+            $body['allow_user_routing'] = !empty($body['allow_user_routing']) ? '1' : '0';
+        } elseif (array_key_exists('allow_user_routing', $body)) {
+            $body['allow_user_routing'] = filter_var($body['allow_user_routing'], FILTER_VALIDATE_BOOL) ? '1' : '0';
         }
 
         try {
@@ -647,6 +677,275 @@ final class VpnController extends Controller
                 Alert::flash($e->getMessage(), 'error', 'toast');
             }
             Router::redirectTo('/admin/vpn/settings');
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Upstream VPN Providers (Admin JSON)
+    // -------------------------------------------------------------------------
+
+    /**
+     * GET /admin/vpn/upstreams/pia-regions
+     *
+     * @param array<string, string> $params
+     */
+    public function piaRegions(array $params = []): void
+    {
+        $user = $this->requireAdminJson();
+        if ($user === null) {
+            return;
+        }
+
+        $forceRefresh = isset($_GET['refresh']) && $_GET['refresh'] !== '' && $_GET['refresh'] !== '0';
+
+        try {
+            $regions = $this->service->fetchPiaRegions($forceRefresh);
+            $this->emitJsonOk(['regions' => $regions], 200, true);
+        } catch (\Throwable $e) {
+            $this->handleExceptionJson($e);
+        }
+    }
+
+    /**
+     * POST /admin/vpn/upstreams
+     *
+     * @param array<string, string> $params
+     */
+    public function saveUpstream(array $params = []): void
+    {
+        $user = $this->requireAdminJson();
+        if ($user === null) {
+            return;
+        }
+        $body = $this->readRequestBody();
+        if (!$this->verifyCsrfJson($body)) {
+            return;
+        }
+
+        try {
+            $result = $this->service->saveUpstream($body);
+            $this->emitJsonOk($this->sanitizeUpstreamPayload($result), 200, true);
+        } catch (\Throwable $e) {
+            $this->handleExceptionJson($e);
+        }
+    }
+
+    /**
+     * POST /admin/vpn/upstreams/{id}/toggle
+     *
+     * @param array<string, string> $params
+     */
+    public function toggleUpstream(array $params = []): void
+    {
+        $user = $this->requireAdminJson();
+        if ($user === null) {
+            return;
+        }
+        $body = $this->readRequestBody();
+        if (!$this->verifyCsrfJson($body)) {
+            return;
+        }
+
+        $upstreamId = (int)($params['id'] ?? 0);
+        if ($upstreamId <= 0) {
+            $this->emitJsonError('Invalid upstream provider ID.', 400);
+            return;
+        }
+
+        $rawEnabled = $body['enabled'] ?? $body['is_enabled'] ?? null;
+        if ($rawEnabled === null) {
+            $this->emitJsonError('Missing enabled flag.', 422);
+            return;
+        }
+        $enabled = filter_var($rawEnabled, FILTER_VALIDATE_BOOL);
+
+        try {
+            $result = $this->service->toggleUpstream($upstreamId, $enabled);
+            $this->emitJsonOk($this->sanitizeUpstreamPayload($result), 200, true);
+        } catch (\Throwable $e) {
+            $this->handleExceptionJson($e);
+        }
+    }
+
+    /**
+     * POST /admin/vpn/upstreams/{id}/refresh
+     *
+     * @param array<string, string> $params
+     */
+    public function refreshUpstream(array $params = []): void
+    {
+        $user = $this->requireAdminJson();
+        if ($user === null) {
+            return;
+        }
+        $body = $this->readRequestBody();
+        if (!$this->verifyCsrfJson($body)) {
+            return;
+        }
+
+        $upstreamId = (int)($params['id'] ?? 0);
+        if ($upstreamId <= 0) {
+            $this->emitJsonError('Invalid upstream provider ID.', 400);
+            return;
+        }
+
+        try {
+            $result = $this->service->refreshUpstream($upstreamId);
+            $this->emitJsonOk($this->sanitizeUpstreamPayload($result), 200, true);
+        } catch (\Throwable $e) {
+            $this->handleExceptionJson($e);
+        }
+    }
+
+    /**
+     * POST /admin/vpn/upstreams/{id}/delete
+     *
+     * @param array<string, string> $params
+     */
+    public function deleteUpstream(array $params = []): void
+    {
+        $user = $this->requireAdminJson();
+        if ($user === null) {
+            return;
+        }
+        $body = $this->readRequestBody();
+        if (!$this->verifyCsrfJson($body)) {
+            return;
+        }
+
+        $upstreamId = (int)($params['id'] ?? 0);
+        if ($upstreamId <= 0) {
+            $this->emitJsonError('Invalid upstream provider ID.', 400);
+            return;
+        }
+
+        try {
+            $result = $this->service->deleteUpstream($upstreamId);
+            $this->emitJsonOk($this->sanitizeUpstreamPayload($result), 200, true);
+        } catch (\Throwable $e) {
+            $this->handleExceptionJson($e);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Website / Service Routing Rules (POST JSON)
+    // -------------------------------------------------------------------------
+
+    /**
+     * POST /vpn/routing
+     *
+     * @param array<string, string> $params
+     */
+    public function saveRoutingRule(array $params = []): void
+    {
+        $user = $this->requireAuthenticatedJson();
+        if ($user === null) {
+            return;
+        }
+        $body = $this->readRequestBody();
+        if (!$this->verifyCsrfJson($body)) {
+            return;
+        }
+
+        $canAdmin = !empty($user['is_admin']) || $this->hasPriv('vpn_admin');
+        $canFull = $canAdmin || $this->hasPriv('vpn_full');
+        if (!$canFull) {
+            $this->emitJsonError('Full-tunnel VPN or administrator privileges are required to manage routing rules.', 403);
+            return;
+        }
+
+        $scope = strtolower(trim((string)($body['scope'] ?? 'user')));
+        if ($scope === 'global' && !$canAdmin) {
+            $this->emitJsonError('Only VPN administrators can manage global routing rules.', 403);
+            return;
+        }
+
+        try {
+            $result = $this->service->saveRoutingRule($body, $user, $canAdmin);
+            $this->emitJsonOk($result);
+        } catch (\Throwable $e) {
+            $this->handleExceptionJson($e);
+        }
+    }
+
+    /**
+     * POST /vpn/routing/{id}/toggle
+     *
+     * @param array<string, string> $params
+     */
+    public function toggleRoutingRule(array $params = []): void
+    {
+        $user = $this->requireAuthenticatedJson();
+        if ($user === null) {
+            return;
+        }
+        $body = $this->readRequestBody();
+        if (!$this->verifyCsrfJson($body)) {
+            return;
+        }
+
+        $ruleId = (int)($params['id'] ?? 0);
+        if ($ruleId <= 0) {
+            $this->emitJsonError('Invalid routing rule ID.', 400);
+            return;
+        }
+
+        $canAdmin = !empty($user['is_admin']) || $this->hasPriv('vpn_admin');
+        $canFull = $canAdmin || $this->hasPriv('vpn_full');
+        if (!$canFull) {
+            $this->emitJsonError('Full-tunnel VPN or administrator privileges are required to manage routing rules.', 403);
+            return;
+        }
+
+        $rawEnabled = $body['enabled'] ?? $body['is_enabled'] ?? null;
+        if ($rawEnabled === null) {
+            $this->emitJsonError('Missing enabled flag.', 422);
+            return;
+        }
+        $enabled = filter_var($rawEnabled, FILTER_VALIDATE_BOOL);
+
+        try {
+            $result = $this->service->toggleRoutingRule($ruleId, $enabled, $user, $canAdmin);
+            $this->emitJsonOk($result);
+        } catch (\Throwable $e) {
+            $this->handleExceptionJson($e);
+        }
+    }
+
+    /**
+     * POST /vpn/routing/{id}/delete
+     *
+     * @param array<string, string> $params
+     */
+    public function deleteRoutingRule(array $params = []): void
+    {
+        $user = $this->requireAuthenticatedJson();
+        if ($user === null) {
+            return;
+        }
+        $body = $this->readRequestBody();
+        if (!$this->verifyCsrfJson($body)) {
+            return;
+        }
+
+        $ruleId = (int)($params['id'] ?? 0);
+        if ($ruleId <= 0) {
+            $this->emitJsonError('Invalid routing rule ID.', 400);
+            return;
+        }
+
+        $canAdmin = !empty($user['is_admin']) || $this->hasPriv('vpn_admin');
+        $canFull = $canAdmin || $this->hasPriv('vpn_full');
+        if (!$canFull) {
+            $this->emitJsonError('Full-tunnel VPN or administrator privileges are required to manage routing rules.', 403);
+            return;
+        }
+
+        try {
+            $result = $this->service->deleteRoutingRule($ruleId, $user, $canAdmin);
+            $this->emitJsonOk($result);
+        } catch (\Throwable $e) {
+            $this->handleExceptionJson($e);
         }
     }
 
@@ -913,5 +1212,110 @@ final class VpnController extends Controller
     {
         // Flash notifications are rendered once by layouts/app.phtml via Alert::renderFlash().
         return null;
+    }
+
+    /**
+     * Load upstream VPN providers with live status without breaking page renders when daemons are offline.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function safeLoadUpstreams(): array
+    {
+        if (!method_exists($this->service, 'listUpstreamsWithStatus')) {
+            return [];
+        }
+        try {
+            $raw = $this->service->listUpstreamsWithStatus();
+            if (!is_array($raw)) {
+                return [];
+            }
+            return array_values(array_map(
+                fn (mixed $item): array => is_array($item) ? $this->sanitizeUpstreamPayload($item) : [],
+                array_filter($raw, 'is_array')
+            ));
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Load routing rules safely without breaking page renders when upstream schema or daemon is unavailable.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function safeLoadRoutingRules(?int $userId, bool $includeGlobal): array
+    {
+        if (!method_exists($this->service, 'listRoutingRules')) {
+            return [];
+        }
+        try {
+            $raw = $this->service->listRoutingRules($userId, $includeGlobal);
+            return is_array($raw) ? array_values(array_filter($raw, 'is_array')) : [];
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    private function safeProviderCatalog(): array
+    {
+        if (!method_exists($this->service, 'getProviderCatalog')) {
+            return [];
+        }
+        try {
+            $raw = $this->service->getProviderCatalog();
+            return is_array($raw) ? $raw : [];
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function safeServicePresets(): array
+    {
+        if (!method_exists($this->service, 'getServicePresets')) {
+            return [];
+        }
+        try {
+            $raw = $this->service->getServicePresets();
+            return is_array($raw) ? array_values(array_filter($raw, 'is_array')) : [];
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Defense-in-depth secret scrubbing: strip any raw or encrypted upstream credential fields
+     * before emitting JSON or passing records to views.
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    private function sanitizeUpstreamPayload(array $payload): array
+    {
+        static $secretKeys = [
+            'credentials_encrypted',
+            'token_encrypted',
+            'private_key',
+            'preshared_key',
+            'pia_password',
+            'pia_token',
+            'bearer_token',
+            'password',
+            'token',
+        ];
+
+        $clean = [];
+        foreach ($payload as $k => $v) {
+            if (is_string($k) && in_array($k, $secretKeys, true)) {
+                continue;
+            }
+            $clean[$k] = is_array($v) ? $this->sanitizeUpstreamPayload($v) : $v;
+        }
+        return $clean;
     }
 }

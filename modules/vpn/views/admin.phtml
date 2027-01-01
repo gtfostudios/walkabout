@@ -29,6 +29,9 @@ use App\Core\Components\Tabs;
  * @var list<array<string, mixed>> $gateways
  * @var list<array<string, mixed>> $peers
  * @var list<array<string, mixed>> $users
+ * @var list<array<string, mixed>> $upstreams
+ * @var list<array<string, mixed>> $routingRules
+ * @var array<string, array<string, mixed>> $providers
  * @var array<string, mixed> $settings
  * @var string $csrfToken
  * @var array{ok?: bool, missing?: list<string>} $prereqs
@@ -38,6 +41,9 @@ use App\Core\Components\Tabs;
 $gateways = is_array($gateways ?? null) ? $gateways : [];
 $peers = is_array($peers ?? null) ? $peers : [];
 $users = is_array($users ?? null) ? $users : [];
+$upstreams = is_array($upstreams ?? null) ? $upstreams : [];
+$routingRules = is_array($routingRules ?? null) ? $routingRules : [];
+$providers = is_array($providers ?? null) ? $providers : [];
 $settings = is_array($settings ?? null) ? $settings : [];
 $csrfToken = (string)($csrfToken ?? csrf_token());
 $prereqs = is_array($prereqs ?? null) ? $prereqs : ['ok' => true, 'missing' => []];
@@ -157,6 +163,7 @@ $deviceLabels = [
 
 $userPickerOptions = [];
 $assignPickerOptions = ['0' => 'Unassigned'];
+$usersById = [];
 $currentUserId = (int)($user['id'] ?? 0);
 foreach ($users as $u) {
     if (!is_array($u)) {
@@ -171,7 +178,61 @@ foreach ($users as $u) {
     $label = $uName !== '' ? $uName . ' (@' . $uHandle . ')' : '@' . $uHandle;
     $userPickerOptions[(string)$uid] = $label;
     $assignPickerOptions[(string)$uid] = $label;
+    $usersById[$uid] = $uName !== '' ? $uName : ('@' . $uHandle);
 }
+
+$normalizeRuleList = static function (mixed $raw): array {
+    if (is_array($raw)) {
+        return array_values(array_filter(
+            array_map(static fn (mixed $v): string => trim((string)$v), $raw),
+            static fn (string $v): bool => $v !== ''
+        ));
+    }
+    if (!is_string($raw) || trim($raw) === '') {
+        return [];
+    }
+    $trimmed = trim($raw);
+    if (str_starts_with($trimmed, '[')) {
+        $decoded = json_decode($trimmed, true);
+        if (is_array($decoded)) {
+            return array_values(array_filter(
+                array_map(static fn (mixed $v): string => trim((string)$v), $decoded),
+                static fn (string $v): bool => $v !== ''
+            ));
+        }
+    }
+    $parts = preg_split('/[\r\n,]+/', $trimmed) ?: [];
+    return array_values(array_filter(array_map('trim', $parts), static fn (string $v): bool => $v !== ''));
+};
+
+$enabledUpstreamCount = 0;
+$onlineUpstreamCount = 0;
+$upstreamsById = [];
+foreach ($upstreams as $up) {
+    if (!is_array($up)) {
+        continue;
+    }
+    $upId = (int)($up['id'] ?? 0);
+    if ($upId > 0) {
+        $upstreamsById[$upId] = $up;
+    }
+    if (!empty($up['is_enabled'])) {
+        $enabledUpstreamCount++;
+        if (!empty($up['online'])) {
+            $onlineUpstreamCount++;
+        }
+    }
+}
+
+$sortedRoutingRules = $routingRules;
+usort($sortedRoutingRules, static function (mixed $a, mixed $b): int {
+    $aGlobal = empty($a['user_id']) ? 0 : 1;
+    $bGlobal = empty($b['user_id']) ? 0 : 1;
+    if ($aGlobal !== $bGlobal) {
+        return $aGlobal <=> $bGlobal;
+    }
+    return strcasecmp((string)($a['name'] ?? ''), (string)($b['name'] ?? ''));
+});
 
 $formatHandshake = static function (mixed $ts): string {
     if ($ts === null || $ts === '' || $ts === 0 || $ts === '0') {
@@ -659,6 +720,158 @@ $clientPayload = [
     <?php endif; ?>
   </section>
 
+  <!-- Compact Upstream Providers & Global Routing Summary Section -->
+  <section id="vpn-admin-upstreams-section" class="flex flex-col gap-3 pt-2" aria-label="Upstream providers and routing rules">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+        <?= Icon::render('globe', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+        <span class="text-sm font-semibold text-text-primary">Upstream Providers &amp; Global Routing</span>
+        <span aria-hidden="true">·</span>
+        <span class="tabular-nums"><?= $onlineUpstreamCount ?>/<?= $enabledUpstreamCount ?> upstreams online</span>
+        <span aria-hidden="true">·</span>
+        <span class="tabular-nums"><?= count($sortedRoutingRules) ?> <?= count($sortedRoutingRules) === 1 ? 'rule' : 'rules' ?></span>
+      </div>
+      <div class="flex items-center gap-2">
+        <?= Button::render('Manage Upstreams', [
+            'href' => '/admin/vpn/settings#vpn-upstreams-section',
+            'variant' => 'secondary',
+            'size' => 'sm',
+            'pill' => true,
+            'icon' => Icon::render('settings', ['size' => 'xs']),
+        ]) ?>
+      </div>
+    </div>
+
+    <?php if ($upstreams === []): ?>
+      <div class="border-t border-b border-border-subtle py-3.5 px-1 flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
+        <span>No upstream VPN providers configured yet. Add PIA, Mullvad, ProtonVPN, or custom WireGuard exits in Settings to enable selective website routing.</span>
+        <a href="/admin/vpn/settings#vpn-upstreams-section" class="font-medium text-text-primary hover:underline shrink-0">Configure in Settings</a>
+      </div>
+    <?php else: ?>
+      <div class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+        <?php foreach ($upstreams as $up):
+            $upName = trim((string)($up['name'] ?? $up['slug'] ?? 'Upstream'));
+            $upProvider = strtolower((string)($up['provider'] ?? 'custom'));
+            $upProviderLabel = (string)($providers[$upProvider]['name'] ?? ucfirst($upProvider));
+            $upRegion = trim((string)($up['region_name'] ?? $up['region_id'] ?? ''));
+            $upEndpoint = trim((string)($up['endpoint'] ?? ''));
+            $upEnabled = !empty($up['is_enabled']);
+            $upOnline = $upEnabled && !empty($up['online']);
+            $upDot = !$upEnabled ? 'away' : ($upOnline ? 'online' : 'offline');
+            $upTransfer = $formatTransfer((int)($up['rx_bytes'] ?? 0), (int)($up['tx_bytes'] ?? 0));
+        ?>
+          <div class="py-2.5 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0 flex-1">
+              <?= StatusDot::render($upDot, ['size' => 'sm', 'srLabel' => $upOnline ? 'Online' : ($upEnabled ? 'Offline' : 'Disabled')]) ?>
+              <span class="text-sm font-medium text-text-primary truncate"><?= e($upName) ?></span>
+              <?= Chip::render($upProviderLabel, ['variant' => 'tonal', 'size' => 'sm']) ?>
+              <?php if (!empty($up['kill_switch'])): ?>
+                <?= Chip::render('Kill Switch', ['variant' => 'info', 'size' => 'sm']) ?>
+              <?php endif; ?>
+              <?php if (!$upEnabled): ?>
+                <?= Chip::render('Disabled', ['variant' => 'warning', 'size' => 'sm']) ?>
+              <?php endif; ?>
+            </div>
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted shrink-0">
+              <?php if ($upRegion !== ''): ?>
+                <span><?= e($upRegion) ?></span>
+                <span aria-hidden="true">·</span>
+              <?php endif; ?>
+              <?php if ($upEndpoint !== ''): ?>
+                <span class="font-mono"><?= e($upEndpoint) ?></span>
+                <span aria-hidden="true">·</span>
+              <?php endif; ?>
+              <span class="tabular-nums"><?= e($upTransfer) ?></span>
+            </div>
+          </div>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+
+    <?php if ($sortedRoutingRules !== []): ?>
+      <div id="vpn-admin-routing-stream" class="border-t border-b border-border-subtle divide-y divide-border-subtle" aria-label="All website routing rules">
+        <?php foreach ($sortedRoutingRules as $rule):
+            $ruleId = (int)($rule['id'] ?? 0);
+            $ruleName = trim((string)($rule['name'] ?? 'Rule #' . $ruleId));
+            $ruleUserId = !empty($rule['user_id']) ? (int)$rule['user_id'] : 0;
+            $isGlobalRule = $ruleUserId === 0;
+            $ruleOwnerLabel = $isGlobalRule ? 'Global' : ($usersById[$ruleUserId] ?? ('User #' . $ruleUserId));
+            $ruleEnabled = !empty($rule['is_enabled']);
+            $upId = (int)($rule['upstream_id'] ?? 0);
+            $targetUp = $upstreamsById[$upId] ?? null;
+            $upName = trim((string)($rule['upstream_name'] ?? ($targetUp['name'] ?? 'Upstream #' . $upId)));
+            $upOnline = is_array($targetUp) && !empty($targetUp['is_enabled']) && !empty($targetUp['online']);
+            $ruleDot = !$ruleEnabled ? 'away' : ($upOnline ? 'online' : 'offline');
+            $targets = array_merge(
+                $normalizeRuleList($rule['domains'] ?? []),
+                $normalizeRuleList($rule['cidrs'] ?? [])
+            );
+            $shownTargets = array_slice($targets, 0, 5);
+            $hiddenTargets = array_slice($targets, 5);
+        ?>
+          <div class="py-3 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 transition-colors hover:bg-surface-raised/40"
+               data-admin-routing-row="<?= $ruleId ?>">
+            <div class="flex items-start gap-3 min-w-0 flex-1">
+              <div class="mt-1.5 shrink-0">
+                <?= StatusDot::render($ruleDot, ['size' => 'sm', 'srLabel' => $ruleEnabled ? ($upOnline ? 'Active' : 'Upstream offline') : 'Disabled']) ?>
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-semibold text-text-primary truncate"><?= e($ruleName) ?></span>
+                  <?= Chip::render($ruleOwnerLabel, [
+                      'variant' => $isGlobalRule ? 'info' : 'default',
+                      'size' => 'sm',
+                      'icon' => Icon::render($isGlobalRule ? 'globe' : 'user', ['size' => 'xs']),
+                  ]) ?>
+                  <?= Chip::render($upName, [
+                      'variant' => 'tonal',
+                      'size' => 'sm',
+                  ]) ?>
+                  <span data-admin-rule-disabled-chip class="<?= $ruleEnabled ? 'hidden' : '' ?>">
+                    <?= Chip::render('Disabled', ['variant' => 'warning', 'size' => 'sm']) ?>
+                  </span>
+                </div>
+                <?php if ($shownTargets !== []): ?>
+                  <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <?php foreach ($shownTargets as $tItem): ?>
+                      <?= Chip::render((string)$tItem, [
+                          'variant' => 'outline',
+                          'size' => 'sm',
+                          'class' => 'font-mono',
+                      ]) ?>
+                    <?php endforeach; ?>
+                    <?php if ($hiddenTargets !== []): ?>
+                      <?= Chip::render('+' . count($hiddenTargets) . ' more', [
+                          'variant' => 'secondary',
+                          'size' => 'sm',
+                          'attributes' => 'data-tooltip="' . e(implode(', ', $hiddenTargets)) . '"',
+                      ]) ?>
+                    <?php endif; ?>
+                  </div>
+                <?php endif; ?>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-3 shrink-0 ml-auto">
+              <div class="inline-flex items-center gap-2"
+                   data-tooltip="<?= e($ruleEnabled ? "Rule active\nToggle off to disable routing" : "Rule disabled\nToggle on to enable routing") ?>">
+                <?= SwitchControl::render('admin_routing_active_' . $ruleId, [
+                    'id' => 'vpn-admin-routing-toggle-' . $ruleId,
+                    'checked' => $ruleEnabled,
+                    'aria-label' => 'Toggle routing rule ' . $ruleName,
+                ]) ?>
+              </div>
+              <?= Button::delete([
+                  'tooltip' => "Delete Routing Rule\nRemove this website routing rule from gateways",
+                  'attributes' => 'data-admin-routing-delete="' . $ruleId . '" data-rule-name="' . e($ruleName) . '"',
+              ]) ?>
+            </div>
+          </div>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+  </section>
+
   <?php
   // Slide-over Drawer: Add / Rotate Peer (with user picker).
   $peerDrawerContent = '<form id="vpn-admin-peer-form" class="flex flex-col gap-4">'
@@ -868,6 +1081,31 @@ $clientPayload = [
       'divided' => true,
       'content' => '<p id="vpn-admin-revoke-msg" class="text-sm text-text-secondary py-2">Are you sure you want to revoke this peer?</p>',
       'footer' => $revokeFooter,
+  ]);
+
+  // Delete Routing Rule Confirmation Dialog.
+  $deleteRuleFooter = Button::render('Cancel', [
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'pill' => true,
+          'attributes' => 'data-dialog-close="true"',
+      ])
+      . Button::render('Delete Rule', [
+          'id' => 'vpn-admin-rule-delete-confirm',
+          'variant' => 'destructive',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('trash-2', ['size' => 'xs']),
+      ]);
+
+  echo Dialog::render([
+      'id' => 'vpn-admin-rule-delete-dialog',
+      'size' => 'sm',
+      'title' => 'Delete Routing Rule',
+      'description' => 'Removes this global or user website routing rule from all gateways immediately.',
+      'divided' => true,
+      'content' => '<p id="vpn-admin-rule-delete-msg" class="text-sm text-text-secondary py-2">Are you sure you want to delete this routing rule?</p>',
+      'footer' => $deleteRuleFooter,
   ]);
   ?>
 </div>
@@ -1372,6 +1610,73 @@ $clientPayload = [
         notify(err instanceof Error ? err.message : 'Unable to update peer state.', 'error');
       } finally {
         input.disabled = false;
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Admin Routing Rules Controls (Toggle & Delete)
+  // ---------------------------------------------------------------------------
+
+  const adminRoutingStream = document.getElementById('vpn-admin-routing-stream');
+  const adminRuleDeleteDialog = document.getElementById('vpn-admin-rule-delete-dialog');
+  const adminRuleDeleteMsg = document.getElementById('vpn-admin-rule-delete-msg');
+  const adminRuleDeleteConfirm = document.getElementById('vpn-admin-rule-delete-confirm');
+  let pendingAdminDeleteRuleId = 0;
+
+  root.addEventListener('click', function (event) {
+    const delBtn = event.target.closest('[data-admin-routing-delete]');
+    if (!delBtn) return;
+    pendingAdminDeleteRuleId = Number(delBtn.getAttribute('data-admin-routing-delete') || 0);
+    const label = delBtn.getAttribute('data-rule-name') || 'this routing rule';
+    if (adminRuleDeleteMsg) {
+      adminRuleDeleteMsg.textContent = 'Delete "' + label + '"? Matched websites will stop routing through the upstream VPN.';
+    }
+    if (adminRuleDeleteDialog && pendingAdminDeleteRuleId > 0) adminRuleDeleteDialog.showModal();
+  });
+
+  if (adminRoutingStream) {
+    adminRoutingStream.addEventListener('change', async function (event) {
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement) || input.getAttribute('role') !== 'switch') {
+        return;
+      }
+      const row = input.closest('[data-admin-routing-row]');
+      if (!row) return;
+      const ruleId = Number(row.getAttribute('data-admin-routing-row') || 0);
+      if (ruleId <= 0) return;
+
+      const wantEnabled = input.checked;
+      input.disabled = true;
+      input.setAttribute('aria-checked', wantEnabled ? 'true' : 'false');
+      try {
+        await apiPost('/vpn/routing/' + ruleId + '/toggle', { enabled: wantEnabled });
+        const disChip = row.querySelector('[data-admin-rule-disabled-chip]');
+        if (disChip) disChip.classList.toggle('hidden', wantEnabled);
+        notify(wantEnabled ? 'Routing rule enabled.' : 'Routing rule disabled.', 'success');
+      } catch (err) {
+        input.checked = !wantEnabled;
+        input.setAttribute('aria-checked', !wantEnabled ? 'true' : 'false');
+        notify(err instanceof Error ? err.message : 'Unable to update routing rule.', 'error');
+      } finally {
+        input.disabled = false;
+      }
+    });
+  }
+
+  if (adminRuleDeleteConfirm) {
+    adminRuleDeleteConfirm.addEventListener('click', async function () {
+      if (pendingAdminDeleteRuleId <= 0) return;
+      adminRuleDeleteConfirm.disabled = true;
+      try {
+        await apiPost('/vpn/routing/' + pendingAdminDeleteRuleId + '/delete', {});
+        if (adminRuleDeleteDialog) adminRuleDeleteDialog.close();
+        notify('Routing rule deleted.', 'success');
+        window.location.reload();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Unable to delete routing rule.', 'error');
+      } finally {
+        adminRuleDeleteConfirm.disabled = false;
       }
     });
   }

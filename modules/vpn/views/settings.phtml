@@ -6,6 +6,7 @@ use App\Core\Components\Alert;
 use App\Core\Components\Button;
 use App\Core\Components\ButtonGroup;
 use App\Core\Components\Chip;
+use App\Core\Components\Collapsible;
 use App\Core\Components\Dialog;
 use App\Core\Components\Drawer;
 use App\Core\Components\EmptyState;
@@ -17,12 +18,15 @@ use App\Core\Components\SettingGroup;
 use App\Core\Components\StatusDot;
 use App\Core\Components\SwitchControl;
 use App\Core\Components\Tabs;
+use App\Core\Components\Textarea;
 
 /**
- * Admin VPN gateways and settings workspace (/admin/vpn/settings).
- * Hairline gateway list + slide-over Add/Edit Gateway Drawer + SettingGroup form.
+ * Admin VPN gateways, upstream providers, and settings workspace (/admin/vpn/settings).
+ * Hairline gateway & upstream lists + slide-over Add/Edit Drawers + SettingGroup form.
  *
  * @var list<array<string, mixed>> $gateways
+ * @var list<array<string, mixed>> $upstreams
+ * @var array<string, array<string, mixed>> $providers
  * @var array<string, mixed> $settings
  * @var string $csrfToken
  * @var array{ok?: bool, missing?: list<string>} $prereqs
@@ -30,11 +34,27 @@ use App\Core\Components\Tabs;
  * @var string $error
  */
 $gateways = is_array($gateways ?? null) ? $gateways : [];
+$upstreams = is_array($upstreams ?? null) ? $upstreams : [];
+$providers = is_array($providers ?? null) ? $providers : [];
 $settings = is_array($settings ?? null) ? $settings : [];
 $csrfToken = (string)($csrfToken ?? csrf_token());
 $prereqs = is_array($prereqs ?? null) ? $prereqs : ['ok' => true, 'missing' => []];
 $flash = (string)($flash ?? '');
 $error = (string)($error ?? '');
+
+if ($providers === []) {
+    $providers = [
+        'pia' => ['slug' => 'pia', 'name' => 'Private Internet Access (PIA)', 'auth_mode' => 'pia_api', 'description' => 'Native PIA WireGuard API with automatic key provisioning and region selection.', 'docs_hint' => 'Use your PIA account username (e.g. p1234567) and password.'],
+        'mullvad' => ['slug' => 'mullvad', 'name' => 'Mullvad', 'auth_mode' => 'wireguard_conf', 'description' => 'Import a WireGuard .conf exported from Mullvad.', 'docs_hint' => 'Generate a WireGuard configuration at mullvad.net/account and paste or upload it below.'],
+        'protonvpn' => ['slug' => 'protonvpn', 'name' => 'ProtonVPN', 'auth_mode' => 'wireguard_conf', 'description' => 'Import a WireGuard .conf exported from ProtonVPN.', 'docs_hint' => 'Download a WireGuard configuration from account.protonvpn.com and paste or upload it below.'],
+        'ivpn' => ['slug' => 'ivpn', 'name' => 'IVPN', 'auth_mode' => 'wireguard_conf', 'description' => 'Import a WireGuard .conf exported from IVPN.', 'docs_hint' => 'Generate a WireGuard configuration in your IVPN account portal.'],
+        'surfshark' => ['slug' => 'surfshark', 'name' => 'Surfshark', 'auth_mode' => 'wireguard_conf', 'description' => 'Import a manual WireGuard .conf from Surfshark.', 'docs_hint' => 'Download a manual WireGuard profile from my.surfshark.com.'],
+        'nordvpn' => ['slug' => 'nordvpn', 'name' => 'NordVPN', 'auth_mode' => 'wireguard_conf', 'description' => 'Import a NordLynx WireGuard .conf.', 'docs_hint' => 'Export your NordLynx WireGuard private key and server endpoint into a standard .conf block.'],
+        'windscribe' => ['slug' => 'windscribe', 'name' => 'Windscribe', 'auth_mode' => 'wireguard_conf', 'description' => 'Import a WireGuard .conf generated from Windscribe.', 'docs_hint' => 'Generate a WireGuard config in the Windscribe web portal and paste or upload it below.'],
+        'airvpn' => ['slug' => 'airvpn', 'name' => 'AirVPN', 'auth_mode' => 'wireguard_conf', 'description' => 'Import a WireGuard .conf from AirVPN Config Generator.', 'docs_hint' => 'Use the AirVPN Client Area Config Generator with WireGuard selected.'],
+        'custom' => ['slug' => 'custom', 'name' => 'Custom WireGuard', 'auth_mode' => 'wireguard_conf', 'description' => 'Connect any WireGuard-compatible upstream VPN provider or self-hosted exit node.', 'docs_hint' => 'Paste or upload a standard [Interface] / [Peer] WireGuard .conf, or fill manual fields below.'],
+    ];
+}
 
 $enabledGatewayCount = 0;
 $onlineGatewayCount = 0;
@@ -79,10 +99,70 @@ $dnsSyncEnabled = !empty($settings['dns_sync_enabled']) && $settings['dns_sync_e
 $ddnsEnabled = !empty($settings['ddns_enabled']) && $settings['ddns_enabled'] !== '0';
 $ddnsProvider = (string)($settings['ddns_provider'] ?? 'none');
 $ddnsHostname = (string)($settings['ddns_hostname'] ?? '');
+$allowUserRouting = !array_key_exists('allow_user_routing', $settings)
+    || (!empty($settings['allow_user_routing']) && $settings['allow_user_routing'] !== '0');
+
+$providerSelectOptions = [];
+$clientProviders = [];
+foreach ($providers as $pKey => $pMeta) {
+    if (!is_array($pMeta)) {
+        continue;
+    }
+    $pSlug = (string)($pMeta['slug'] ?? $pKey);
+    $pName = (string)($pMeta['name'] ?? ucfirst($pSlug));
+    $providerSelectOptions[$pSlug] = $pName;
+    $clientProviders[$pSlug] = [
+        'slug' => $pSlug,
+        'name' => $pName,
+        'auth_mode' => (string)($pMeta['auth_mode'] ?? ($pSlug === 'pia' ? 'pia_api' : 'wireguard_conf')),
+        'description' => (string)($pMeta['description'] ?? ''),
+        'docs_hint' => (string)($pMeta['docs_hint'] ?? ''),
+    ];
+}
+
+$enabledUpstreamCount = 0;
+$onlineUpstreamCount = 0;
+$clientUpstreams = [];
+foreach ($upstreams as $up) {
+    if (!is_array($up)) {
+        continue;
+    }
+    $upEnabled = !empty($up['is_enabled']);
+    $upOnline = $upEnabled && !empty($up['online']);
+    if ($upEnabled) {
+        $enabledUpstreamCount++;
+        if ($upOnline) {
+            $onlineUpstreamCount++;
+        }
+    }
+    // Never serialize raw or encrypted upstream credentials into HTML; expose only has_credentials boolean.
+    $clientUpstreams[] = [
+        'id' => (int)($up['id'] ?? 0),
+        'slug' => (string)($up['slug'] ?? ''),
+        'name' => (string)($up['name'] ?? ''),
+        'provider' => (string)($up['provider'] ?? 'custom'),
+        'region_id' => (string)($up['region_id'] ?? ''),
+        'region_name' => (string)($up['region_name'] ?? ''),
+        'interface_name' => (string)($up['interface_name'] ?? ''),
+        'table_id' => (int)($up['table_id'] ?? 201),
+        'endpoint' => (string)($up['endpoint'] ?? ''),
+        'address_cidr' => (string)($up['address_cidr'] ?? ''),
+        'peer_public_key' => (string)($up['peer_public_key'] ?? ''),
+        'dns_servers' => (string)($up['dns_servers'] ?? ''),
+        'mtu' => (int)($up['mtu'] ?? 1420),
+        'kill_switch' => !empty($up['kill_switch']),
+        'is_enabled' => $upEnabled,
+        'has_credentials' => !empty($up['has_credentials']),
+        'online' => $upOnline,
+        'running' => !empty($up['running']),
+    ];
+}
 
 $clientPayload = [
     'csrfToken' => $csrfToken,
     'gateways' => $clientGateways,
+    'upstreams' => $clientUpstreams,
+    'providers' => $clientProviders,
 ];
 ?>
 
@@ -283,6 +363,165 @@ $clientPayload = [
     <?php endif; ?>
   </section>
 
+  <!-- Upstream VPN Providers Section -->
+  <section id="vpn-upstreams-section" class="flex flex-col gap-3" aria-label="Upstream VPN providers">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-col gap-0.5 min-w-0">
+        <div class="flex items-center gap-2">
+          <?= Icon::render('globe', ['size' => 'xs', 'class' => 'text-text-muted shrink-0']) ?>
+          <h2 class="text-sm font-bold text-text-primary tracking-tight">Upstream VPN Providers</h2>
+          <?php if ($enabledUpstreamCount > 0): ?>
+            <span aria-hidden="true" class="text-xs text-text-muted">·</span>
+            <span class="text-xs text-text-muted tabular-nums"><?= $onlineUpstreamCount ?> of <?= $enabledUpstreamCount ?> enabled online</span>
+          <?php endif; ?>
+        </div>
+        <p class="text-xs text-text-secondary">Connect PIA, Mullvad, ProtonVPN, IVPN, Surfshark, NordVPN, Windscribe, AirVPN, or custom WireGuard exits for selective website routing.</p>
+      </div>
+
+      <?php if ($upstreams !== []): ?>
+        <?= Button::render('Add Upstream Provider', [
+            'id' => 'vpn-add-upstream-btn',
+            'variant' => 'primary',
+            'size' => 'sm',
+            'pill' => true,
+            'icon' => Icon::render('plus', ['size' => 'sm']),
+            'attributes' => 'data-open-upstream-drawer="0"',
+        ]) ?>
+      <?php endif; ?>
+    </div>
+
+    <?php if ($upstreams === []): ?>
+      <?= EmptyState::render([
+          'icon' => 'globe',
+          'title' => 'No Upstream VPN Providers',
+          'description' => 'Add an upstream commercial or self-hosted WireGuard provider to selectively route chosen websites and streaming services through it.',
+          'actions' => [
+              Button::render('Add Upstream Provider', [
+                  'variant' => 'primary',
+                  'size' => 'sm',
+                  'pill' => true,
+                  'icon' => Icon::render('plus', ['size' => 'sm']),
+                  'attributes' => 'data-open-upstream-drawer="0"',
+              ]),
+          ],
+      ]) ?>
+    <?php else: ?>
+      <div id="vpn-settings-upstreams-stream" class="border-t border-b border-border-subtle divide-y divide-border-subtle">
+        <?php foreach ($upstreams as $up):
+            $upId = (int)($up['id'] ?? 0);
+            $upSlug = (string)($up['slug'] ?? '');
+            $upName = trim((string)($up['name'] ?? $upSlug));
+            $upProvider = strtolower((string)($up['provider'] ?? 'custom'));
+            $upProviderLabel = (string)($clientProviders[$upProvider]['name'] ?? ucfirst($upProvider));
+            $upRegion = trim((string)($up['region_name'] ?? $up['region_id'] ?? ''));
+            $upIface = trim((string)($up['interface_name'] ?? ''));
+            $upEndpoint = trim((string)($up['endpoint'] ?? ''));
+            $upKillSwitch = !empty($up['kill_switch']);
+            $upEnabled = !empty($up['is_enabled']);
+            $upOnline = $upEnabled && !empty($up['online']);
+            $upHasCreds = !empty($up['has_credentials']);
+            $upRx = max(0, (int)($up['rx_bytes'] ?? 0));
+            $upTx = max(0, (int)($up['tx_bytes'] ?? 0));
+            $upError = trim((string)($up['last_error'] ?? ''));
+            $upDot = !$upEnabled ? 'away' : ($upOnline ? 'online' : 'offline');
+            $upTransfer = ($upRx > 0 || $upTx > 0)
+                ? ('RX ' . format_bytes($upRx) . ' / TX ' . format_bytes($upTx))
+                : 'No traffic yet';
+
+            $upButtons = [
+                Button::render('', [
+                    'variant' => 'secondary',
+                    'size' => 'icon-sm',
+                    'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+                    'tooltip' => "Refresh Tunnel\nRe-provision PIA key or re-sync WireGuard tunnel",
+                    'attributes' => 'data-upstream-refresh="' . $upId . '"',
+                ]),
+                Button::render('', [
+                    'variant' => 'secondary',
+                    'size' => 'icon-sm',
+                    'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+                    'tooltip' => "Edit Upstream Provider\nUpdate provider credentials, region, or kill switch",
+                    'attributes' => 'data-open-upstream-drawer="' . $upId . '"',
+                ]),
+                Button::delete([
+                    'tooltip' => "Delete Upstream Provider\nRemove this upstream tunnel and its routing rules",
+                    'attributes' => 'data-upstream-delete="' . $upId . '" data-upstream-name="' . e($upName) . '"',
+                ]),
+            ];
+        ?>
+          <div class="py-4 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors hover:bg-surface-raised/40"
+               data-settings-upstream-row="<?= $upId ?>">
+            <div class="flex items-start gap-3 min-w-0 flex-1">
+              <div class="mt-1.5 shrink-0">
+                <?= StatusDot::render($upDot, ['size' => 'sm', 'srLabel' => $upOnline ? 'Online' : ($upEnabled ? 'Offline' : 'Disabled')]) ?>
+              </div>
+
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-semibold text-text-primary truncate"><?= e($upName) ?></span>
+                  <?= Chip::render($upProviderLabel, [
+                      'variant' => 'tonal',
+                      'size' => 'sm',
+                  ]) ?>
+                  <?php if ($upKillSwitch): ?>
+                    <?= Chip::render('Kill Switch', [
+                        'variant' => 'info',
+                        'size' => 'sm',
+                        'icon' => Icon::render('lock', ['size' => 'xs']),
+                    ]) ?>
+                  <?php endif; ?>
+                  <?php if ($upHasCreds): ?>
+                    <?= Chip::render('Credentials saved', [
+                        'variant' => 'success',
+                        'size' => 'sm',
+                        'icon' => Icon::render('shield-check', ['size' => 'xs']),
+                    ]) ?>
+                  <?php endif; ?>
+                  <span data-upstream-disabled-chip class="<?= $upEnabled ? 'hidden' : '' ?>">
+                    <?= Chip::render('Disabled', ['variant' => 'warning', 'size' => 'sm']) ?>
+                  </span>
+                </div>
+
+                <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted">
+                  <?php if ($upRegion !== ''): ?>
+                    <span class="text-text-secondary"><?= e($upRegion) ?></span>
+                    <span aria-hidden="true">·</span>
+                  <?php endif; ?>
+                  <?php if ($upEndpoint !== ''): ?>
+                    <span class="font-mono text-text-secondary"><?= e($upEndpoint) ?></span>
+                    <span aria-hidden="true">·</span>
+                  <?php endif; ?>
+                  <?php if ($upIface !== ''): ?>
+                    <span class="font-mono"><?= e($upIface) ?></span>
+                    <span aria-hidden="true">·</span>
+                  <?php endif; ?>
+                  <span class="tabular-nums"><?= e($upTransfer) ?></span>
+                </div>
+
+                <?php if ($upError !== ''): ?>
+                  <p class="mt-1 text-xs text-status-danger truncate" data-tooltip="<?= e($upError) ?>"><?= e($upError) ?></p>
+                <?php endif; ?>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-3 shrink-0 ml-auto">
+              <div class="inline-flex items-center gap-2"
+                   data-upstream-switch-wrap="true"
+                   data-tooltip="<?= e($upEnabled ? "Upstream enabled\nToggle off to pause this tunnel" : "Upstream disabled\nToggle on to bring up this tunnel") ?>">
+                <?= SwitchControl::render('upstream_enabled_' . $upId, [
+                    'id' => 'vpn-upstream-toggle-' . $upId,
+                    'checked' => $upEnabled,
+                    'aria-label' => 'Toggle upstream provider ' . $upName,
+                ]) ?>
+              </div>
+              <?= ButtonGroup::render($upButtons, ['variant' => 'joined', 'size' => 'sm']) ?>
+            </div>
+          </div>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+  </section>
+
   <!-- General & Automation Settings -->
   <form method="post" action="/admin/vpn/settings" class="flex flex-col gap-5">
     <?= csrf_field() ?>
@@ -337,6 +576,16 @@ $clientPayload = [
                     'placeholder' => 'Optional SSID hint',
                     'class' => 'sm:w-64',
                     'no_wrapper' => true,
+                ]),
+            ],
+            [
+                'icon' => Icon::render('globe', ['size' => 'sm']),
+                'label' => 'Allow Users to Manage Personal Website Routing',
+                'description' => 'Let users with Full-Tunnel VPN privileges add and toggle personal website routing rules for their own devices.',
+                'control' => SwitchControl::render('allow_user_routing', [
+                    'id' => 'vpn-setting-allow-user-routing',
+                    'checked' => $allowUserRouting,
+                    'aria-label' => 'Allow users to manage personal website routing',
                 ]),
             ],
             [
@@ -570,6 +819,215 @@ $clientPayload = [
       'content' => '<p id="vpn-gw-delete-msg" class="text-sm text-text-secondary py-2">Are you sure you want to delete this gateway?</p>',
       'footer' => $deleteGwFooter,
   ]);
+
+  // Slide-over Right Drawer: Add / Edit Upstream VPN Provider.
+  $manualWgFieldsHtml = '<div class="flex flex-col gap-3 pt-2">'
+      . Input::render('private_key', [
+          'id' => 'vpn-up-private-key',
+          'type' => 'password',
+          'password_toggle' => true,
+          'label' => 'Interface Private Key',
+          'placeholder' => 'Base64 WireGuard private key',
+          'class' => 'font-mono text-xs',
+      ])
+      . '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">'
+      . Input::render('address_cidr', [
+          'id' => 'vpn-up-address-cidr',
+          'label' => 'Interface Address CIDR',
+          'placeholder' => '10.64.0.2/32',
+          'class' => 'font-mono text-xs',
+      ])
+      . Input::render('mtu', [
+          'id' => 'vpn-up-mtu',
+          'type' => 'number',
+          'label' => 'MTU',
+          'value' => '1420',
+          'attributes' => 'min="1280" max="1500"',
+          'class' => 'font-mono tabular-nums text-xs',
+      ])
+      . '</div>'
+      . Input::render('peer_public_key', [
+          'id' => 'vpn-up-peer-pubkey',
+          'label' => 'Peer Public Key',
+          'placeholder' => 'Base64 server public key',
+          'class' => 'font-mono text-xs',
+      ])
+      . Input::render('preshared_key', [
+          'id' => 'vpn-up-preshared-key',
+          'type' => 'password',
+          'password_toggle' => true,
+          'label' => 'Preshared Key (Optional)',
+          'placeholder' => 'Optional WireGuard PSK',
+          'class' => 'font-mono text-xs',
+      ])
+      . '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">'
+      . Input::render('endpoint', [
+          'id' => 'vpn-up-endpoint',
+          'label' => 'Server Endpoint',
+          'placeholder' => 'uk-lon.example.net:51820',
+          'class' => 'font-mono text-xs',
+      ])
+      . Input::render('dns_servers', [
+          'id' => 'vpn-up-dns',
+          'label' => 'Upstream DNS (Optional)',
+          'placeholder' => '10.64.0.1',
+          'class' => 'font-mono text-xs',
+      ])
+      . '</div>'
+      . '</div>';
+
+  $upstreamDrawerContent = '<form id="vpn-upstream-form" class="flex flex-col gap-4">'
+      . '<input type="hidden" id="vpn-up-id" name="id" value="">'
+      . '<input type="hidden" id="vpn-up-pia-region-name" name="region_name" value="">'
+      . '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">'
+      . Input::render('name', [
+          'id' => 'vpn-up-name',
+          'label' => 'Display Name',
+          'placeholder' => 'e.g. UK Streaming Exit',
+          'required' => true,
+      ])
+      . Input::render('slug', [
+          'id' => 'vpn-up-slug',
+          'label' => 'Slug (Optional)',
+          'placeholder' => 'uk-exit',
+          'class' => 'font-mono',
+      ])
+      . '</div>'
+      . NativeSelect::render('provider', [
+          'id' => 'vpn-up-provider',
+          'label' => 'VPN Provider',
+          'value' => 'pia',
+          'options' => $providerSelectOptions,
+      ])
+      . '<p id="vpn-up-provider-hint" class="-mt-2 text-xs text-text-muted"></p>'
+      . '<div id="vpn-up-pia-fields" class="flex flex-col gap-3">'
+      . '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">'
+      . Input::render('pia_username', [
+          'id' => 'vpn-up-pia-user',
+          'label' => 'PIA Username',
+          'placeholder' => 'p1234567',
+          'class' => 'font-mono',
+      ])
+      . Input::render('pia_password', [
+          'id' => 'vpn-up-pia-pass',
+          'type' => 'password',
+          'password_toggle' => true,
+          'label' => 'PIA Password',
+          'placeholder' => 'Account password',
+      ])
+      . '</div>'
+      . '<p id="vpn-up-pia-cred-hint" class="hidden -mt-1 text-xs text-text-muted">Leave username and password blank to keep the encrypted PIA credentials already stored.</p>'
+      . '<div class="flex flex-col gap-2">'
+      . NativeSelect::render('region_id', [
+          'id' => 'vpn-up-pia-region',
+          'label' => 'PIA Region',
+          'value' => '',
+          'options' => ['' => 'Click "Load PIA Regions" to choose a region...'],
+      ])
+      . '<div class="flex flex-wrap items-center justify-between gap-2">'
+      . Button::render('Load PIA Regions', [
+          'id' => 'vpn-up-load-regions-btn',
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'icon' => Icon::render('refresh-cw', ['size' => 'xs']),
+      ])
+      . '<span id="vpn-up-regions-status" class="text-xs text-text-muted"></span>'
+      . '</div>'
+      . '</div>'
+      . '</div>'
+      . '<div id="vpn-up-wg-fields" class="hidden flex flex-col gap-3">'
+      . '<div class="flex items-center justify-between gap-2">'
+      . '<span class="text-xs font-medium text-text-secondary">Paste or upload a WireGuard .conf file (auto-fills fields on submit)</span>'
+      . '<input type="file" id="vpn-up-wg-file" accept=".conf,.txt" class="hidden">'
+      . Button::render('Upload .conf', [
+          'id' => 'vpn-up-wg-upload-btn',
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'icon' => Icon::render('file-text', ['size' => 'xs']),
+      ])
+      . '</div>'
+      . Textarea::render('wg_config', [
+          'id' => 'vpn-up-wg-config',
+          'rows' => 6,
+          'placeholder' => "[Interface]\nPrivateKey = ...\nAddress = 10.64.0.2/32\nDNS = 10.64.0.1\n\n[Peer]\nPublicKey = ...\nEndpoint = server.example.net:51820\nAllowedIPs = 0.0.0.0/0",
+          'class' => 'font-mono text-xs',
+      ])
+      . '<p id="vpn-up-wg-cred-hint" class="hidden -mt-1 text-xs text-text-muted">Leave .conf and Private Key blank to keep the encrypted WireGuard key already stored.</p>'
+      . Collapsible::render([
+          'id' => 'vpn-up-manual-collapsible',
+          'open' => false,
+          'trigger' => 'Manual WireGuard Fields (Advanced)',
+          'content' => $manualWgFieldsHtml,
+      ])
+      . '</div>'
+      . '<div class="border-t border-b border-border-subtle py-3 flex flex-col gap-3">'
+      . SwitchControl::render('kill_switch', [
+          'id' => 'vpn-up-kill-switch',
+          'checked' => true,
+          'align' => 'between',
+          'label' => 'Fail-Closed Kill Switch',
+          'description' => 'Drop routed website traffic if this upstream tunnel goes offline instead of leaking to your ISP',
+      ])
+      . SwitchControl::render('upstream_is_enabled', [
+          'id' => 'vpn-up-enabled',
+          'checked' => true,
+          'align' => 'between',
+          'label' => 'Upstream Enabled',
+          'description' => 'Keep this upstream WireGuard tunnel active on enabled gateways',
+      ])
+      . '</div>'
+      . '<p id="vpn-up-form-error" class="hidden text-xs font-medium text-status-danger" role="alert"></p>'
+      . '</form>';
+
+  $upstreamDrawerFooter = Button::render('Cancel', [
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'pill' => true,
+          'attributes' => 'data-dialog-close="true"',
+      ])
+      . Button::render('Save Upstream', [
+          'id' => 'vpn-up-submit-btn',
+          'variant' => 'primary',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('check', ['size' => 'xs']),
+      ]);
+
+  echo Drawer::render([
+      'id' => 'vpn-upstream-drawer',
+      'side' => 'right',
+      'title' => 'Add Upstream VPN Provider',
+      'description' => 'Configure an outbound WireGuard provider tunnel for selective website routing',
+      'divided' => true,
+      'class' => 'sm:w-[480px] bg-surface-raised border-l border-border-subtle rounded-l-3xl',
+      'content' => $upstreamDrawerContent,
+      'footer' => $upstreamDrawerFooter,
+  ]);
+
+  // Delete Upstream Confirmation Dialog.
+  $deleteUpFooter = Button::render('Cancel', [
+          'variant' => 'secondary',
+          'size' => 'sm',
+          'pill' => true,
+          'attributes' => 'data-dialog-close="true"',
+      ])
+      . Button::render('Delete Upstream', [
+          'id' => 'vpn-up-delete-confirm',
+          'variant' => 'destructive',
+          'size' => 'sm',
+          'pill' => true,
+          'icon' => Icon::render('trash-2', ['size' => 'xs']),
+      ]);
+
+  echo Dialog::render([
+      'id' => 'vpn-upstream-delete-dialog',
+      'size' => 'sm',
+      'title' => 'Delete Upstream VPN Provider',
+      'description' => 'Tears down this upstream WireGuard tunnel on all gateways and removes routing rules targeting it.',
+      'divided' => true,
+      'content' => '<p id="vpn-up-delete-msg" class="text-sm text-text-secondary py-2">Are you sure you want to delete this upstream provider?</p>',
+      'footer' => $deleteUpFooter,
+  ]);
   ?>
 </div>
 
@@ -592,6 +1050,11 @@ $clientPayload = [
   (Array.isArray(state.gateways) ? state.gateways : []).forEach(function (gw) {
     gatewaysById.set(Number(gw.id), gw);
   });
+  const upstreamsById = new Map();
+  (Array.isArray(state.upstreams) ? state.upstreams : []).forEach(function (up) {
+    upstreamsById.set(Number(up.id), up);
+  });
+  const providersBySlug = (state.providers && typeof state.providers === 'object') ? state.providers : {};
 
   const gwDrawer = document.getElementById('vpn-gateway-drawer');
   const gwDrawerTitle = document.getElementById('vpn-gateway-drawer-title');
@@ -619,7 +1082,46 @@ $clientPayload = [
   const deleteMsgEl = document.getElementById('vpn-gw-delete-msg');
   const deleteConfirmBtn = document.getElementById('vpn-gw-delete-confirm');
 
+  const upStreamEl = document.getElementById('vpn-settings-upstreams-stream');
+  const upDrawer = document.getElementById('vpn-upstream-drawer');
+  const upDrawerTitle = document.getElementById('vpn-upstream-drawer-title');
+  const upIdInput = document.getElementById('vpn-up-id');
+  const upNameInput = document.getElementById('vpn-up-name');
+  const upSlugInput = document.getElementById('vpn-up-slug');
+  const upProviderSelect = document.getElementById('vpn-up-provider');
+  const upProviderHint = document.getElementById('vpn-up-provider-hint');
+  const upPiaFields = document.getElementById('vpn-up-pia-fields');
+  const upPiaUserInput = document.getElementById('vpn-up-pia-user');
+  const upPiaPassInput = document.getElementById('vpn-up-pia-pass');
+  const upPiaCredHint = document.getElementById('vpn-up-pia-cred-hint');
+  const upPiaRegionSelect = document.getElementById('vpn-up-pia-region');
+  const upPiaRegionNameInput = document.getElementById('vpn-up-pia-region-name');
+  const upLoadRegionsBtn = document.getElementById('vpn-up-load-regions-btn');
+  const upRegionsStatus = document.getElementById('vpn-up-regions-status');
+  const upWgFields = document.getElementById('vpn-up-wg-fields');
+  const upWgConfigInput = document.getElementById('vpn-up-wg-config');
+  const upWgFileInput = document.getElementById('vpn-up-wg-file');
+  const upWgUploadBtn = document.getElementById('vpn-up-wg-upload-btn');
+  const upWgCredHint = document.getElementById('vpn-up-wg-cred-hint');
+  const upPrivateKeyInput = document.getElementById('vpn-up-private-key');
+  const upAddressCidrInput = document.getElementById('vpn-up-address-cidr');
+  const upPeerPubkeyInput = document.getElementById('vpn-up-peer-pubkey');
+  const upPskInput = document.getElementById('vpn-up-preshared-key');
+  const upEndpointInput = document.getElementById('vpn-up-endpoint');
+  const upDnsInput = document.getElementById('vpn-up-dns');
+  const upMtuInput = document.getElementById('vpn-up-mtu');
+  const upKillSwitch = document.getElementById('vpn-up-kill-switch');
+  const upEnabledSwitch = document.getElementById('vpn-up-enabled');
+  const upErrorEl = document.getElementById('vpn-up-form-error');
+  const upSubmitBtn = document.getElementById('vpn-up-submit-btn');
+
+  const upDeleteDialog = document.getElementById('vpn-upstream-delete-dialog');
+  const upDeleteMsgEl = document.getElementById('vpn-up-delete-msg');
+  const upDeleteConfirmBtn = document.getElementById('vpn-up-delete-confirm');
+
   let pendingDeleteGwId = 0;
+  let pendingDeleteUpId = 0;
+  let piaRegionsCache = [];
 
   function notify(message, type) {
     if (typeof window.showToast === 'function' && message) {
@@ -862,6 +1364,395 @@ $clientPayload = [
         notify(err instanceof Error ? err.message : 'Unable to delete gateway.', 'error');
       } finally {
         deleteConfirmBtn.disabled = false;
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Upstream VPN Providers UI
+  // ---------------------------------------------------------------------------
+
+  function syncProviderFields() {
+    if (!upProviderSelect) return;
+    const slug = upProviderSelect.value || 'custom';
+    const meta = providersBySlug[slug] || {};
+    const isPia = meta.auth_mode === 'pia_api' || slug === 'pia';
+
+    if (upPiaFields) upPiaFields.classList.toggle('hidden', !isPia);
+    if (upWgFields) upWgFields.classList.toggle('hidden', isPia);
+    if (upProviderHint) {
+      upProviderHint.textContent = meta.docs_hint || meta.description || '';
+    }
+  }
+
+  function populatePiaRegionsSelect(regions, selectedId) {
+    if (!upPiaRegionSelect) return;
+    const sorted = regions.slice().sort(function (a, b) {
+      return String(a.name || a.id || '').localeCompare(String(b.name || b.id || ''));
+    });
+    upPiaRegionSelect.innerHTML = '';
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = sorted.length > 0 ? 'Select a PIA region...' : 'No PIA regions loaded';
+    upPiaRegionSelect.appendChild(placeholder);
+
+    sorted.forEach(function (reg) {
+      const opt = document.createElement('option');
+      const regId = String(reg.id || '');
+      const regName = String(reg.name || regId);
+      const regCountry = String(reg.country || '');
+      opt.value = regId;
+      opt.textContent = regCountry ? (regName + ' (' + regCountry + ')') : regName;
+      opt.setAttribute('data-region-name', regName);
+      upPiaRegionSelect.appendChild(opt);
+    });
+
+    if (selectedId) {
+      upPiaRegionSelect.value = selectedId;
+      const selOpt = upPiaRegionSelect.options[upPiaRegionSelect.selectedIndex];
+      if (upPiaRegionNameInput && selOpt) {
+        upPiaRegionNameInput.value = selOpt.getAttribute('data-region-name') || selOpt.textContent || '';
+      }
+    }
+  }
+
+  async function loadPiaRegions(forceRefresh, preferredRegionId) {
+    if (!upLoadRegionsBtn) return;
+    upLoadRegionsBtn.disabled = true;
+    if (upRegionsStatus) upRegionsStatus.textContent = 'Loading regions...';
+    try {
+      const url = '/admin/vpn/upstreams/pia-regions' + (forceRefresh ? '?refresh=1' : '');
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers: {
+          'Accept': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'same-origin',
+      });
+      let data = {};
+      try {
+        data = await resp.json();
+      } catch (_err) {
+        data = {};
+      }
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || 'Failed to load PIA regions (' + resp.status + ')');
+      }
+      piaRegionsCache = Array.isArray(data.regions) ? data.regions : [];
+      const currentVal = preferredRegionId || (upPiaRegionSelect ? upPiaRegionSelect.value : '');
+      populatePiaRegionsSelect(piaRegionsCache, currentVal);
+      if (upRegionsStatus) {
+        upRegionsStatus.textContent = piaRegionsCache.length + ' regions available';
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to load PIA regions.';
+      if (upRegionsStatus) upRegionsStatus.textContent = msg;
+      notify(msg, 'error');
+    } finally {
+      upLoadRegionsBtn.disabled = false;
+    }
+  }
+
+  function openUpstreamDrawer(upId) {
+    if (!upDrawer) return;
+    if (upErrorEl) {
+      upErrorEl.textContent = '';
+      upErrorEl.classList.add('hidden');
+    }
+    if (upRegionsStatus) upRegionsStatus.textContent = '';
+
+    const existing = upId ? upstreamsById.get(Number(upId)) : null;
+    if (existing) {
+      if (upDrawerTitle) upDrawerTitle.textContent = 'Edit Upstream VPN Provider';
+      if (upIdInput) upIdInput.value = String(existing.id);
+      if (upNameInput) upNameInput.value = existing.name || '';
+      if (upSlugInput) upSlugInput.value = existing.slug || '';
+      if (upProviderSelect) upProviderSelect.value = existing.provider || 'custom';
+      if (upPiaUserInput) upPiaUserInput.value = '';
+      if (upPiaPassInput) {
+        upPiaPassInput.value = '';
+        upPiaPassInput.placeholder = existing.has_credentials ? 'Leave blank to keep stored password' : 'Account password';
+      }
+      if (upPiaCredHint) upPiaCredHint.classList.toggle('hidden', !existing.has_credentials);
+      if (upWgConfigInput) upWgConfigInput.value = '';
+      if (upWgCredHint) upWgCredHint.classList.toggle('hidden', !existing.has_credentials);
+      if (upPrivateKeyInput) {
+        upPrivateKeyInput.value = '';
+        upPrivateKeyInput.placeholder = existing.has_credentials ? 'Leave blank to keep stored private key' : 'Base64 WireGuard private key';
+      }
+      if (upAddressCidrInput) upAddressCidrInput.value = existing.address_cidr || '';
+      if (upPeerPubkeyInput) upPeerPubkeyInput.value = existing.peer_public_key || '';
+      if (upPskInput) upPskInput.value = '';
+      if (upEndpointInput) upEndpointInput.value = existing.endpoint || '';
+      if (upDnsInput) upDnsInput.value = existing.dns_servers || '';
+      if (upMtuInput) upMtuInput.value = String(existing.mtu || 1420);
+      if (upPiaRegionNameInput) upPiaRegionNameInput.value = existing.region_name || '';
+
+      if (piaRegionsCache.length > 0) {
+        populatePiaRegionsSelect(piaRegionsCache, existing.region_id || '');
+      } else if (upPiaRegionSelect) {
+        upPiaRegionSelect.innerHTML = '';
+        const opt = document.createElement('option');
+        opt.value = existing.region_id || '';
+        opt.textContent = existing.region_name
+          ? (existing.region_name + ' (current)')
+          : (existing.region_id || 'Click "Load PIA Regions" to choose a region...');
+        opt.setAttribute('data-region-name', existing.region_name || existing.region_id || '');
+        upPiaRegionSelect.appendChild(opt);
+      }
+
+      if (upKillSwitch) {
+        upKillSwitch.checked = Boolean(existing.kill_switch);
+        upKillSwitch.setAttribute('aria-checked', existing.kill_switch ? 'true' : 'false');
+      }
+      if (upEnabledSwitch) {
+        upEnabledSwitch.checked = Boolean(existing.is_enabled);
+        upEnabledSwitch.setAttribute('aria-checked', existing.is_enabled ? 'true' : 'false');
+      }
+    } else {
+      if (upDrawerTitle) upDrawerTitle.textContent = 'Add Upstream VPN Provider';
+      if (upIdInput) upIdInput.value = '';
+      if (upNameInput) upNameInput.value = '';
+      if (upSlugInput) upSlugInput.value = '';
+      if (upProviderSelect) upProviderSelect.value = 'pia';
+      if (upPiaUserInput) upPiaUserInput.value = '';
+      if (upPiaPassInput) {
+        upPiaPassInput.value = '';
+        upPiaPassInput.placeholder = 'Account password';
+      }
+      if (upPiaCredHint) upPiaCredHint.classList.add('hidden');
+      if (upWgConfigInput) upWgConfigInput.value = '';
+      if (upWgCredHint) upWgCredHint.classList.add('hidden');
+      if (upPrivateKeyInput) {
+        upPrivateKeyInput.value = '';
+        upPrivateKeyInput.placeholder = 'Base64 WireGuard private key';
+      }
+      if (upAddressCidrInput) upAddressCidrInput.value = '';
+      if (upPeerPubkeyInput) upPeerPubkeyInput.value = '';
+      if (upPskInput) upPskInput.value = '';
+      if (upEndpointInput) upEndpointInput.value = '';
+      if (upDnsInput) upDnsInput.value = '';
+      if (upMtuInput) upMtuInput.value = '1420';
+      if (upPiaRegionNameInput) upPiaRegionNameInput.value = '';
+
+      if (piaRegionsCache.length > 0) {
+        populatePiaRegionsSelect(piaRegionsCache, '');
+      } else if (upPiaRegionSelect) {
+        upPiaRegionSelect.innerHTML = '<option value="">Click "Load PIA Regions" to choose a region...</option>';
+      }
+
+      if (upKillSwitch) {
+        upKillSwitch.checked = true;
+        upKillSwitch.setAttribute('aria-checked', 'true');
+      }
+      if (upEnabledSwitch) {
+        upEnabledSwitch.checked = true;
+        upEnabledSwitch.setAttribute('aria-checked', 'true');
+      }
+    }
+
+    syncProviderFields();
+    upDrawer.showModal();
+    if (upNameInput) upNameInput.focus();
+  }
+
+  if (upProviderSelect) {
+    upProviderSelect.addEventListener('change', syncProviderFields);
+  }
+
+  if (upPiaRegionSelect) {
+    upPiaRegionSelect.addEventListener('change', function () {
+      const selOpt = upPiaRegionSelect.options[upPiaRegionSelect.selectedIndex];
+      if (upPiaRegionNameInput && selOpt) {
+        upPiaRegionNameInput.value = selOpt.getAttribute('data-region-name') || selOpt.textContent || '';
+      }
+    });
+  }
+
+  if (upLoadRegionsBtn) {
+    upLoadRegionsBtn.addEventListener('click', function () {
+      const force = piaRegionsCache.length > 0;
+      loadPiaRegions(force, upPiaRegionSelect ? upPiaRegionSelect.value : '');
+    });
+  }
+
+  if (upWgUploadBtn && upWgFileInput) {
+    upWgUploadBtn.addEventListener('click', function () {
+      upWgFileInput.value = '';
+      upWgFileInput.click();
+    });
+    upWgFileInput.addEventListener('change', function () {
+      const file = upWgFileInput.files && upWgFileInput.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function () {
+        if (upWgConfigInput && typeof reader.result === 'string') {
+          upWgConfigInput.value = reader.result;
+          notify('Loaded ' + file.name + '.', 'success');
+        }
+      };
+      reader.readAsText(file);
+    });
+  }
+
+  root.addEventListener('click', async function (event) {
+    const openUpBtn = event.target.closest('[data-open-upstream-drawer]');
+    if (openUpBtn) {
+      const upId = Number(openUpBtn.getAttribute('data-open-upstream-drawer') || 0);
+      openUpstreamDrawer(upId);
+      return;
+    }
+
+    const refreshUpBtn = event.target.closest('[data-upstream-refresh]');
+    if (refreshUpBtn) {
+      const upId = Number(refreshUpBtn.getAttribute('data-upstream-refresh') || 0);
+      if (upId <= 0) return;
+      refreshUpBtn.disabled = true;
+      try {
+        await apiPost('/admin/vpn/upstreams/' + upId + '/refresh', {});
+        notify('Upstream tunnel refreshed.', 'success');
+        window.location.reload();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Unable to refresh upstream tunnel.', 'error');
+      } finally {
+        refreshUpBtn.disabled = false;
+      }
+      return;
+    }
+
+    const deleteUpBtn = event.target.closest('[data-upstream-delete]');
+    if (deleteUpBtn) {
+      pendingDeleteUpId = Number(deleteUpBtn.getAttribute('data-upstream-delete') || 0);
+      const name = deleteUpBtn.getAttribute('data-upstream-name') || 'this upstream provider';
+      if (upDeleteMsgEl) {
+        upDeleteMsgEl.textContent = 'Delete "' + name + '"? Its upstream tunnel and any website routing rules using it will be removed.';
+      }
+      if (upDeleteDialog && pendingDeleteUpId > 0) upDeleteDialog.showModal();
+    }
+  });
+
+  if (upStreamEl) {
+    upStreamEl.addEventListener('change', async function (event) {
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement) || input.getAttribute('role') !== 'switch') {
+        return;
+      }
+      const row = input.closest('[data-settings-upstream-row]');
+      if (!row) return;
+      const upId = Number(row.getAttribute('data-settings-upstream-row') || 0);
+      if (upId <= 0) return;
+
+      const wantEnabled = input.checked;
+      input.disabled = true;
+      input.setAttribute('aria-checked', wantEnabled ? 'true' : 'false');
+      try {
+        await apiPost('/admin/vpn/upstreams/' + upId + '/toggle', { enabled: wantEnabled });
+        const disChip = row.querySelector('[data-upstream-disabled-chip]');
+        if (disChip) disChip.classList.toggle('hidden', wantEnabled);
+        notify(wantEnabled ? 'Upstream provider enabled.' : 'Upstream provider disabled.', 'success');
+      } catch (err) {
+        input.checked = !wantEnabled;
+        input.setAttribute('aria-checked', !wantEnabled ? 'true' : 'false');
+        notify(err instanceof Error ? err.message : 'Unable to toggle upstream provider.', 'error');
+      } finally {
+        input.disabled = false;
+      }
+    });
+  }
+
+  if (upSubmitBtn) {
+    const upForm = document.getElementById('vpn-upstream-form');
+    if (upForm) {
+      upForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        upSubmitBtn.click();
+      });
+    }
+    upSubmitBtn.addEventListener('click', async function () {
+      const id = upIdInput && upIdInput.value ? Number(upIdInput.value) : 0;
+      const provider = upProviderSelect ? upProviderSelect.value : 'custom';
+      const meta = providersBySlug[provider] || {};
+      const isPia = meta.auth_mode === 'pia_api' || provider === 'pia';
+
+      const payload = {
+        name: upNameInput ? upNameInput.value.trim() : '',
+        provider: provider,
+        kill_switch: upKillSwitch ? Boolean(upKillSwitch.checked) : true,
+        is_enabled: upEnabledSwitch ? Boolean(upEnabledSwitch.checked) : true,
+      };
+      if (id > 0) payload.id = id;
+      const slugVal = upSlugInput ? upSlugInput.value.trim() : '';
+      if (slugVal !== '') payload.slug = slugVal;
+
+      if (!payload.name) {
+        if (upErrorEl) {
+          upErrorEl.textContent = 'Display name is required.';
+          upErrorEl.classList.remove('hidden');
+        }
+        if (upNameInput) upNameInput.focus();
+        return;
+      }
+
+      if (isPia) {
+        const regId = upPiaRegionSelect ? upPiaRegionSelect.value.trim() : '';
+        const regName = upPiaRegionNameInput ? upPiaRegionNameInput.value.trim() : '';
+        const piaUser = upPiaUserInput ? upPiaUserInput.value.trim() : '';
+        const piaPass = upPiaPassInput ? upPiaPassInput.value : '';
+        if (regId !== '') payload.region_id = regId;
+        if (regName !== '') payload.region_name = regName;
+        if (piaUser !== '') payload.pia_username = piaUser;
+        if (piaPass !== '') payload.pia_password = piaPass;
+      } else {
+        const wgConf = upWgConfigInput ? upWgConfigInput.value.trim() : '';
+        if (wgConf !== '') payload.wg_config = wgConf;
+        const privKey = upPrivateKeyInput ? upPrivateKeyInput.value.trim() : '';
+        if (privKey !== '') payload.private_key = privKey;
+        const addr = upAddressCidrInput ? upAddressCidrInput.value.trim() : '';
+        if (addr !== '') payload.address_cidr = addr;
+        const peerPub = upPeerPubkeyInput ? upPeerPubkeyInput.value.trim() : '';
+        if (peerPub !== '') payload.peer_public_key = peerPub;
+        const psk = upPskInput ? upPskInput.value.trim() : '';
+        if (psk !== '') payload.preshared_key = psk;
+        const ep = upEndpointInput ? upEndpointInput.value.trim() : '';
+        if (ep !== '') payload.endpoint = ep;
+        const dns = upDnsInput ? upDnsInput.value.trim() : '';
+        if (dns !== '') payload.dns_servers = dns;
+        const mtu = upMtuInput ? Number(upMtuInput.value || 1420) : 1420;
+        if (mtu > 0) payload.mtu = mtu;
+      }
+
+      if (upErrorEl) upErrorEl.classList.add('hidden');
+      upSubmitBtn.disabled = true;
+      try {
+        await apiPost('/admin/vpn/upstreams', payload);
+        if (upDrawer) upDrawer.close();
+        notify('Upstream provider saved.', 'success');
+        window.location.reload();
+      } catch (err) {
+        if (upErrorEl) {
+          upErrorEl.textContent = err instanceof Error ? err.message : 'Unable to save upstream provider.';
+          upErrorEl.classList.remove('hidden');
+        }
+      } finally {
+        upSubmitBtn.disabled = false;
+      }
+    });
+  }
+
+  if (upDeleteConfirmBtn) {
+    upDeleteConfirmBtn.addEventListener('click', async function () {
+      if (pendingDeleteUpId <= 0) return;
+      upDeleteConfirmBtn.disabled = true;
+      try {
+        await apiPost('/admin/vpn/upstreams/' + pendingDeleteUpId + '/delete', {});
+        if (upDeleteDialog) upDeleteDialog.close();
+        notify('Upstream provider deleted.', 'success');
+        window.location.reload();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Unable to delete upstream provider.', 'error');
+      } finally {
+        upDeleteConfirmBtn.disabled = false;
       }
     });
   }

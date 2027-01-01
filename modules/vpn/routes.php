@@ -23,3 +23,13 @@ Router::post('/admin/vpn/gateways/{id}/delete', [VpnController::class, 'deleteGa
 Router::post('/admin/vpn/gateways/{id}/test', [VpnController::class, 'testGateway'], ['auth']);
 Router::post('/admin/vpn/gateways/{id}/adopt', [VpnController::class, 'adoptGateway'], ['auth']);
 Router::post('/admin/vpn/settings', [VpnController::class, 'saveSettings'], ['auth']);
+
+Router::get('/admin/vpn/upstreams/pia-regions', [VpnController::class, 'piaRegions'], ['auth']);
+Router::post('/admin/vpn/upstreams', [VpnController::class, 'saveUpstream'], ['auth']);
+Router::post('/admin/vpn/upstreams/{id}/toggle', [VpnController::class, 'toggleUpstream'], ['auth']);
+Router::post('/admin/vpn/upstreams/{id}/refresh', [VpnController::class, 'refreshUpstream'], ['auth']);
+Router::post('/admin/vpn/upstreams/{id}/delete', [VpnController::class, 'deleteUpstream'], ['auth']);
+
+Router::post('/vpn/routing', [VpnController::class, 'saveRoutingRule'], ['auth']);
+Router::post('/vpn/routing/{id}/toggle', [VpnController::class, 'toggleRoutingRule'], ['auth']);
+Router::post('/vpn/routing/{id}/delete', [VpnController::class, 'deleteRoutingRule'], ['auth']);
