@@ -175,7 +175,8 @@ php	Request	http	raw $_GET/$_POST/php://input parsing	$request->inputs()	App\Cor
 php	Route	routing	-	$route->middleware($fn)	App\Core\Route	Route definition value object supporting per-route middleware chains.
 php	Router	routing	raw $_SERVER[REQUEST_URI] switches	Router::get('/ext/path', [Ctrl::class, 'index'])	App\Core\Router	Zero-coupling Core HTTP router used by extensions/<slug>/routes.php.
 php	Scheduler	scheduler	ad-hoc host crontabs per module	Scheduler::run($taskName)	App\Core\Scheduler	Declarative zero-dependency cron task scheduler extensible via the scheduler.tasks EventBus filter.
-php	Session	core	-	Session::ensureStarted()	App\Core\Session	Clean session facade and DB-backed active session tracker for Walkabout Core.
+php	SecurityHeaders	core	-	SecurityHeaders::cspMode()	App\Core\SecurityHeaders	Centralized HTTP security header emitter for Walkabout Core.
+php	Session	core	-	Session::lifetimeSeconds()	App\Core\Session	Session bootstrapper, sliding-expiry cookie manager, and DB-backed active session tracker.
 php	Setting	config	ad-hoc JSON/INI module settings files	Setting::get('my_mod_enabled', '1')	App\Core\Setting	Dual-engine key-value system settings store with in-memory caching.
 php	Theme	theme	hardcoded dark/light CSS overrides	Theme::getActiveTheme()	App\Core\Theme	Theme registry and CSS custom-property renderer backing Walkabout semantic design tokens.
 php	UserAgent	http	ad-hoc $_SERVER[HTTP_USER_AGENT] regexes	UserAgent::browser($ua)	App\Core\UserAgent	Canonical User-Agent parser returning normalized browser, OS, and OS family labels.

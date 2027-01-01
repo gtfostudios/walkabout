@@ -2442,7 +2442,7 @@ Cache	method	remember	Cache::remember($key, $ttlSeconds, $loader): mixed	Returns
 Cache	method	forget	Cache::forget($key): void	Removes a single key from cache.
 Cache	method	forgetPrefix	Cache::forgetPrefix($prefix): int	Deletes all keys starting with $prefix (useful for invalidating a module namespace).
 Cache	method	throttle	Cache::throttle($bucket, $maxAttempts, $windowSeconds): array	Atomic fixed-window rate limiter returning remaining budget and retry delay.
-Cache	method	clearMemory	Cache::clearMemory(): void	Clears the in-process CLI fallback store (primarily for unit tests).
+Cache	method	resetThrottle	Cache::resetThrottle($bucket, $windowSeconds): void	Reset a rate-limiter bucket for the current fixed window (e.g.
 Cache	rule	avoid	Never call raw apcu_fetch/apcu_store without a versioned key prefix or CLI fallback.	-
 Cache	example	php	$data = \App\Core\Cache::remember('ext:my-mod:v1:stats', 60, fn() => computeStats());	-
 CompiledPhpCache	meta	kind	php	cache
@@ -2741,16 +2741,24 @@ Scheduler	method	matchesCron	Scheduler::matchesCron($expr, $timestamp): bool	Eva
 Scheduler	method	pruneSessions	Scheduler::pruneSessions($context = []): array	-
 Scheduler	method	pruneApiTokens	Scheduler::pruneApiTokens($context = []): array	-
 Scheduler	example	php	\App\Core\EventBus::listen('scheduler.tasks', fn(array $t) => [...$t, ['name' => 'my-mod:sync', 'cron' => '*/15 * * * *', 'handler' => fn() => sync()]]);	-
+SecurityHeaders	meta	kind	php	core
+SecurityHeaders	meta	fqcn	App\Core\SecurityHeaders	class
+SecurityHeaders	method	cspMode	SecurityHeaders::cspMode(): string	Resolve configured CSP mode: `report-only` (default), `enforce`, or `off`.
+SecurityHeaders	method	cspHeaderName	SecurityHeaders::cspHeaderName(): ?string	Return the HTTP header name for the configured CSP mode (or null when `off`).
+SecurityHeaders	method	buildCspPolicy	SecurityHeaders::buildCspPolicy($nonce = null): string	Build the nonce-based Content-Security-Policy header value.
+SecurityHeaders	method	buildHeaders	SecurityHeaders::buildHeaders($isHttps = null, $nonce = null): array	Collect baseline response headers as a `Name => Value` map.
+SecurityHeaders	method	send	SecurityHeaders::send($isHttps = null): void	Emit security headers once per web request when headers have not yet been sent.
+SecurityHeaders	example	php	\App\Core\SecurityHeaders::...;	-
 Session	meta	kind	php	core
 Session	meta	fqcn	App\Core\Session	class
-Session	method	ensureStarted	Session::ensureStarted(): void	Ensures the session storage array is initialized safely in both web and CLI/test contexts.
-Session	method	closeEarly	Session::closeEarly(): void	-
-Session	method	userId	Session::userId(): int	-
-Session	method	isAuthenticated	Session::isAuthenticated(): bool	-
-Session	method	username	Session::username(): string	-
-Session	method	get	Session::get($key, $default = null): mixed	-
-Session	method	set	Session::set($key, $value): void	-
-Session	method	forget	Session::forget(...$keys): void	-
+Session	method	lifetimeSeconds	Session::lifetimeSeconds(): int	Configured session lifetime in seconds (minimum 300s, default 30 days).
+Session	method	cookieName	Session::cookieName(): string	Configured session cookie name (sanitized fallback to `walkabout_sid`).
+Session	method	savePath	Session::savePath(): string	Isolated per-instance PHP session file directory (immune to system `phpsessionclean`).
+Session	method	isHttpsRequest	Session::isHttpsRequest(): bool	-
+Session	method	cookieOptions	Session::cookieOptions($expires = null, $isHttps = null): array	Canonical hardened cookie options shared by boot, sliding refresh, and logout.
+Session	method	ensureSavePath	Session::ensureSavePath(): ?string	Ensure `<root>/storage/sessions` exists (`0700`) and is writable; returns null when unavailable.
+Session	method	boot	Session::boot($isHttps = null): void	Start a hardened PHP session using `session.lifetime`, isolated `storage/sessions`, and Walkabout-specific cookie name.
+Session	method	refreshCookie	Session::refreshCookie($force = false): void	Re-emit the session cookie with a fresh sliding expiration window.
 Session	example	php	\App\Core\Session::...;	-
 Setting	meta	kind	php	config
 Setting	meta	fqcn	App\Core\Setting	class

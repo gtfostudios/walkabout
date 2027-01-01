@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.11 (2027-01-01)
+- Fixed short-lived sessions by adding `Session::boot()` with a single `session.lifetime` setting (default 30 days / `2592000`s, sliding expiration), isolated `<root>/storage/sessions` storage, dedicated cookie name (`walkabout_sid`), hardened cookie flags, and `Session::pruneFiles()` in `Scheduler`.
+- Enforced real session revocation: `Auth::user()` now verifies the session row still exists in `sessions` (destroying revoked sessions locally instead of re-inserting them), and admin revoke actions remove backing `sess_*` files alongside DB rows.
+- Added centralized `SecurityHeaders` (HSTS on HTTPS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and nonce-based `Content-Security-Policy-Report-Only` with `security.csp_mode` supporting `report-only`, `enforce`, and `off`). Added missing CSP nonces to `standalone.phtml` and `auth/setup.phtml`, and allowed `wss:`/`ws:` `connect-src` and `blob:` `frame-src`.
+- Added cross-worker `POST /login` rate limiting (15/15m per IP, 5/15m per IP + identifier, HTTP `429` + `Retry-After`) backed by APCu or an `flock`-protected file fallback in `Cache::throttle()`.
+- Hardened `ApiToken::verify()` to parse `expires_at` explicitly as UTC and reject deactivated (`is_active = 0`) users; tightened `GoogleOAuth` fallback `HTTP_HOST` validation and explicit HTTPS/TLS cURL flags.
+
 ## v0.5.10 (2027-01-01)
 - Bundled a native `charts.js` runtime widget (bar, area, donut, and sparkline charts with theme tokens and hover tooltips) and 264 MIT-licensed country flag SVGs under `public/assets/icons/flags/` inside `walkabout-core.phar`.
 - Aligned the collapsed `CollapsibleSidebar` header rail to 64px so brand and toggle controls stay centered when transitioning between expanded and icon-rail states.
