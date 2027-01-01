@@ -15,7 +15,7 @@ use Throwable;
  * ProtonVPN, or custom WireGuard configs) and `vpn_routing_rules` (global and per-user
  * policy-based website/CIDR routing rules). Fully idempotent across all supported engines.
  */
-final class VpnV3
+final class VpnUpstreams
 {
     private PDO|DinkyConnection $pdo;
     private string $driver;
@@ -163,4 +163,8 @@ final class VpnV3
             }
         }
     }
+}
+
+if (!class_exists(__NAMESPACE__ . '\\VpnV3', false)) {
+    class_alias(VpnUpstreams::class, __NAMESPACE__ . '\\VpnV3');
 }

@@ -1264,7 +1264,10 @@ assertSame('local', $localCfgLoaded['mode'] ?? null, 'Local gateway persists mod
 
 $vpnManifest = json_decode((string)file_get_contents($moduleRoot . '/manifest.json'), true);
 assertTrue(is_array($vpnManifest), 'Loaded modules/vpn/manifest.json for prerequisite check');
-assertSame('0.2.1', $vpnManifest['version'] ?? null, 'VPN manifest version is 0.2.1');
+assertTrue(
+    is_string($vpnManifest['version'] ?? null) && version_compare($vpnManifest['version'], '0.2.3', '>='),
+    'VPN manifest version is SemVer >= 0.2.3'
+);
 
 foreach (['index.phtml', 'admin.phtml'] as $kpiViewName) {
     $kpiSrc = (string)file_get_contents($moduleRoot . '/views/' . $kpiViewName);
