@@ -45,6 +45,13 @@
       }
     ]
   },
+  "uninstall": {
+    "tables": [],
+    "config_files": ["bunyip_dns.php"],
+    "setting_prefixes": ["bunyip_"],
+    "storage_paths": [],
+    "privileges": ["access_network", "network_super_admin"]
+  },
   "namespace": "WalkaboutExt\\BunyipDns\\",
   "src_dir": "src",
   "bootstrap": "bootstrap.php",

@@ -5,28 +5,73 @@
   "license": "MIT",
   "enabled": true,
   "requires": {
-    "core": ">=0.3.0",
-    "php_extensions": ["pdo"],
+    "core": ">=0.5.0",
+    "php_extensions": ["pdo", "sodium"],
     "extensions": [],
-    "bins": ["wg", "qrencode"],
-    "services": ["walkabout-vpn"]
+    "bins": {
+      "local": ["wg"],
+      "remote": []
+    },
+    "services": {
+      "local": ["walkabout-vpn"],
+      "remote": []
+    }
   },
   "provision": {
-    "local_platforms": ["linux"],
-    "remote_platforms": ["linux", "windows"],
+    "schema_version": 2,
+    "platforms": {
+      "linux": {
+        "local": "supported",
+        "remote": "supported",
+        "capabilities": ["server", "full-nat", "split-lan"]
+      },
+      "windows": {
+        "local": "limited",
+        "remote": "supported",
+        "capabilities": ["host-tunnel", "openssh-jump"],
+        "note": "Full-tunnel NAT requires Windows Pro/Server with no conflicting NetNat (Docker/WSL2)."
+      },
+      "macos": {
+        "local": "unsupported",
+        "remote": "supported"
+      }
+    },
+    "preflight": [
+      {
+        "check": "not_wsl2_nat",
+        "mode": "local",
+        "severity": "error"
+      },
+      {
+        "check": "kernel_module",
+        "name": "wireguard",
+        "os": "linux",
+        "mode": "local",
+        "severity": "error"
+      },
+      {
+        "check": "windows_single_netnat",
+        "os": "windows",
+        "mode": "local",
+        "feature": "full-nat",
+        "severity": "warn"
+      }
+    ],
     "packages": {
-      "apt": ["wireguard-tools", "qrencode"],
-      "dnf": ["wireguard-tools", "qrencode"],
-      "apk": ["wireguard-tools", "libqrencode-tools"],
-      "pacman": ["wireguard-tools", "qrencode"]
+      "apt": ["wireguard-tools", "nftables"],
+      "dnf": ["wireguard-tools", "nftables"],
+      "apk": ["wireguard-tools", "nftables"],
+      "pacman": ["wireguard-tools", "nftables"],
+      "winget": ["WireGuard.WireGuard"],
+      "choco": ["wireguard"],
+      "windows_msi_fallback": [
+        {
+          "id": "wireguard",
+          "trusted_catalog": "wireguard-official"
+        }
+      ]
     },
-    "remote_packages": {
-      "apt": ["qrencode", "openssh-client"],
-      "dnf": ["qrencode", "openssh-clients"],
-      "apk": ["libqrencode-tools", "openssh-client"],
-      "pacman": ["qrencode", "openssh"],
-      "winget": ["WireGuard.WireGuard"]
-    },
+    "gtfo_packages": ["walkabout-vpn"],
     "capabilities": [
       {
         "kind": "firewall_port",
@@ -41,6 +86,31 @@
         "key": "net.ipv4.ip_forward",
         "value": "1",
         "mode": "local"
+      },
+      {
+        "kind": "sysctl",
+        "os": "linux",
+        "key": "net.ipv6.conf.all.forwarding",
+        "value": "1",
+        "mode": "local"
+      },
+      {
+        "kind": "nat_table",
+        "os": "linux",
+        "backend": "nftables",
+        "table": "walkabout_vpn",
+        "mode": "local"
+      },
+      {
+        "kind": "service_group",
+        "os": "linux",
+        "group": "walkabout-vpn",
+        "mode": "local"
+      },
+      {
+        "kind": "service_enable",
+        "name": "walkabout-vpn",
+        "mode": "local"
       }
     ],
     "optional_capabilities": [
@@ -50,6 +120,13 @@
         "reason": "Remote SSH management of the WireGuard gateway"
       }
     ]
+  },
+  "uninstall": {
+    "tables": ["vpn_gateways", "vpn_peers", "vpn_settings"],
+    "config_files": ["vpn.php"],
+    "setting_prefixes": ["vpn_"],
+    "storage_paths": ["vpn"],
+    "privileges": ["vpn_split", "vpn_full", "vpn_admin"]
   },
   "namespace": "WalkaboutExt\\Vpn\\",
   "src_dir": "src",

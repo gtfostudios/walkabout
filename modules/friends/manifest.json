@@ -14,6 +14,13 @@
     "local_platforms": ["linux", "windows"],
     "remote_platforms": ["linux", "windows"]
   },
+  "uninstall": {
+    "tables": ["user_blocks", "user_friends"],
+    "config_files": [],
+    "setting_prefixes": ["friends_"],
+    "storage_paths": [],
+    "privileges": ["use_friends"]
+  },
   "namespace": "WalkaboutExt\\Friends\\",
   "src_dir": "src",
   "bootstrap": "bootstrap.php",

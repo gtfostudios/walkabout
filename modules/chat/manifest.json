@@ -33,6 +33,19 @@
       }
     ]
   },
+  "uninstall": {
+    "tables": [
+      "chat_reactions",
+      "chat_calls",
+      "chat_messages",
+      "chat_members",
+      "chat_threads"
+    ],
+    "config_files": ["chat.php", "cloudflare_turn.php"],
+    "setting_prefixes": ["chat_"],
+    "storage_paths": [],
+    "privileges": ["chat_use", "chat_calls"]
+  },
   "namespace": "WalkaboutExt\\Chat\\",
   "src_dir": "src",
   "bootstrap": "bootstrap.php",

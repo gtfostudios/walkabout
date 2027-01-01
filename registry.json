@@ -1,30 +1,39 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-31",
+  "updated_at": "2027-01-01",
   "modules": [
     {
       "slug": "bunyip-dns",
       "name": "Bunyip DNS",
       "version": "0.2.0",
+      "license": "MIT",
       "path": "modules/bunyip-dns",
-      "requires": "bunyip-dns daemon (local Linux or remote HTTP API on Linux/Windows)",
+      "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.0/walkabout-module-bunyip-dns-0.2.0.tar.gz",
+      "sha256": "c8c35afffc09306d6b8e2352a367aee30f6367efdae419394b98eb1487870cb5",
+      "requires": "services: bunyip-dns; php: pdo, curl",
       "setup_command": "walkabout bunyip-dns setup",
-      "description": "Live DNS query log, blocklists, local DNS records, and DHCP devices powered by Bunyip DNS."
+      "description": "Live DNS query log, blocklists, local DNS records, and DHCP device management powered by Bunyip DNS."
     },
     {
       "slug": "chat",
       "name": "Chat",
       "version": "0.2.0",
+      "license": "MIT",
       "path": "modules/chat",
-      "requires": "cooee signaling relay (local Linux or remote WS); optional Cloudflare TURN / coturn",
+      "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.0/walkabout-module-chat-0.2.0.tar.gz",
+      "sha256": "3b001df701ea12d59f59b2477e4059139f174c3913c8c39401c814ce6f08347e",
+      "requires": "bins: cooee; services: cooee",
       "setup_command": "walkabout chat setup-cooee",
-      "description": "Direct messaging, group chats, and WebRTC voice/video calls with extensible EventBus hooks."
+      "description": "Direct messaging, group chats, and WebRTC voice/video calling with extensible EventBus hooks."
     },
     {
       "slug": "friends",
       "name": "Friends",
       "version": "0.2.0",
+      "license": "MIT",
       "path": "modules/friends",
+      "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.0/walkabout-module-friends-0.2.0.tar.gz",
+      "sha256": "a2f1d04ffae323e6d815bb6ac765a25044577de3da80faff176a73cbc1705e3c",
       "requires": "none",
       "setup_command": "",
       "description": "Friend requests, user blocks, and social connections."
@@ -33,28 +42,37 @@
       "slug": "reader",
       "name": "Reader",
       "version": "0.2.0",
+      "license": "MIT",
       "path": "modules/reader",
-      "requires": "tucker RSS/Atom/JSON parser CLI (https://github.com/gtfostudios/tucker)",
+      "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.0/walkabout-module-reader-0.2.0.tar.gz",
+      "sha256": "bbbfe174e9f911ff110a0414919471bdc8178464a1ecd23e1ed790c9eba94472",
+      "requires": "bins: tucker; php: pdo, curl",
       "setup_command": "walkabout reader status",
-      "description": "RSS, Atom, and JSON feed reader powered by the standalone tucker Rust fetcher and parser."
+      "description": "RSS, Atom, and JSON feed reader with folders, stars, and optional Rust feed fetcher."
     },
     {
       "slug": "vpn",
       "name": "VPN",
       "version": "0.2.0",
+      "license": "MIT",
       "path": "modules/vpn",
-      "requires": "wireguard-tools, qrencode (local Linux gateway or remote mode on Linux/Windows)",
+      "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.0/walkabout-module-vpn-0.2.0.tar.gz",
+      "sha256": "6c138c242b06326dae29e2e1336eb90177681c1244d7ad3d8d6aca2d2fd26747",
+      "requires": "bins(local): wg; services(local): walkabout-vpn; php: pdo, sodium",
       "setup_command": "walkabout vpn setup",
-      "description": "Self-service WireGuard VPN peer provisioning with QR codes."
+      "description": "Self-service WireGuard VPN peer provisioning with QR codes (requires companion VPN daemon)."
     },
     {
       "slug": "web-analytics",
       "name": "Web Analytics",
       "version": "0.2.0",
+      "license": "MIT",
       "path": "modules/web-analytics",
-      "requires": "Cloudflare Analytics Read API token",
+      "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.0/walkabout-module-web-analytics-0.2.0.tar.gz",
+      "sha256": "7824d198060adbf08fd3342e505ea63669edf2bf3c28cbef89da447b159c4241",
+      "requires": "php: curl, json",
       "setup_command": "walkabout web-analytics setup",
-      "description": "Cookie-free traffic, cache hit ratio, and threat metrics via Cloudflare GraphQL Analytics."
+      "description": "Cookie-free traffic, cache hit ratio, and threat metrics powered by Cloudflare GraphQL Analytics."
     }
   ]
 }

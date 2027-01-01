@@ -15,6 +15,13 @@
     "remote_platforms": ["linux", "windows"],
     "gtfo_packages": ["tucker"]
   },
+  "uninstall": {
+    "tables": ["reader_items", "reader_subscriptions", "reader_sources"],
+    "config_files": [],
+    "setting_prefixes": ["reader_"],
+    "storage_paths": [],
+    "privileges": ["reader_use", "reader_admin"]
+  },
   "schedules": [
     {
       "id": "poll-feeds",

@@ -14,6 +14,13 @@
     "local_platforms": ["linux", "windows"],
     "remote_platforms": ["linux", "windows"]
   },
+  "uninstall": {
+    "tables": [],
+    "config_files": ["cloudflare_analytics.php"],
+    "setting_prefixes": ["web_analytics_"],
+    "storage_paths": [],
+    "privileges": ["web_analytics_admin"]
+  },
   "namespace": "WalkaboutExt\\WebAnalytics\\",
   "src_dir": "src",
   "bootstrap": "bootstrap.php",
