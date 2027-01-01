@@ -21,6 +21,9 @@ use WalkaboutExt\Vpn\Driver\MultiGatewayCoordinator;
  */
 final class VpnRepository
 {
+    /** Domain separation context for encrypted upstream provider secrets. */
+    public const string UPSTREAM_SECRET_CRYPTO_CONTEXT = 'vpn-upstream-secret';
+
     /** @var array<string, string> */
     public const array DEFAULT_SETTINGS = [
         'default_dns' => '',
@@ -31,6 +34,7 @@ final class VpnRepository
         'ddns_enabled' => '0',
         'ddns_provider' => '',
         'ddns_hostname' => '',
+        'allow_user_routing' => '1',
     ];
 
     /** @var list<string> */
@@ -128,6 +132,67 @@ final class VpnRepository
         unset($gateway['token_encrypted']);
         $gateway['has_token'] = $hasToken;
         return $gateway;
+    }
+
+    /**
+     * Encrypt upstream provider credentials/keys as JSON using `App\Core\Crypto`
+     * under the dedicated `'vpn-upstream-secret'` domain context.
+     *
+     * @param array<string, mixed> $secrets
+     */
+    public function encryptUpstreamSecrets(array $secrets): string
+    {
+        if ($secrets === []) {
+            return '';
+        }
+        $json = \json_encode($secrets, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        return Crypto::encrypt($json, self::UPSTREAM_SECRET_CRYPTO_CONTEXT);
+    }
+
+    /**
+     * Decrypt `credentials_encrypted` from a `vpn_upstreams` row back into an associative array.
+     *
+     * @return array<string, mixed>
+     */
+    public function decryptUpstreamSecrets(string $encrypted): array
+    {
+        $trimmed = trim($encrypted);
+        if ($trimmed === '') {
+            return [];
+        }
+        $plain = Crypto::decrypt($trimmed, self::UPSTREAM_SECRET_CRYPTO_CONTEXT);
+        if ($plain === null) {
+            $plain = Crypto::decrypt($trimmed);
+        }
+        if ($plain === null || trim($plain) === '') {
+            return [];
+        }
+        try {
+            $decoded = \json_decode($plain, true, 32, JSON_THROW_ON_ERROR);
+            return is_array($decoded) ? $decoded : [];
+        } catch (\JsonException) {
+            return [];
+        }
+    }
+
+    /**
+     * Strip encrypted secrets (and any transient key material) before returning an upstream record to views/APIs.
+     *
+     * @param array<string, mixed> $upstream
+     * @return array<string, mixed>
+     */
+    public static function sanitizeUpstream(array $upstream): array
+    {
+        $hasCredentials = trim((string)($upstream['credentials_encrypted'] ?? '')) !== '';
+        unset(
+            $upstream['credentials_encrypted'],
+            $upstream['private_key'],
+            $upstream['preshared_key'],
+            $upstream['pia_password'],
+            $upstream['pia_token']
+        );
+        $upstream['has_credentials'] = $hasCredentials;
+        return $upstream;
     }
 
     // -------------------------------------------------------------------------
@@ -824,7 +889,7 @@ final class VpnRepository
                 if ($key === 'max_devices_per_user') {
                     $num = max(1, min(100, (int)$raw));
                     $clean = (string)$num;
-                } elseif ($key === 'dns_sync_enabled' || $key === 'ddns_enabled') {
+                } elseif (in_array($key, ['dns_sync_enabled', 'ddns_enabled', 'allow_user_routing'], true)) {
                     $clean = self::toBool($raw) ? '1' : '0';
                 } else {
                     $clean = trim((string)$raw);
@@ -847,6 +912,559 @@ final class VpnRepository
         });
 
         return $this->getSettings();
+    }
+
+    /**
+     * Persist an individual setting or cache entry (e.g., `pia_regions_cache`) in `vpn_settings`.
+     */
+    public function setSetting(string $key, string $value): void
+    {
+        $cleanKey = trim($key);
+        if ($cleanKey === '' || strlen($cleanKey) > 120) {
+            throw new InvalidArgumentException('Invalid vpn_settings key.', 422);
+        }
+        $now = self::utcNow();
+        $conn = $this->db();
+        $check = $conn->prepare('SELECT 1 FROM vpn_settings WHERE setting_key = :k LIMIT 1');
+        $check->execute([':k' => $cleanKey]);
+        if ($check->fetchColumn() !== false) {
+            $upd = $conn->prepare(
+                'UPDATE vpn_settings SET setting_value = :v, updated_at = :u WHERE setting_key = :k'
+            );
+            $upd->execute([':v' => $value, ':u' => $now, ':k' => $cleanKey]);
+        } else {
+            $ins = $conn->prepare(
+                'INSERT INTO vpn_settings (setting_key, setting_value, updated_at) VALUES (:k, :v, :u)'
+            );
+            $ins->execute([':k' => $cleanKey, ':v' => $value, ':u' => $now]);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Upstreams CRUD (`vpn_upstreams`)
+    // -------------------------------------------------------------------------
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function listUpstreams(bool $onlyEnabled = false): array
+    {
+        $sql = 'SELECT id, slug, name, provider, protocol, region_id, region_name,
+                       interface_name, table_id, endpoint, address_cidr, peer_public_key,
+                       dns_servers, mtu, credentials_encrypted, kill_switch, is_enabled,
+                       last_connected_at, last_error, created_at, updated_at
+                FROM vpn_upstreams';
+        if ($onlyEnabled) {
+            $sql .= ' WHERE is_enabled = 1';
+        }
+        $sql .= ' ORDER BY id ASC';
+
+        $stmt = $this->db()->prepare($sql);
+        $stmt->execute();
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        return array_map([self::class, 'normalizeUpstreamRow'], $rows);
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function findUpstreamById(int $id): ?array
+    {
+        if ($id <= 0) {
+            return null;
+        }
+        $stmt = $this->db()->prepare(
+            'SELECT id, slug, name, provider, protocol, region_id, region_name,
+                    interface_name, table_id, endpoint, address_cidr, peer_public_key,
+                    dns_servers, mtu, credentials_encrypted, kill_switch, is_enabled,
+                    last_connected_at, last_error, created_at, updated_at
+             FROM vpn_upstreams WHERE id = :id LIMIT 1'
+        );
+        $stmt->execute([':id' => $id]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return is_array($row) ? self::normalizeUpstreamRow($row) : null;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function findUpstreamBySlug(string $slug): ?array
+    {
+        $clean = strtolower(trim($slug));
+        if ($clean === '') {
+            return null;
+        }
+        $stmt = $this->db()->prepare(
+            'SELECT id, slug, name, provider, protocol, region_id, region_name,
+                    interface_name, table_id, endpoint, address_cidr, peer_public_key,
+                    dns_servers, mtu, credentials_encrypted, kill_switch, is_enabled,
+                    last_connected_at, last_error, created_at, updated_at
+             FROM vpn_upstreams WHERE slug = :slug LIMIT 1'
+        );
+        $stmt->execute([':slug' => $clean]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return is_array($row) ? self::normalizeUpstreamRow($row) : null;
+    }
+
+    /**
+     * Allocate the lowest unused Linux policy-routing table ID in `201..250`.
+     */
+    public function allocateTableId(): int
+    {
+        $stmt = $this->db()->prepare('SELECT table_id FROM vpn_upstreams');
+        $stmt->execute();
+        $used = [];
+        while (($val = $stmt->fetchColumn()) !== false) {
+            $tid = (int)$val;
+            if ($tid >= 200 && $tid <= 250) {
+                $used[$tid] = true;
+            }
+        }
+
+        for ($candidate = 201; $candidate <= 250; $candidate++) {
+            if (!isset($used[$candidate])) {
+                return $candidate;
+            }
+        }
+
+        throw new RuntimeException('All upstream routing table IDs (201..250) are currently allocated.', 409);
+    }
+
+    /**
+     * Create or update a `vpn_upstreams` row, preserving existing encrypted secrets when omitted on update.
+     *
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    public function upsertUpstream(array $data): array
+    {
+        $now = self::utcNow();
+        $id = isset($data['id']) && is_numeric($data['id']) ? (int)$data['id'] : 0;
+        $rawSlug = strtolower(trim((string)($data['slug'] ?? '')));
+
+        $existing = null;
+        if ($id > 0) {
+            $existing = $this->findUpstreamById($id);
+        } elseif ($rawSlug !== '') {
+            $existing = $this->findUpstreamBySlug($rawSlug);
+        }
+
+        $name = trim((string)($data['name'] ?? ($existing['name'] ?? '')));
+        if ($name === '') {
+            $name = $rawSlug !== '' ? ucfirst($rawSlug) : 'Upstream VPN';
+        }
+        $name = substr($name, 0, 160);
+
+        $slug = $rawSlug !== '' ? $rawSlug : (string)($existing['slug'] ?? '');
+        if ($slug === '') {
+            $slug = $this->generateUniqueUpstreamSlug($name);
+        }
+        if (preg_match('/^[a-z0-9][a-z0-9_-]{0,47}$/', $slug) !== 1) {
+            throw new InvalidArgumentException('Upstream slug must match ^[a-z0-9][a-z0-9_-]{0,47}$.', 422);
+        }
+
+        $slugConflict = $this->findUpstreamBySlug($slug);
+        if ($slugConflict !== null && ($existing === null || (int)$slugConflict['id'] !== (int)$existing['id'])) {
+            throw new RuntimeException("An upstream provider with slug '{$slug}' already exists.", 409);
+        }
+
+        $provider = strtolower(trim((string)($data['provider'] ?? ($existing['provider'] ?? 'custom'))));
+        $protocol = strtolower(trim((string)($data['protocol'] ?? ($existing['protocol'] ?? 'wireguard'))));
+        if ($protocol === '') {
+            $protocol = 'wireguard';
+        }
+
+        $regionId = trim((string)($data['region_id'] ?? ($existing['region_id'] ?? '')));
+        $regionName = trim((string)($data['region_name'] ?? ($existing['region_name'] ?? '')));
+
+        $tableId = isset($data['table_id']) && is_numeric($data['table_id']) && (int)$data['table_id'] > 0
+            ? (int)$data['table_id']
+            : ($existing !== null ? (int)$existing['table_id'] : $this->allocateTableId());
+        if ($tableId < 200 || $tableId > 250) {
+            throw new InvalidArgumentException('Upstream table_id must be between 200 and 250.', 422);
+        }
+
+        $interfaceName = trim((string)($data['interface_name'] ?? ($existing['interface_name'] ?? '')));
+        if ($interfaceName === '') {
+            $interfaceName = 'wgu' . $tableId;
+        }
+        if (!WireGuardKeygen::isValidInterfaceName($interfaceName)) {
+            throw new InvalidArgumentException("Invalid upstream interface name '{$interfaceName}'.", 422);
+        }
+
+        $endpoint = trim((string)($data['endpoint'] ?? ($existing['endpoint'] ?? '')));
+        $addressCidr = trim((string)($data['address_cidr'] ?? ($existing['address_cidr'] ?? '')));
+        $peerPublicKey = trim((string)($data['peer_public_key'] ?? ($existing['peer_public_key'] ?? '')));
+
+        $rawDns = $data['dns_servers'] ?? ($existing['dns_servers'] ?? '');
+        $dnsServers = is_array($rawDns)
+            ? implode(', ', array_values(array_filter(array_map('trim', array_map('strval', $rawDns)))))
+            : trim((string)$rawDns);
+
+        $mtu = isset($data['mtu']) && is_numeric($data['mtu']) && (int)$data['mtu'] > 0
+            ? (int)$data['mtu']
+            : (int)($existing['mtu'] ?? 1420);
+        if ($mtu < 576 || $mtu > 9000) {
+            throw new InvalidArgumentException('Upstream MTU must be between 576 and 9000.', 422);
+        }
+
+        $credentialsEncrypted = (string)($existing['credentials_encrypted'] ?? '');
+        if (isset($data['secrets']) && is_array($data['secrets'])) {
+            $credentialsEncrypted = $this->encryptUpstreamSecrets($data['secrets']);
+        } elseif (isset($data['credentials_encrypted']) && is_string($data['credentials_encrypted'])) {
+            $credentialsEncrypted = trim($data['credentials_encrypted']);
+        }
+
+        $killSwitch = array_key_exists('kill_switch', $data)
+            ? (self::toBool($data['kill_switch']) ? 1 : 0)
+            : (int)($existing['kill_switch'] ?? 1);
+        $isEnabled = array_key_exists('is_enabled', $data)
+            ? (self::toBool($data['is_enabled']) ? 1 : 0)
+            : (int)($existing['is_enabled'] ?? 1);
+        $lastConnectedAt = array_key_exists('last_connected_at', $data)
+            ? ($data['last_connected_at'] !== null && trim((string)$data['last_connected_at']) !== ''
+                ? trim((string)$data['last_connected_at'])
+                : null)
+            : ($existing['last_connected_at'] ?? null);
+        $lastError = array_key_exists('last_error', $data)
+            ? substr(trim((string)$data['last_error']), 0, 1000)
+            : (string)($existing['last_error'] ?? '');
+
+        if ($existing !== null) {
+            $stmt = $this->db()->prepare(
+                'UPDATE vpn_upstreams
+                 SET slug = :slug, name = :name, provider = :provider, protocol = :protocol,
+                     region_id = :rid, region_name = :rname, interface_name = :iface,
+                     table_id = :tid, endpoint = :ep, address_cidr = :cidr,
+                     peer_public_key = :pk, dns_servers = :dns, mtu = :mtu,
+                     credentials_encrypted = :creds, kill_switch = :ks, is_enabled = :enabled,
+                     last_connected_at = :lca, last_error = :lerr, updated_at = :updated
+                 WHERE id = :id'
+            );
+            $stmt->execute([
+                ':slug' => $slug,
+                ':name' => $name,
+                ':provider' => $provider,
+                ':protocol' => $protocol,
+                ':rid' => $regionId,
+                ':rname' => $regionName,
+                ':iface' => $interfaceName,
+                ':tid' => $tableId,
+                ':ep' => $endpoint,
+                ':cidr' => $addressCidr,
+                ':pk' => $peerPublicKey,
+                ':dns' => $dnsServers,
+                ':mtu' => $mtu,
+                ':creds' => $credentialsEncrypted,
+                ':ks' => $killSwitch,
+                ':enabled' => $isEnabled,
+                ':lca' => $lastConnectedAt,
+                ':lerr' => $lastError,
+                ':updated' => $now,
+                ':id' => (int)$existing['id'],
+            ]);
+            return $this->findUpstreamById((int)$existing['id']) ?? $existing;
+        }
+
+        $stmt = $this->db()->prepare(
+            'INSERT INTO vpn_upstreams
+             (slug, name, provider, protocol, region_id, region_name, interface_name,
+              table_id, endpoint, address_cidr, peer_public_key, dns_servers, mtu,
+              credentials_encrypted, kill_switch, is_enabled, last_connected_at,
+              last_error, created_at, updated_at)
+             VALUES
+             (:slug, :name, :provider, :protocol, :rid, :rname, :iface,
+              :tid, :ep, :cidr, :pk, :dns, :mtu,
+              :creds, :ks, :enabled, :lca,
+              :lerr, :created, :updated)'
+        );
+        $stmt->execute([
+            ':slug' => $slug,
+            ':name' => $name,
+            ':provider' => $provider,
+            ':protocol' => $protocol,
+            ':rid' => $regionId,
+            ':rname' => $regionName,
+            ':iface' => $interfaceName,
+            ':tid' => $tableId,
+            ':ep' => $endpoint,
+            ':cidr' => $addressCidr,
+            ':pk' => $peerPublicKey,
+            ':dns' => $dnsServers,
+            ':mtu' => $mtu,
+            ':creds' => $credentialsEncrypted,
+            ':ks' => $killSwitch,
+            ':enabled' => $isEnabled,
+            ':lca' => $lastConnectedAt,
+            ':lerr' => $lastError,
+            ':created' => $now,
+            ':updated' => $now,
+        ]);
+
+        $newId = (int)$this->db()->lastInsertId();
+        $saved = $newId > 0 ? $this->findUpstreamById($newId) : $this->findUpstreamBySlug($slug);
+        if ($saved === null) {
+            throw new RuntimeException('Failed to reload saved upstream record.', 500);
+        }
+        return $saved;
+    }
+
+    public function deleteUpstream(int $id): bool
+    {
+        if ($id <= 0) {
+            return false;
+        }
+        $stmt = $this->db()->prepare('DELETE FROM vpn_upstreams WHERE id = :id');
+        $stmt->execute([':id' => $id]);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function updateUpstreamStatus(int $id, ?string $lastConnectedAt, string $lastError = ''): void
+    {
+        if ($id <= 0) {
+            return;
+        }
+        $stmt = $this->db()->prepare(
+            'UPDATE vpn_upstreams
+             SET last_connected_at = :lca, last_error = :lerr, updated_at = :updated
+             WHERE id = :id'
+        );
+        $stmt->execute([
+            ':lca' => $lastConnectedAt,
+            ':lerr' => substr(trim($lastError), 0, 1000),
+            ':updated' => self::utcNow(),
+            ':id' => $id,
+        ]);
+    }
+
+    // -------------------------------------------------------------------------
+    // Routing Rules CRUD (`vpn_routing_rules`)
+    // -------------------------------------------------------------------------
+
+    /**
+     * List routing rules enriched with upstream metadata (and owner username when present).
+     *
+     * Filter semantics:
+     * - `$userId === null && $includeGlobal === true`: all rules (global + every user).
+     * - `$userId === null && $includeGlobal === false`: personal rules only (`user_id IS NOT NULL`).
+     * - `$userId > 0 && $includeGlobal === true`: global rules plus rules owned by `$userId`.
+     * - `$userId > 0 && $includeGlobal === false`: only rules owned by `$userId`.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function listRoutingRules(
+        ?int $userId = null,
+        bool $includeGlobal = true,
+        bool $onlyEnabled = false
+    ): array {
+        $sql = 'SELECT r.id, r.upstream_id, r.user_id, r.name, r.preset_slug,
+                       r.domains, r.cidrs, r.is_enabled, r.created_at, r.updated_at,
+                       u.name AS upstream_name, u.slug AS upstream_slug,
+                       u.provider AS upstream_provider, u.is_enabled AS upstream_enabled,
+                       usr.username AS owner_username, usr.display_name AS owner_display_name
+                FROM vpn_routing_rules r
+                LEFT JOIN vpn_upstreams u ON u.id = r.upstream_id
+                LEFT JOIN users usr ON usr.id = r.user_id';
+
+        $where = [];
+        $params = [];
+
+        if ($userId !== null && $userId > 0) {
+            if ($includeGlobal) {
+                $where[] = '(r.user_id IS NULL OR r.user_id = :uid)';
+            } else {
+                $where[] = 'r.user_id = :uid';
+            }
+            $params[':uid'] = $userId;
+        } elseif (!$includeGlobal) {
+            $where[] = 'r.user_id IS NOT NULL';
+        }
+
+        if ($onlyEnabled) {
+            $where[] = 'r.is_enabled = 1';
+        }
+
+        if ($where !== []) {
+            $sql .= ' WHERE ' . implode(' AND ', $where);
+        }
+        $sql .= ' ORDER BY CASE WHEN r.user_id IS NULL THEN 0 ELSE 1 END, r.id ASC';
+
+        $stmt = $this->db()->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        return array_map([self::class, 'normalizeRoutingRuleRow'], $rows);
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function findRoutingRuleById(int $id): ?array
+    {
+        if ($id <= 0) {
+            return null;
+        }
+        $stmt = $this->db()->prepare(
+            'SELECT r.id, r.upstream_id, r.user_id, r.name, r.preset_slug,
+                    r.domains, r.cidrs, r.is_enabled, r.created_at, r.updated_at,
+                    u.name AS upstream_name, u.slug AS upstream_slug,
+                    u.provider AS upstream_provider, u.is_enabled AS upstream_enabled,
+                    usr.username AS owner_username, usr.display_name AS owner_display_name
+             FROM vpn_routing_rules r
+             LEFT JOIN vpn_upstreams u ON u.id = r.upstream_id
+             LEFT JOIN users usr ON usr.id = r.user_id
+             WHERE r.id = :id LIMIT 1'
+        );
+        $stmt->execute([':id' => $id]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return is_array($row) ? self::normalizeRoutingRuleRow($row) : null;
+    }
+
+    /**
+     * Create or update a routing rule row.
+     *
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    public function saveRoutingRule(array $data): array
+    {
+        $now = self::utcNow();
+        $id = isset($data['id']) && is_numeric($data['id']) ? (int)$data['id'] : 0;
+        $existing = $id > 0 ? $this->findRoutingRuleById($id) : null;
+
+        $upstreamId = isset($data['upstream_id']) && is_numeric($data['upstream_id'])
+            ? (int)$data['upstream_id']
+            : (int)($existing['upstream_id'] ?? 0);
+        if ($upstreamId <= 0) {
+            throw new InvalidArgumentException('A valid upstream_id is required for a routing rule.', 422);
+        }
+
+        if (array_key_exists('user_id', $data)) {
+            $rawUid = $data['user_id'];
+            $userId = ($rawUid !== null && $rawUid !== '' && is_numeric($rawUid) && (int)$rawUid > 0)
+                ? (int)$rawUid
+                : null;
+        } else {
+            $userId = $existing['user_id'] ?? null;
+        }
+
+        $name = trim((string)($data['name'] ?? ($existing['name'] ?? '')));
+        if ($name === '') {
+            throw new InvalidArgumentException('Routing rule name is required.', 422);
+        }
+        $name = substr($name, 0, 160);
+
+        $presetSlug = trim((string)($data['preset_slug'] ?? ($existing['preset_slug'] ?? '')));
+
+        $domainsList = array_key_exists('domains', $data)
+            ? (is_array($data['domains']) ? array_values(array_map('strval', $data['domains'])) : self::decodeRuleList((string)$data['domains']))
+            : (is_array($existing['domains'] ?? null) ? $existing['domains'] : []);
+        $cidrsList = array_key_exists('cidrs', $data)
+            ? (is_array($data['cidrs']) ? array_values(array_map('strval', $data['cidrs'])) : self::decodeRuleList((string)$data['cidrs']))
+            : (is_array($existing['cidrs'] ?? null) ? $existing['cidrs'] : []);
+
+        $domainsJson = \json_encode(array_values($domainsList), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $cidrsJson = \json_encode(array_values($cidrsList), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+
+        $isEnabled = array_key_exists('is_enabled', $data)
+            ? (self::toBool($data['is_enabled']) ? 1 : 0)
+            : (int)($existing['is_enabled'] ?? 1);
+
+        if ($existing !== null) {
+            $stmt = $this->db()->prepare(
+                'UPDATE vpn_routing_rules
+                 SET upstream_id = :uid_up, user_id = :user_id, name = :name,
+                     preset_slug = :preset, domains = :domains, cidrs = :cidrs,
+                     is_enabled = :enabled, updated_at = :updated
+                 WHERE id = :id'
+            );
+            $stmt->execute([
+                ':uid_up' => $upstreamId,
+                ':user_id' => $userId,
+                ':name' => $name,
+                ':preset' => $presetSlug,
+                ':domains' => $domainsJson,
+                ':cidrs' => $cidrsJson,
+                ':enabled' => $isEnabled,
+                ':updated' => $now,
+                ':id' => (int)$existing['id'],
+            ]);
+            return $this->findRoutingRuleById((int)$existing['id']) ?? $existing;
+        }
+
+        $stmt = $this->db()->prepare(
+            'INSERT INTO vpn_routing_rules
+             (upstream_id, user_id, name, preset_slug, domains, cidrs, is_enabled, created_at, updated_at)
+             VALUES
+             (:uid_up, :user_id, :name, :preset, :domains, :cidrs, :enabled, :created, :updated)'
+        );
+        $stmt->execute([
+            ':uid_up' => $upstreamId,
+            ':user_id' => $userId,
+            ':name' => $name,
+            ':preset' => $presetSlug,
+            ':domains' => $domainsJson,
+            ':cidrs' => $cidrsJson,
+            ':enabled' => $isEnabled,
+            ':created' => $now,
+            ':updated' => $now,
+        ]);
+
+        $newId = (int)$this->db()->lastInsertId();
+        $saved = $newId > 0 ? $this->findRoutingRuleById($newId) : null;
+        if ($saved === null) {
+            throw new RuntimeException('Failed to reload saved routing rule.', 500);
+        }
+        return $saved;
+    }
+
+    public function deleteRoutingRule(int $id): bool
+    {
+        if ($id <= 0) {
+            return false;
+        }
+        $stmt = $this->db()->prepare('DELETE FROM vpn_routing_rules WHERE id = :id');
+        $stmt->execute([':id' => $id]);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function deleteRoutingRulesByUpstream(int $upstreamId): int
+    {
+        if ($upstreamId <= 0) {
+            return 0;
+        }
+        $stmt = $this->db()->prepare('DELETE FROM vpn_routing_rules WHERE upstream_id = :uid');
+        $stmt->execute([':uid' => $upstreamId]);
+        return $stmt->rowCount();
+    }
+
+    public function hasAnyUserRoutingRules(): bool
+    {
+        try {
+            $stmt = $this->db()->prepare('SELECT 1 FROM vpn_routing_rules WHERE user_id IS NOT NULL LIMIT 1');
+            $stmt->execute();
+            return $stmt->fetchColumn() !== false;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function generateUniqueUpstreamSlug(string $name): string
+    {
+        $base = self::slugify($name, 40);
+        if ($base === '' || preg_match('/^[a-z0-9]/', $base) !== 1) {
+            $base = 'upstream';
+        }
+        $candidate = $base;
+        $suffix = 2;
+        while ($this->findUpstreamBySlug($candidate) !== null) {
+            $tag = '-' . $suffix;
+            $candidate = substr($base, 0, 48 - strlen($tag)) . $tag;
+            $suffix++;
+            if ($suffix > 999) {
+                throw new RuntimeException('Unable to allocate a unique upstream slug.', 500);
+            }
+        }
+        return $candidate;
     }
 
     // -------------------------------------------------------------------------
@@ -935,6 +1553,16 @@ final class VpnRepository
      */
     public function userHasAnyVpnPrivilege(int $userId): bool
     {
+        return $this->userHasVpnPrivilege($userId, ['vpn_split', 'vpn_full', 'vpn_admin']);
+    }
+
+    /**
+     * Check whether an active user holds any of the supplied VPN privilege slugs (or is a Core admin).
+     *
+     * @param list<string> $privSlugs
+     */
+    public function userHasVpnPrivilege(int $userId, array $privSlugs): bool
+    {
         $user = $this->findUserById($userId);
         if ($user === null || empty($user['is_active'])) {
             return false;
@@ -943,14 +1571,21 @@ final class VpnRepository
             return true;
         }
 
+        $allowed = ['vpn_split', 'vpn_full', 'vpn_admin'];
+        $cleanSlugs = array_values(array_intersect($allowed, $privSlugs));
+        if ($cleanSlugs === []) {
+            return false;
+        }
+
+        $quoted = implode(', ', array_map(static fn (string $s): string => "'" . $s . "'", $cleanSlugs));
         $sql = "SELECT 1 FROM user_privileges up
                 INNER JOIN privileges p ON p.id = up.privilege_id
-                WHERE up.user_id = :u1 AND p.slug IN ('vpn_split', 'vpn_full', 'vpn_admin')
+                WHERE up.user_id = :u1 AND p.slug IN ({$quoted})
                 UNION
                 SELECT 1 FROM user_privilege_groups upg
                 INNER JOIN privilege_group_items pgi ON pgi.group_id = upg.group_id
                 INNER JOIN privileges p2 ON p2.id = pgi.privilege_id
-                WHERE upg.user_id = :u2 AND p2.slug IN ('vpn_split', 'vpn_full', 'vpn_admin')
+                WHERE upg.user_id = :u2 AND p2.slug IN ({$quoted})
                 LIMIT 1";
         $stmt = $this->db()->prepare($sql);
         $stmt->execute([':u1' => $userId, ':u2' => $userId]);
@@ -1041,6 +1676,95 @@ final class VpnRepository
             $out['owner_email'] = $row['owner_email'] !== null ? (string)$row['owner_email'] : null;
         }
         return $out;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private static function normalizeUpstreamRow(array $row): array
+    {
+        return [
+            'id' => (int)($row['id'] ?? 0),
+            'slug' => (string)($row['slug'] ?? ''),
+            'name' => (string)($row['name'] ?? ''),
+            'provider' => (string)($row['provider'] ?? 'custom'),
+            'protocol' => (string)($row['protocol'] ?? 'wireguard'),
+            'region_id' => (string)($row['region_id'] ?? ''),
+            'region_name' => (string)($row['region_name'] ?? ''),
+            'interface_name' => (string)($row['interface_name'] ?? ''),
+            'table_id' => (int)($row['table_id'] ?? 201),
+            'endpoint' => (string)($row['endpoint'] ?? ''),
+            'address_cidr' => (string)($row['address_cidr'] ?? ''),
+            'peer_public_key' => (string)($row['peer_public_key'] ?? ''),
+            'dns_servers' => (string)($row['dns_servers'] ?? ''),
+            'mtu' => (int)($row['mtu'] ?? 1420),
+            'credentials_encrypted' => (string)($row['credentials_encrypted'] ?? ''),
+            'kill_switch' => !empty($row['kill_switch']) ? 1 : 0,
+            'is_enabled' => !empty($row['is_enabled']) ? 1 : 0,
+            'last_connected_at' => isset($row['last_connected_at']) && $row['last_connected_at'] !== null
+                ? (string)$row['last_connected_at']
+                : null,
+            'last_error' => (string)($row['last_error'] ?? ''),
+            'created_at' => (string)($row['created_at'] ?? ''),
+            'updated_at' => (string)($row['updated_at'] ?? ''),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private static function normalizeRoutingRuleRow(array $row): array
+    {
+        $userId = isset($row['user_id']) && $row['user_id'] !== null && (int)$row['user_id'] > 0
+            ? (int)$row['user_id']
+            : null;
+        $out = [
+            'id' => (int)($row['id'] ?? 0),
+            'upstream_id' => (int)($row['upstream_id'] ?? 0),
+            'upstream_name' => (string)($row['upstream_name'] ?? ''),
+            'upstream_slug' => (string)($row['upstream_slug'] ?? ''),
+            'upstream_provider' => (string)($row['upstream_provider'] ?? ''),
+            'upstream_enabled' => !empty($row['upstream_enabled']) ? 1 : 0,
+            'user_id' => $userId,
+            'scope' => $userId === null ? 'global' : 'user',
+            'name' => (string)($row['name'] ?? ''),
+            'preset_slug' => (string)($row['preset_slug'] ?? ''),
+            'domains' => self::decodeRuleList((string)($row['domains'] ?? '')),
+            'cidrs' => self::decodeRuleList((string)($row['cidrs'] ?? '')),
+            'is_enabled' => !empty($row['is_enabled']) ? 1 : 0,
+            'created_at' => (string)($row['created_at'] ?? ''),
+            'updated_at' => (string)($row['updated_at'] ?? ''),
+        ];
+        if (array_key_exists('owner_username', $row)) {
+            $out['owner_username'] = $row['owner_username'] !== null ? (string)$row['owner_username'] : null;
+            $out['owner_display_name'] = $row['owner_display_name'] !== null ? (string)$row['owner_display_name'] : null;
+        }
+        return $out;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function decodeRuleList(string $raw): array
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            return [];
+        }
+        if (str_starts_with($trimmed, '[')) {
+            try {
+                $decoded = \json_decode($trimmed, true, 16, JSON_THROW_ON_ERROR);
+                if (is_array($decoded)) {
+                    return array_values(array_filter(array_map('trim', array_map('strval', $decoded))));
+                }
+            } catch (\JsonException) {
+                // Fall back to newline/comma splitting below.
+            }
+        }
+        $parts = preg_split('/[\s,;]+/', $trimmed) ?: [];
+        return array_values(array_filter(array_map('trim', $parts)));
     }
 
     public static function stripCidrMask(string $ipOrCidr): string

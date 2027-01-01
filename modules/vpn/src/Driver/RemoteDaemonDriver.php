@@ -115,6 +115,29 @@ final class RemoteDaemonDriver implements VpnDriverInterface
         ]);
     }
 
+    public function listUpstreams(): array
+    {
+        return $this->request('GET', '/v1/upstreams');
+    }
+
+    public function upsertUpstream(array $payload): array
+    {
+        $body = LocalDaemonDriver::normalizeUpsertUpstreamPayload($payload);
+        return $this->request('POST', '/v1/upstreams', $body);
+    }
+
+    public function removeUpstream(string $slug): array
+    {
+        return $this->request('POST', '/v1/upstreams/remove', ['slug' => $slug]);
+    }
+
+    public function syncRoutingRules(array $rules): array
+    {
+        return $this->request('POST', '/v1/routing/sync', [
+            'rules' => array_values($rules),
+        ]);
+    }
+
     /**
      * Validates an `https://` daemon URL strictly to block SSRF schemes, userinfo, and parser differentials.
      *

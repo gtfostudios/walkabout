@@ -430,6 +430,204 @@ final class MultiGatewayCoordinator
     }
 
     /**
+     * Queries `/v1/upstreams` on every enabled gateway and merges live status per upstream slug.
+     *
+     * @return array{
+     *     ok: bool,
+     *     all_ok: bool,
+     *     upstreams: list<array<string, mixed>>,
+     *     upstreams_by_slug: array<string, array<string, mixed>>,
+     *     gateways: array<string, array<string, mixed>>,
+     *     warnings: list<string>
+     * }
+     */
+    public function listUpstreams(): array
+    {
+        $mergedUpstreams = [];
+        $gatewayResults = [];
+        $warnings = [];
+        $successCount = 0;
+
+        foreach ($this->gateways as $gw) {
+            $gwSlug = self::gatewaySlug($gw);
+            $startNs = hrtime(true);
+
+            try {
+                $resp = $this->driverFor($gw)->listUpstreams();
+                $latencyMs = (int)round((hrtime(true) - $startNs) / 1_000_000);
+                $successCount++;
+
+                $gwUpstreams = is_array($resp['upstreams'] ?? null) ? $resp['upstreams'] : [];
+                $routingMeta = is_array($resp['routing'] ?? null) ? $resp['routing'] : null;
+
+                $gatewayResults[$gwSlug] = [
+                    'ok' => true,
+                    'slug' => $gwSlug,
+                    'name' => (string)($gw['name'] ?? $gwSlug),
+                    'role' => (string)($gw['role'] ?? 'secondary'),
+                    'latency_ms' => $latencyMs,
+                    'upstream_count' => count($gwUpstreams),
+                    'routing' => $routingMeta,
+                ];
+
+                foreach ($gwUpstreams as $u) {
+                    if (!is_array($u) || empty($u['slug'])) {
+                        continue;
+                    }
+                    $uSlug = (string)$u['slug'];
+                    $online = (bool)($u['online'] ?? false);
+                    $running = (bool)($u['running'] ?? false);
+                    $handshake = (int)($u['latest_handshake'] ?? 0);
+                    $rx = (int)($u['rx_bytes'] ?? 0);
+                    $tx = (int)($u['tx_bytes'] ?? 0);
+
+                    if (!isset($mergedUpstreams[$uSlug])) {
+                        $mergedUpstreams[$uSlug] = [
+                            'slug' => $uSlug,
+                            'interface' => (string)($u['interface'] ?? ''),
+                            'table_id' => (int)($u['table_id'] ?? 0),
+                            'fwmark' => (int)($u['fwmark'] ?? 0),
+                            'enabled' => (bool)($u['enabled'] ?? false),
+                            'kill_switch' => (bool)($u['kill_switch'] ?? true),
+                            'endpoint' => (string)($u['endpoint'] ?? ''),
+                            'peer_public_key' => (string)($u['peer_public_key'] ?? ''),
+                            'address_cidr' => (string)($u['address_cidr'] ?? ''),
+                            'dns_servers' => is_array($u['dns_servers'] ?? null) ? array_values($u['dns_servers']) : [],
+                            'running' => $running,
+                            'online' => $online,
+                            'latest_handshake' => $handshake,
+                            'rx_bytes' => $rx,
+                            'tx_bytes' => $tx,
+                            'gateways' => [],
+                        ];
+                    } else {
+                        $mergedUpstreams[$uSlug]['running'] = $mergedUpstreams[$uSlug]['running'] || $running;
+                        $mergedUpstreams[$uSlug]['online'] = $mergedUpstreams[$uSlug]['online'] || $online;
+                        $mergedUpstreams[$uSlug]['rx_bytes'] += $rx;
+                        $mergedUpstreams[$uSlug]['tx_bytes'] += $tx;
+                        if ($handshake > $mergedUpstreams[$uSlug]['latest_handshake']) {
+                            $mergedUpstreams[$uSlug]['latest_handshake'] = $handshake;
+                        }
+                    }
+
+                    $mergedUpstreams[$uSlug]['gateways'][$gwSlug] = [
+                        'running' => $running,
+                        'online' => $online,
+                        'latest_handshake' => $handshake,
+                        'rx_bytes' => $rx,
+                        'tx_bytes' => $tx,
+                    ];
+                }
+            } catch (Throwable $e) {
+                $latencyMs = (int)round((hrtime(true) - $startNs) / 1_000_000);
+                $warnings[] = "Gateway '{$gwSlug}' upstream status failed: " . $e->getMessage();
+                $gatewayResults[$gwSlug] = [
+                    'ok' => false,
+                    'slug' => $gwSlug,
+                    'name' => (string)($gw['name'] ?? $gwSlug),
+                    'role' => (string)($gw['role'] ?? 'secondary'),
+                    'latency_ms' => $latencyMs,
+                    'error' => $e->getMessage(),
+                ];
+            }
+        }
+
+        return [
+            'ok' => $successCount > 0,
+            'all_ok' => count($this->gateways) > 0 && $successCount === count($this->gateways),
+            'upstreams' => array_values($mergedUpstreams),
+            'upstreams_by_slug' => $mergedUpstreams,
+            'gateways' => $gatewayResults,
+            'warnings' => $warnings,
+        ];
+    }
+
+    /**
+     * Fans out `upsertUpstream` across all enabled gateways.
+     *
+     * @param array<string, mixed> $payload
+     * @return array{ok: bool, all_ok: bool, results: array<string, array<string, mixed>>, warnings: list<string>}
+     */
+    public function upsertUpstream(array $payload): array
+    {
+        return $this->fanOutMutation(
+            static fn (VpnDriverInterface $driver): array => $driver->upsertUpstream($payload)
+        );
+    }
+
+    /**
+     * Fans out `removeUpstream` across all enabled gateways.
+     *
+     * @return array{ok: bool, all_ok: bool, results: array<string, array<string, mixed>>, warnings: list<string>}
+     */
+    public function removeUpstream(string $slug): array
+    {
+        return $this->fanOutMutation(
+            static fn (VpnDriverInterface $driver): array => $driver->removeUpstream($slug)
+        );
+    }
+
+    /**
+     * Fans out `syncRoutingRules` across all enabled gateways, mapping each rule's `source_ips`
+     * onto each gateway's configured WireGuard subnet CIDR.
+     *
+     * @param list<array<string, mixed>> $rules
+     * @return array{ok: bool, all_ok: bool, results: array<string, array<string, mixed>>, warnings: list<string>}
+     */
+    public function syncRoutingRules(array $rules): array
+    {
+        return $this->fanOutMutation(function (VpnDriverInterface $driver, array $gw) use ($rules): array {
+            $mappedRules = [];
+            foreach ($rules as $rule) {
+                $mappedRules[] = $this->mapRoutingRuleForGateway($rule, $gw);
+            }
+            return $driver->syncRoutingRules($mappedRules);
+        });
+    }
+
+    /**
+     * Maps per-user peer `source_ips` in a routing rule onto `$gateway['subnet_cidr']`.
+     *
+     * @param array<string, mixed> $rule
+     * @param array<string, mixed> $gateway
+     * @return array<string, mixed>
+     */
+    private function mapRoutingRuleForGateway(array $rule, array $gateway): array
+    {
+        $sourceIps = is_array($rule['source_ips'] ?? null) ? $rule['source_ips'] : [];
+        if ($sourceIps === []) {
+            return $rule;
+        }
+
+        $targetSubnet = trim((string)($gateway['subnet_cidr'] ?? ''));
+        if ($targetSubnet === '' || !WireGuardKeygen::isValidCidr($targetSubnet)) {
+            return $rule;
+        }
+
+        $targetIsV4 = !str_contains($targetSubnet, ':');
+        $mapped = [];
+        foreach ($sourceIps as $entry) {
+            $raw = trim((string)$entry);
+            if ($raw === '') {
+                continue;
+            }
+            $hasSuffix = str_contains($raw, '/');
+            [$ip, $suffix] = $hasSuffix ? explode('/', $raw, 2) : [$raw, ''];
+            $isV4 = !str_contains($ip, ':');
+            if ($isV4 === $targetIsV4 && (!$hasSuffix || ($targetIsV4 && $suffix === '32') || (!$targetIsV4 && $suffix === '128'))) {
+                $newIp = WireGuardKeygen::mapIpToSubnet($ip, $targetSubnet);
+                $mapped[] = $hasSuffix ? ($newIp . '/' . $suffix) : $newIp;
+            } else {
+                $mapped[] = $raw;
+            }
+        }
+
+        $copy = $rule;
+        $copy['source_ips'] = $mapped;
+        return $copy;
+    }
+
+    /**
      * Maps host CIDRs (`/32` IPv4 or `/128` IPv6) inside `$payload['allowed_ips']` onto `$gateway['subnet_cidr']`.
      *
      * @param array<string, mixed> $payload

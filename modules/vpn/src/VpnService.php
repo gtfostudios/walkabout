@@ -28,13 +28,24 @@ final class VpnService
     /** @var (Closure(array<string, mixed>, string): VpnDriverInterface)|null */
     private ?Closure $driverFactory;
 
+    private ?PiaClient $piaClient;
+
     /**
      * @param (Closure(array<string, mixed>, string): VpnDriverInterface)|null $driverFactory
      */
-    public function __construct(?VpnRepository $repo = null, ?Closure $driverFactory = null)
-    {
+    public function __construct(
+        ?VpnRepository $repo = null,
+        ?Closure $driverFactory = null,
+        ?PiaClient $piaClient = null
+    ) {
         $this->repo = $repo ?? new VpnRepository();
         $this->driverFactory = $driverFactory;
+        $this->piaClient = $piaClient;
+    }
+
+    private function piaClient(): PiaClient
+    {
+        return $this->piaClient ??= new PiaClient();
     }
 
     public function repository(): VpnRepository
@@ -330,6 +341,8 @@ final class VpnService
             'public_key' => $publicKey,
         ]);
 
+        $warnings = array_values(array_merge($warnings, $this->syncRoutingRulesIfNeeded()));
+
         return [
             'peer' => $peer,
             'config_primary' => $rendered['config_primary'],
@@ -459,6 +472,8 @@ final class VpnService
             'old_public_key' => $oldPublicKey,
         ]);
 
+        $warnings = array_values(array_merge($warnings, $this->syncRoutingRulesIfNeeded()));
+
         return [
             'peer' => $updated,
             'config_primary' => $rendered['config_primary'],
@@ -497,6 +512,8 @@ final class VpnService
             'public_key' => $updated['public_key'],
         ]);
 
+        $warnings = array_values(array_merge($warnings, $this->syncRoutingRulesIfNeeded()));
+
         return ['peer' => $updated, 'gateway_warnings' => $warnings];
     }
 
@@ -528,6 +545,8 @@ final class VpnService
             'public_key' => $updated['public_key'],
         ]);
 
+        $warnings = array_values(array_merge($warnings, $this->syncRoutingRulesIfNeeded()));
+
         return ['peer' => $updated, 'gateway_warnings' => $warnings];
     }
 
@@ -554,6 +573,8 @@ final class VpnService
             'user_id' => $peer['user_id'],
             'public_key' => $peer['public_key'],
         ]);
+
+        $warnings = array_values(array_merge($warnings, $this->syncRoutingRulesIfNeeded()));
 
         return ['deleted' => $deleted, 'gateway_warnings' => $warnings];
     }
@@ -589,6 +610,8 @@ final class VpnService
             'user_id' => $userId,
             'public_key' => $updated['public_key'],
         ]);
+
+        $this->syncRoutingRulesIfNeeded();
 
         return $updated;
     }
@@ -656,6 +679,7 @@ final class VpnService
                 'user_id' => $userId,
                 'affected' => $affected,
             ]);
+            $warnings = array_merge($warnings, $this->syncRoutingRulesIfNeeded());
         }
 
         return ['affected' => $affected, 'warnings' => array_values($warnings)];
@@ -1217,6 +1241,969 @@ final class VpnService
             'peer_details' => $details,
             'warnings' => $warnings,
         ];
+    }
+
+    // -------------------------------------------------------------------------
+    // Upstream VPN Providers & Policy-Based Smart Routing
+    // -------------------------------------------------------------------------
+
+    /**
+     * @return array<string, array{
+     *     slug: string,
+     *     name: string,
+     *     auth_mode: string,
+     *     description: string,
+     *     docs_hint: string
+     * }>
+     */
+    public function getProviderCatalog(): array
+    {
+        return UpstreamProviderCatalog::providers();
+    }
+
+    /**
+     * @return array<string, array{
+     *     slug: string,
+     *     name: string,
+     *     category: string,
+     *     description: string,
+     *     domains: list<string>,
+     *     cidrs: list<string>
+     * }>
+     */
+    public function getServicePresets(): array
+    {
+        return UpstreamProviderCatalog::servicePresets();
+    }
+
+    /**
+     * List all configured upstream VPN tunnels sanitized for views/APIs and enriched
+     * with live daemon status (degrades gracefully when gateways are offline).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function listUpstreamsWithStatus(): array
+    {
+        $rows = $this->repo->listUpstreams(false);
+        $liveBySlug = [];
+
+        if ($rows !== []) {
+            $gateways = $this->repo->listGateways(true);
+            if ($gateways !== []) {
+                try {
+                    $live = $this->buildCoordinator($gateways)->listUpstreams();
+                    $liveBySlug = is_array($live['upstreams_by_slug'] ?? null) ? $live['upstreams_by_slug'] : [];
+                } catch (\Throwable) {
+                    // Degrade gracefully when gateways are unreachable or older than v0.3.
+                }
+            }
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $sanitized = VpnRepository::sanitizeUpstream($row);
+            $slug = (string)$sanitized['slug'];
+            $liveStatus = is_array($liveBySlug[$slug] ?? null) ? $liveBySlug[$slug] : null;
+
+            $sanitized['online'] = is_array($liveStatus) ? !empty($liveStatus['online']) : false;
+            $sanitized['running'] = is_array($liveStatus) ? !empty($liveStatus['running']) : false;
+            $sanitized['rx_bytes'] = is_array($liveStatus) ? (int)($liveStatus['rx_bytes'] ?? 0) : 0;
+            $sanitized['tx_bytes'] = is_array($liveStatus) ? (int)($liveStatus['tx_bytes'] ?? 0) : 0;
+            $sanitized['latest_handshake'] = is_array($liveStatus) ? (int)($liveStatus['latest_handshake'] ?? 0) : 0;
+            $sanitized['gateways'] = is_array($liveStatus) && is_array($liveStatus['gateways'] ?? null)
+                ? $liveStatus['gateways']
+                : [];
+            $out[] = $sanitized;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Fetch WireGuard-capable PIA regions, caching the JSON payload in `vpn_settings`
+     * (`pia_regions_cache`) for 1 hour unless `$forceRefresh` is true.
+     *
+     * @return list<array{
+     *     id: string,
+     *     name: string,
+     *     country: string,
+     *     wg_ip: string,
+     *     wg_cn: string,
+     *     meta_ip: string,
+     *     meta_cn: string
+     * }>
+     */
+    public function fetchPiaRegions(bool $forceRefresh = false): array
+    {
+        if (!$forceRefresh) {
+            $cachedRaw = $this->repo->getSetting('pia_regions_cache', '');
+            if ($cachedRaw !== '') {
+                try {
+                    $cached = \json_decode($cachedRaw, true, 32, JSON_THROW_ON_ERROR);
+                    if (
+                        is_array($cached)
+                        && isset($cached['fetched_at'], $cached['regions'])
+                        && is_int($cached['fetched_at'])
+                        && is_array($cached['regions'])
+                        && $cached['regions'] !== []
+                        && (time() - $cached['fetched_at']) < 3600
+                    ) {
+                        return array_values($cached['regions']);
+                    }
+                } catch (\JsonException) {
+                    // Corrupt cache entry: refresh below.
+                }
+            }
+        }
+
+        $regions = $this->piaClient()->fetchRegions();
+        $cachePayload = \json_encode([
+            'fetched_at' => time(),
+            'regions' => $regions,
+        ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $this->repo->setSetting('pia_regions_cache', $cachePayload);
+
+        return $regions;
+    }
+
+    /**
+     * Create or update an upstream VPN provider (PIA native API, WireGuard `.conf` paste,
+     * or manual WireGuard fields), persist encrypted credentials, push to enabled gateways,
+     * and re-sync policy-based routing rules.
+     *
+     * @param array<string, mixed> $input
+     * @return array{
+     *     upstream: array<string, mixed>,
+     *     sync: array<string, mixed>,
+     *     routing_sync: array<string, mixed>
+     * }
+     */
+    public function saveUpstream(array $input): array
+    {
+        // 1. Locate existing upstream (when editing) and validate provider & metadata
+        $id = isset($input['id']) && is_numeric($input['id']) ? (int)$input['id'] : 0;
+        $rawSlug = strtolower(trim((string)($input['slug'] ?? '')));
+        $existing = null;
+        if ($id > 0) {
+            $existing = $this->repo->findUpstreamById($id);
+            if ($existing === null) {
+                throw new RuntimeException('Upstream VPN provider not found.', 404);
+            }
+        } elseif ($rawSlug !== '') {
+            $existing = $this->repo->findUpstreamBySlug($rawSlug);
+        }
+
+        $provider = strtolower(trim((string)($input['provider'] ?? ($existing['provider'] ?? 'custom'))));
+        if (!UpstreamProviderCatalog::isValidProvider($provider)) {
+            throw new InvalidArgumentException("Unsupported upstream VPN provider '{$provider}'.", 422);
+        }
+
+        $name = trim((string)($input['name'] ?? ($existing['name'] ?? '')));
+        if ($name === '' || strlen($name) > 160) {
+            throw new InvalidArgumentException('Upstream name is required and must be 160 characters or fewer.', 422);
+        }
+
+        $tableId = isset($input['table_id']) && is_numeric($input['table_id']) && (int)$input['table_id'] > 0
+            ? (int)$input['table_id']
+            : ($existing !== null ? (int)$existing['table_id'] : $this->repo->allocateTableId());
+        if ($tableId < 200 || $tableId > 250) {
+            throw new InvalidArgumentException('Upstream routing table_id must be between 200 and 250.', 422);
+        }
+
+        $interfaceName = trim((string)($input['interface_name'] ?? ($existing['interface_name'] ?? '')));
+        if ($interfaceName === '') {
+            $interfaceName = 'wgu' . $tableId;
+        }
+        if (!WireGuardKeygen::isValidInterfaceName($interfaceName)) {
+            throw new InvalidArgumentException("Invalid upstream WireGuard interface name '{$interfaceName}'.", 422);
+        }
+        foreach ($this->repo->listGateways(false) as $gw) {
+            if (strcasecmp((string)($gw['interface_name'] ?? ''), $interfaceName) === 0) {
+                throw new InvalidArgumentException(
+                    "Upstream interface '{$interfaceName}' conflicts with primary gateway interface.",
+                    422
+                );
+            }
+        }
+
+        $existingSecrets = $existing !== null
+            ? $this->repo->decryptUpstreamSecrets((string)($existing['credentials_encrypted'] ?? ''))
+            : [];
+
+        $regionId = trim((string)($input['region_id'] ?? ($existing['region_id'] ?? '')));
+        $regionName = trim((string)($input['region_name'] ?? ($existing['region_name'] ?? '')));
+        $endpoint = trim((string)($input['endpoint'] ?? ($existing['endpoint'] ?? '')));
+        $addressCidr = trim((string)($input['address_cidr'] ?? ($existing['address_cidr'] ?? '')));
+        $peerPublicKey = trim((string)($input['peer_public_key'] ?? ($existing['peer_public_key'] ?? '')));
+        $dnsList = array_key_exists('dns_servers', $input)
+            ? UpstreamProviderCatalog::parseDnsServersList($input['dns_servers'])
+            : UpstreamProviderCatalog::parseDnsServersList((string)($existing['dns_servers'] ?? ''));
+        $mtu = isset($input['mtu']) && is_numeric($input['mtu']) && (int)$input['mtu'] > 0
+            ? (int)$input['mtu']
+            : (int)($existing['mtu'] ?? 1420);
+        $keepalive = isset($input['persistent_keepalive']) && $input['persistent_keepalive'] !== '' && $input['persistent_keepalive'] !== null
+            ? (int)$input['persistent_keepalive']
+            : (isset($existingSecrets['persistent_keepalive']) ? (int)$existingSecrets['persistent_keepalive'] : 25);
+
+        $secrets = $existingSecrets;
+
+        // 2. Resolve WireGuard config & secrets based on provider mode (PIA API vs .conf paste vs manual)
+        if ($provider === 'pia') {
+            $piaUser = trim((string)($input['pia_username'] ?? ''));
+            if ($piaUser === '') {
+                $piaUser = trim((string)($existingSecrets['pia_username'] ?? ''));
+            }
+            $piaPass = (string)($input['pia_password'] ?? '');
+            if ($piaPass === '') {
+                $piaPass = (string)($existingSecrets['pia_password'] ?? '');
+            }
+
+            $needsProvision = $existing === null
+                || ($existing['provider'] ?? '') !== 'pia'
+                || trim((string)($input['pia_username'] ?? '')) !== ''
+                || (string)($input['pia_password'] ?? '') !== ''
+                || ($regionId !== '' && strcasecmp($regionId, (string)($existing['region_id'] ?? '')) !== 0)
+                || empty($existingSecrets['private_key']);
+
+            if ($needsProvision) {
+                if ($piaUser === '' || $piaPass === '' || $regionId === '') {
+                    throw new InvalidArgumentException(
+                        'PIA provisioning requires pia_username, pia_password, and region_id.',
+                        422
+                    );
+                }
+                $cachedRegions = null;
+                try {
+                    $cachedRegions = $this->fetchPiaRegions(false);
+                } catch (\Throwable) {
+                    $cachedRegions = null;
+                }
+                $prov = $this->piaClient()->provision($piaUser, $piaPass, $regionId, $cachedRegions);
+                $endpoint = $prov['endpoint'];
+                $addressCidr = $prov['address_cidr'];
+                $peerPublicKey = $prov['peer_public_key'];
+                $dnsList = $prov['dns_servers'];
+                $regionId = $prov['region_id'];
+                $regionName = $regionName !== '' ? $regionName : $prov['region_name'];
+
+                $secrets = [
+                    'private_key' => $prov['private_key'],
+                    'preshared_key' => null,
+                    'persistent_keepalive' => $keepalive,
+                    'pia_username' => $piaUser,
+                    'pia_password' => $piaPass,
+                    'pia_token' => $prov['token'],
+                    'pia_token_expires_at' => $prov['token_expires_at'],
+                    'pia_server_cn' => $prov['server_cn'],
+                    'pia_wg_ip' => $prov['wg_ip'],
+                ];
+            }
+        } elseif (isset($input['wg_config']) && is_string($input['wg_config']) && trim($input['wg_config']) !== '') {
+            $parsed = UpstreamProviderCatalog::parseWireGuardConfig($input['wg_config']);
+            $endpoint = $parsed['endpoint'];
+            $addressCidr = $parsed['address_cidr'];
+            $peerPublicKey = $parsed['peer_public_key'];
+            $dnsList = $parsed['dns_servers'];
+            $mtu = $parsed['mtu'];
+            $keepalive = $parsed['persistent_keepalive'] ?? 25;
+
+            $secrets = [
+                'private_key' => $parsed['private_key'],
+                'preshared_key' => $parsed['preshared_key'],
+                'persistent_keepalive' => $keepalive,
+            ];
+        } else {
+            $privateKey = trim((string)($input['private_key'] ?? ''));
+            if ($privateKey === '') {
+                $privateKey = trim((string)($existingSecrets['private_key'] ?? ''));
+            }
+            if (!WireGuardKeygen::isValidKey($privateKey)) {
+                throw new InvalidArgumentException('A valid WireGuard private_key or wg_config is required.', 422);
+            }
+
+            $presharedKey = isset($existingSecrets['preshared_key']) && is_string($existingSecrets['preshared_key'])
+                ? $existingSecrets['preshared_key']
+                : null;
+            if (array_key_exists('preshared_key', $input)) {
+                $rawPsk = trim((string)($input['preshared_key'] ?? ''));
+                if ($rawPsk === '') {
+                    $presharedKey = null;
+                } elseif (!WireGuardKeygen::isValidKey($rawPsk)) {
+                    throw new InvalidArgumentException('Invalid WireGuard preshared_key.', 422);
+                } else {
+                    $presharedKey = $rawPsk;
+                }
+            }
+
+            if (!WireGuardKeygen::isValidKey($peerPublicKey)) {
+                throw new InvalidArgumentException('A valid WireGuard peer_public_key is required.', 422);
+            }
+            if (!WireGuardKeygen::isValidCidr($addressCidr)) {
+                throw new InvalidArgumentException('A valid WireGuard address_cidr is required.', 422);
+            }
+            $endpoint = UpstreamProviderCatalog::validateEndpoint($endpoint);
+
+            $secrets = [
+                'private_key' => $privateKey,
+                'preshared_key' => $presharedKey,
+                'persistent_keepalive' => $keepalive,
+            ];
+        }
+
+        if ($mtu < 576 || $mtu > 9000) {
+            throw new InvalidArgumentException('Upstream MTU must be between 576 and 9000.', 422);
+        }
+
+        $killSwitch = array_key_exists('kill_switch', $input)
+            ? VpnRepository::toBool($input['kill_switch'])
+            : ($existing !== null ? !empty($existing['kill_switch']) : true);
+        $isEnabled = array_key_exists('is_enabled', $input)
+            ? VpnRepository::toBool($input['is_enabled'])
+            : ($existing !== null ? !empty($existing['is_enabled']) : true);
+
+        // 3. Persist encrypted upstream row in database
+        $saved = $this->repo->upsertUpstream([
+            'id' => $existing !== null ? (int)$existing['id'] : null,
+            'slug' => $rawSlug !== '' ? $rawSlug : ($existing['slug'] ?? ''),
+            'name' => $name,
+            'provider' => $provider,
+            'protocol' => 'wireguard',
+            'region_id' => $regionId,
+            'region_name' => $regionName,
+            'interface_name' => $interfaceName,
+            'table_id' => $tableId,
+            'endpoint' => $endpoint,
+            'address_cidr' => $addressCidr,
+            'peer_public_key' => $peerPublicKey,
+            'dns_servers' => implode(', ', $dnsList),
+            'mtu' => $mtu,
+            'secrets' => $secrets,
+            'kill_switch' => $killSwitch ? 1 : 0,
+            'is_enabled' => $isEnabled ? 1 : 0,
+        ]);
+
+        // 4. Push tunnel config to enabled gateways and record sync status
+        $gwSync = $this->pushUpstreamToGateways($saved, $secrets);
+        $this->recordUpstreamSyncOutcome((int)$saved['id'], $gwSync, $isEnabled);
+
+        // 5. Re-sync policy-based routing rules across gateways
+        $routingSync = $this->syncAllRoutingRules();
+
+        $reloaded = $this->repo->findUpstreamById((int)$saved['id']) ?? $saved;
+        return [
+            'upstream' => VpnRepository::sanitizeUpstream($reloaded),
+            'sync' => $gwSync,
+            'routing_sync' => $routingSync,
+        ];
+    }
+
+    /**
+     * Enable or disable an upstream tunnel and synchronize gateways + routing rules.
+     *
+     * @return array{
+     *     upstream: array<string, mixed>,
+     *     sync: array<string, mixed>,
+     *     routing_sync: array<string, mixed>
+     * }
+     */
+    public function toggleUpstream(int $upstreamId, bool $enabled): array
+    {
+        $existing = $this->repo->findUpstreamById($upstreamId);
+        if ($existing === null) {
+            throw new RuntimeException('Upstream VPN provider not found.', 404);
+        }
+
+        $updated = $this->repo->upsertUpstream([
+            'id' => $upstreamId,
+            'is_enabled' => $enabled ? 1 : 0,
+        ]);
+
+        $secrets = $this->repo->decryptUpstreamSecrets((string)($updated['credentials_encrypted'] ?? ''));
+        $gwSync = $this->pushUpstreamToGateways($updated, $secrets);
+        $this->recordUpstreamSyncOutcome($upstreamId, $gwSync, $enabled);
+
+        $routingSync = $this->syncAllRoutingRules();
+        $reloaded = $this->repo->findUpstreamById($upstreamId) ?? $updated;
+
+        return [
+            'upstream' => VpnRepository::sanitizeUpstream($reloaded),
+            'sync' => $gwSync,
+            'routing_sync' => $routingSync,
+        ];
+    }
+
+    /**
+     * Re-provision a PIA upstream keypair/token (or re-push a static WireGuard upstream config)
+     * to all enabled gateways.
+     *
+     * @return array{
+     *     upstream: array<string, mixed>,
+     *     sync: array<string, mixed>,
+     *     routing_sync: array<string, mixed>
+     * }
+     */
+    public function refreshUpstream(int $upstreamId): array
+    {
+        $upstream = $this->repo->findUpstreamById($upstreamId);
+        if ($upstream === null) {
+            throw new RuntimeException('Upstream VPN provider not found.', 404);
+        }
+
+        $secrets = $this->repo->decryptUpstreamSecrets((string)($upstream['credentials_encrypted'] ?? ''));
+
+        if (($upstream['provider'] ?? '') === 'pia') {
+            $piaUser = trim((string)($secrets['pia_username'] ?? ''));
+            $piaPass = (string)($secrets['pia_password'] ?? '');
+            $regionId = trim((string)($upstream['region_id'] ?? ''));
+            if ($piaUser === '' || $piaPass === '' || $regionId === '') {
+                throw new InvalidArgumentException(
+                    'Stored PIA credentials or region_id are missing; edit the upstream to re-enter them.',
+                    422
+                );
+            }
+
+            $cachedRegions = null;
+            try {
+                $cachedRegions = $this->fetchPiaRegions(false);
+            } catch (\Throwable) {
+                $cachedRegions = null;
+            }
+            $prov = $this->piaClient()->provision($piaUser, $piaPass, $regionId, $cachedRegions);
+            $secrets['private_key'] = $prov['private_key'];
+            $secrets['pia_token'] = $prov['token'];
+            $secrets['pia_token_expires_at'] = $prov['token_expires_at'];
+            $secrets['pia_server_cn'] = $prov['server_cn'];
+            $secrets['pia_wg_ip'] = $prov['wg_ip'];
+
+            $upstream = $this->repo->upsertUpstream([
+                'id' => $upstreamId,
+                'endpoint' => $prov['endpoint'],
+                'address_cidr' => $prov['address_cidr'],
+                'peer_public_key' => $prov['peer_public_key'],
+                'dns_servers' => implode(', ', $prov['dns_servers']),
+                'region_id' => $prov['region_id'],
+                'region_name' => $upstream['region_name'] !== '' ? $upstream['region_name'] : $prov['region_name'],
+                'secrets' => $secrets,
+            ]);
+        }
+
+        $gwSync = $this->pushUpstreamToGateways($upstream, $secrets);
+        $this->recordUpstreamSyncOutcome($upstreamId, $gwSync, !empty($upstream['is_enabled']));
+
+        $routingSync = $this->syncAllRoutingRules();
+        $reloaded = $this->repo->findUpstreamById($upstreamId) ?? $upstream;
+
+        return [
+            'upstream' => VpnRepository::sanitizeUpstream($reloaded),
+            'sync' => $gwSync,
+            'routing_sync' => $routingSync,
+        ];
+    }
+
+    /**
+     * Refresh enabled PIA upstreams whose 24-hour key/token expires within 4 hours
+     * (or all enabled PIA upstreams when `$force` is true).
+     *
+     * @return array{ok: bool, checked: int, refreshed: int, skipped: int, errors: list<string>}
+     */
+    public function refreshPiaUpstreams(bool $force = false): array
+    {
+        $upstreams = $this->repo->listUpstreams(true);
+        $checked = 0;
+        $refreshed = 0;
+        $skipped = 0;
+        $errors = [];
+
+        foreach ($upstreams as $u) {
+            if (($u['provider'] ?? '') !== 'pia') {
+                continue;
+            }
+            $checked++;
+
+            $secrets = $this->repo->decryptUpstreamSecrets((string)($u['credentials_encrypted'] ?? ''));
+            $expiresAt = trim((string)($secrets['pia_token_expires_at'] ?? ''));
+            $expiresTs = $expiresAt !== '' ? strtotime($expiresAt) : false;
+
+            $needsRefresh = $force
+                || $expiresTs === false
+                || ($expiresTs - time()) <= 14400; // <= 4 hours remaining
+
+            if (!$needsRefresh) {
+                $skipped++;
+                continue;
+            }
+
+            try {
+                $this->refreshUpstream((int)$u['id']);
+                $refreshed++;
+            } catch (\Throwable $e) {
+                $errMsg = (string)$u['slug'] . ': ' . $e->getMessage();
+                $errors[] = $errMsg;
+                $this->repo->updateUpstreamStatus(
+                    (int)$u['id'],
+                    $u['last_connected_at'] ?? null,
+                    $e->getMessage()
+                );
+            }
+        }
+
+        return [
+            'ok' => $errors === [],
+            'checked' => $checked,
+            'refreshed' => $refreshed,
+            'skipped' => $skipped,
+            'errors' => $errors,
+        ];
+    }
+
+    /**
+     * Delete an upstream tunnel from gateways, remove its routing rules, and re-sync gateways.
+     *
+     * @return array{deleted: bool, slug: string, sync: array<string, mixed>, routing_sync: array<string, mixed>}
+     */
+    public function deleteUpstream(int $upstreamId): array
+    {
+        $upstream = $this->repo->findUpstreamById($upstreamId);
+        if ($upstream === null) {
+            throw new RuntimeException('Upstream VPN provider not found.', 404);
+        }
+
+        $slug = (string)$upstream['slug'];
+        $gateways = $this->repo->listGateways(true);
+        $gwSync = ['ok' => true, 'all_ok' => true, 'results' => [], 'warnings' => []];
+        if ($gateways !== []) {
+            $gwSync = $this->buildCoordinator($gateways)->removeUpstream($slug);
+        }
+
+        $this->repo->deleteRoutingRulesByUpstream($upstreamId);
+        $deleted = $this->repo->deleteUpstream($upstreamId);
+        $routingSync = $this->syncAllRoutingRules();
+
+        return [
+            'deleted' => $deleted,
+            'slug' => $slug,
+            'sync' => $gwSync,
+            'routing_sync' => $routingSync,
+        ];
+    }
+
+    /**
+     * List routing rules visible for `$userId` (or all rules when `$userId` is null).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function listRoutingRules(?int $userId = null, bool $includeGlobal = true): array
+    {
+        return $this->repo->listRoutingRules($userId, $includeGlobal, false);
+    }
+
+    /**
+     * Create or update a global or personal website/CIDR routing rule and push to gateways.
+     *
+     * @param array<string, mixed> $input
+     * @param array<string, mixed> $actorUser
+     * @return array{rule: array<string, mixed>, sync: array<string, mixed>}
+     */
+    public function saveRoutingRule(array $input, array $actorUser, bool $canManageAll = false): array
+    {
+        $actorId = (int)($actorUser['id'] ?? 0);
+        $isAdmin = $canManageAll
+            || !empty($actorUser['is_admin'])
+            || ($actorId > 0 && $this->repo->userHasVpnPrivilege($actorId, ['vpn_admin']));
+
+        $id = isset($input['id']) && is_numeric($input['id']) ? (int)$input['id'] : 0;
+        $existing = null;
+        if ($id > 0) {
+            $existing = $this->repo->findRoutingRuleById($id);
+            if ($existing === null) {
+                throw new RuntimeException('Routing rule not found.', 404);
+            }
+        }
+
+        // 1. Resolve scope and enforce strict privilege / allow_user_routing / anti-IDOR boundaries
+        $scope = strtolower(trim((string)($input['scope'] ?? '')));
+        if ($scope === '') {
+            if ($existing !== null) {
+                $scope = $existing['user_id'] === null ? 'global' : 'user';
+            } else {
+                $scope = 'user';
+            }
+        }
+        if (!in_array($scope, ['user', 'global'], true)) {
+            throw new InvalidArgumentException("Routing rule scope must be 'user' or 'global'.", 422);
+        }
+
+        if ($existing !== null) {
+            $existingIsGlobal = $existing['user_id'] === null;
+            if ($existingIsGlobal && !$isAdmin) {
+                throw new RuntimeException('Only VPN administrators can modify global routing rules.', 403);
+            }
+            if (!$existingIsGlobal && !$isAdmin && (int)$existing['user_id'] !== $actorId) {
+                throw new RuntimeException('You do not have permission to modify this routing rule.', 403);
+            }
+        }
+
+        if ($scope === 'global') {
+            if (!$isAdmin) {
+                throw new RuntimeException('Only VPN administrators can manage global routing rules.', 403);
+            }
+            $targetUserId = null;
+        } else {
+            if (!$isAdmin) {
+                if ($this->repo->getSetting('allow_user_routing', '1') !== '1') {
+                    throw new RuntimeException('Personal website routing is disabled by the administrator.', 403);
+                }
+                if ($actorId <= 0 || !$this->repo->userHasVpnPrivilege($actorId, ['vpn_full', 'vpn_admin'])) {
+                    throw new RuntimeException('Full-tunnel VPN privilege (vpn_full) is required for personal routing rules.', 403);
+                }
+                $targetUserId = $actorId;
+            } else {
+                if (isset($input['user_id']) && is_numeric($input['user_id']) && (int)$input['user_id'] > 0) {
+                    $targetUserId = (int)$input['user_id'];
+                } elseif ($existing !== null && $existing['user_id'] !== null) {
+                    $targetUserId = (int)$existing['user_id'];
+                } elseif ($actorId > 0) {
+                    $targetUserId = $actorId;
+                } else {
+                    throw new InvalidArgumentException('A valid user_id is required for a personal routing rule.', 422);
+                }
+            }
+        }
+
+        // 2. Validate upstream target and expand optional preset
+        $upstreamId = isset($input['upstream_id']) && is_numeric($input['upstream_id'])
+            ? (int)$input['upstream_id']
+            : (int)($existing['upstream_id'] ?? 0);
+        $upstream = $this->repo->findUpstreamById($upstreamId);
+        if ($upstream === null) {
+            throw new InvalidArgumentException('Selected upstream VPN provider does not exist.', 422);
+        }
+
+        $presetSlug = strtolower(trim((string)($input['preset_slug'] ?? ($existing['preset_slug'] ?? ''))));
+        $preset = null;
+        if ($presetSlug !== '') {
+            $preset = UpstreamProviderCatalog::getPreset($presetSlug);
+            if ($preset === null) {
+                throw new InvalidArgumentException("Unknown service preset '{$presetSlug}'.", 422);
+            }
+        }
+
+        $name = trim((string)($input['name'] ?? ''));
+        if ($name === '' && $preset !== null) {
+            $name = $preset['name'];
+        } elseif ($name === '' && $existing !== null) {
+            $name = (string)$existing['name'];
+        }
+        if ($name === '' || strlen($name) > 160) {
+            throw new InvalidArgumentException('Routing rule name is required and must be 160 characters or fewer.', 422);
+        }
+
+        $rawDomains = array_key_exists('domains', $input)
+            ? $input['domains']
+            : ($existing !== null ? $existing['domains'] : []);
+        $rawCidrs = array_key_exists('cidrs', $input)
+            ? $input['cidrs']
+            : ($existing !== null ? $existing['cidrs'] : []);
+
+        $domains = UpstreamProviderCatalog::parseDomainsList(is_array($rawDomains) ? $rawDomains : (string)$rawDomains);
+        $cidrs = UpstreamProviderCatalog::parseCidrsList(is_array($rawCidrs) ? $rawCidrs : (string)$rawCidrs);
+
+        if ($preset !== null) {
+            foreach ($preset['domains'] as $pd) {
+                if (!in_array($pd, $domains, true)) {
+                    $domains[] = $pd;
+                }
+            }
+            foreach ($preset['cidrs'] as $pc) {
+                if (!in_array($pc, $cidrs, true)) {
+                    $cidrs[] = $pc;
+                }
+            }
+        }
+
+        if ($domains === [] && $cidrs === []) {
+            throw new InvalidArgumentException('Provide at least one domain, CIDR, or service preset.', 422);
+        }
+
+        $isEnabled = array_key_exists('is_enabled', $input)
+            ? VpnRepository::toBool($input['is_enabled'])
+            : ($existing !== null ? !empty($existing['is_enabled']) : true);
+
+        // 3. Persist routing rule and push updated PBR rule set to gateways
+        $saved = $this->repo->saveRoutingRule([
+            'id' => $existing !== null ? (int)$existing['id'] : null,
+            'upstream_id' => $upstreamId,
+            'user_id' => $targetUserId,
+            'name' => $name,
+            'preset_slug' => $presetSlug,
+            'domains' => $domains,
+            'cidrs' => $cidrs,
+            'is_enabled' => $isEnabled ? 1 : 0,
+        ]);
+
+        $sync = $this->syncAllRoutingRules();
+
+        return [
+            'rule' => $saved,
+            'sync' => $sync,
+        ];
+    }
+
+    /**
+     * Toggle a routing rule's enabled state and push updated PBR rules to gateways.
+     *
+     * @param array<string, mixed> $actorUser
+     * @return array{rule: array<string, mixed>, sync: array<string, mixed>}
+     */
+    public function toggleRoutingRule(
+        int $ruleId,
+        bool $enabled,
+        array $actorUser,
+        bool $canManageAll = false
+    ): array {
+        $rule = $this->requireAccessibleRoutingRule($ruleId, $actorUser, $canManageAll, $enabled);
+
+        $updated = $this->repo->saveRoutingRule([
+            'id' => (int)$rule['id'],
+            'is_enabled' => $enabled ? 1 : 0,
+        ]);
+        $sync = $this->syncAllRoutingRules();
+
+        return [
+            'rule' => $updated,
+            'sync' => $sync,
+        ];
+    }
+
+    /**
+     * Delete a routing rule and push updated PBR rules to gateways.
+     *
+     * @param array<string, mixed> $actorUser
+     * @return array{deleted: bool, sync: array<string, mixed>}
+     */
+    public function deleteRoutingRule(
+        int $ruleId,
+        array $actorUser,
+        bool $canManageAll = false
+    ): array {
+        $rule = $this->requireAccessibleRoutingRule($ruleId, $actorUser, $canManageAll, false);
+        $deleted = $this->repo->deleteRoutingRule((int)$rule['id']);
+        $sync = $this->syncAllRoutingRules();
+
+        return [
+            'deleted' => $deleted,
+            'sync' => $sync,
+        ];
+    }
+
+    /**
+     * Resolve all enabled global and personal routing rules against active non-paused peer IPs
+     * and synchronize the full PBR rule set to all enabled gateways (`POST /v1/routing/sync`).
+     *
+     * @return array{ok: bool, all_ok: bool, applied_rules: int, results: array<string, array<string, mixed>>, warnings: list<string>}
+     */
+    public function syncAllRoutingRules(): array
+    {
+        $gateways = $this->repo->listGateways(true);
+        if ($gateways === []) {
+            return [
+                'ok' => true,
+                'all_ok' => true,
+                'applied_rules' => 0,
+                'results' => [],
+                'warnings' => [],
+            ];
+        }
+
+        // 1. Collect active (non-paused) peer IPs per user formatted as host CIDRs (/32 or /128)
+        $activeIpsByUser = [];
+        foreach ($this->repo->listAllPeers() as $peer) {
+            $uid = $peer['user_id'] ?? null;
+            if ($uid === null || (int)$uid <= 0 || !empty($peer['is_paused'])) {
+                continue;
+            }
+            $ip = VpnRepository::stripCidrMask((string)($peer['assigned_ip'] ?? ''));
+            if ($ip === '' || filter_var($ip, FILTER_VALIDATE_IP) === false) {
+                continue;
+            }
+            $hostCidr = $ip . (str_contains($ip, ':') ? '/128' : '/32');
+            $uidInt = (int)$uid;
+            if (!isset($activeIpsByUser[$uidInt])) {
+                $activeIpsByUser[$uidInt] = [];
+            }
+            if (!in_array($hostCidr, $activeIpsByUser[$uidInt], true)) {
+                $activeIpsByUser[$uidInt][] = $hostCidr;
+            }
+        }
+
+        // 2. Build daemon-ready rule payloads (skip personal rules with 0 active peers so they never widen to global)
+        $enabledRules = $this->repo->listRoutingRules(null, true, true);
+        $payloadRules = [];
+
+        foreach ($enabledRules as $rule) {
+            $upstreamSlug = trim((string)($rule['upstream_slug'] ?? ''));
+            if ($upstreamSlug === '' || empty($rule['upstream_enabled'])) {
+                continue;
+            }
+
+            $userId = $rule['user_id'] ?? null;
+            $sourceIps = [];
+            $scope = 'global';
+
+            if ($userId !== null && (int)$userId > 0) {
+                $scope = 'user';
+                $sourceIps = $activeIpsByUser[(int)$userId] ?? [];
+                if ($sourceIps === []) {
+                    // Fail closed: never emit a user-scoped rule with empty source_ips.
+                    continue;
+                }
+            }
+
+            $payloadRules[] = [
+                'id' => (string)$rule['id'],
+                'upstream_slug' => $upstreamSlug,
+                'scope' => $scope,
+                'source_ips' => $sourceIps,
+                'domains' => array_values($rule['domains']),
+                'cidrs' => array_values($rule['cidrs']),
+                'enabled' => true,
+            ];
+        }
+
+        $res = $this->buildCoordinator($gateways)->syncRoutingRules($payloadRules);
+        $res['applied_rules'] = count($payloadRules);
+        return $res;
+    }
+
+    /**
+     * Push a single upstream tunnel configuration to all enabled gateways.
+     *
+     * @param array<string, mixed> $upstream
+     * @param array<string, mixed> $secrets
+     * @return array{ok: bool, all_ok: bool, results: array<string, array<string, mixed>>, warnings: list<string>}
+     */
+    private function pushUpstreamToGateways(array $upstream, array $secrets): array
+    {
+        $gateways = $this->repo->listGateways(true);
+        if ($gateways === []) {
+            return [
+                'ok' => true,
+                'all_ok' => true,
+                'results' => [],
+                'warnings' => [],
+            ];
+        }
+
+        $dnsList = UpstreamProviderCatalog::parseDnsServersList((string)($upstream['dns_servers'] ?? ''));
+        $payload = [
+            'slug' => (string)$upstream['slug'],
+            'interface' => (string)$upstream['interface_name'],
+            'table_id' => (int)$upstream['table_id'],
+            'private_key' => (string)($secrets['private_key'] ?? ''),
+            'address_cidr' => (string)$upstream['address_cidr'],
+            'peer_public_key' => (string)$upstream['peer_public_key'],
+            'endpoint' => (string)$upstream['endpoint'],
+            'dns_servers' => $dnsList,
+            'mtu' => (int)($upstream['mtu'] ?? 1420),
+            'persistent_keepalive' => isset($secrets['persistent_keepalive']) ? (int)$secrets['persistent_keepalive'] : 25,
+            'kill_switch' => !empty($upstream['kill_switch']),
+            'enabled' => !empty($upstream['is_enabled']),
+        ];
+        if (isset($secrets['preshared_key']) && is_string($secrets['preshared_key']) && $secrets['preshared_key'] !== '') {
+            $payload['preshared_key'] = $secrets['preshared_key'];
+        }
+
+        return $this->buildCoordinator($gateways)->upsertUpstream($payload);
+    }
+
+    /**
+     * @param array<string, mixed> $gwSync
+     */
+    private function recordUpstreamSyncOutcome(int $upstreamId, array $gwSync, bool $enabled): void
+    {
+        $warnings = $this->extractCoordinatorWarnings($gwSync);
+        $hasResults = !empty($gwSync['results']);
+        $succeeded = $this->countCoordinatorSuccesses($gwSync);
+
+        if (!$hasResults) {
+            return;
+        }
+        if ($succeeded > 0 && $enabled) {
+            $this->repo->updateUpstreamStatus($upstreamId, VpnRepository::utcNow(), implode('; ', $warnings));
+        } elseif ($warnings !== []) {
+            $existing = $this->repo->findUpstreamById($upstreamId);
+            $this->repo->updateUpstreamStatus(
+                $upstreamId,
+                $existing['last_connected_at'] ?? null,
+                implode('; ', $warnings)
+            );
+        } elseif (!$enabled) {
+            $existing = $this->repo->findUpstreamById($upstreamId);
+            $this->repo->updateUpstreamStatus($upstreamId, $existing['last_connected_at'] ?? null, '');
+        }
+    }
+
+    /**
+     * Enforce ownership, `vpn_full`/`vpn_admin`, and `allow_user_routing` checks on an existing routing rule.
+     *
+     * @param array<string, mixed> $actorUser
+     * @return array<string, mixed>
+     */
+    private function requireAccessibleRoutingRule(
+        int $ruleId,
+        array $actorUser,
+        bool $canManageAll,
+        bool $requireUserRoutingEnabled
+    ): array {
+        $rule = $this->repo->findRoutingRuleById($ruleId);
+        if ($rule === null) {
+            throw new RuntimeException('Routing rule not found.', 404);
+        }
+
+        $actorId = (int)($actorUser['id'] ?? 0);
+        $isAdmin = $canManageAll
+            || !empty($actorUser['is_admin'])
+            || ($actorId > 0 && $this->repo->userHasVpnPrivilege($actorId, ['vpn_admin']));
+
+        if ($rule['user_id'] === null) {
+            if (!$isAdmin) {
+                throw new RuntimeException('Only VPN administrators can manage global routing rules.', 403);
+            }
+            return $rule;
+        }
+
+        if (!$isAdmin) {
+            if ($actorId <= 0 || (int)$rule['user_id'] !== $actorId) {
+                throw new RuntimeException('You do not have permission to manage this routing rule.', 403);
+            }
+            if ($requireUserRoutingEnabled && $this->repo->getSetting('allow_user_routing', '1') !== '1') {
+                throw new RuntimeException('Personal website routing is disabled by the administrator.', 403);
+            }
+            if (!$this->repo->userHasVpnPrivilege($actorId, ['vpn_full', 'vpn_admin'])) {
+                throw new RuntimeException('Full-tunnel VPN privilege (vpn_full) is required for personal routing rules.', 403);
+            }
+        }
+
+        return $rule;
+    }
+
+    /**
+     * Re-sync gateway routing rules after peer lifecycle changes if any user-scoped routing rules exist.
+     * Never throws so peer mutations still succeed even if routing sync returns partial warnings.
+     *
+     * @return list<string>
+     */
+    private function syncRoutingRulesIfNeeded(): array
+    {
+        if (!$this->repo->hasAnyUserRoutingRules()) {
+            return [];
+        }
+        try {
+            $res = $this->syncAllRoutingRules();
+            return $this->extractCoordinatorWarnings($res);
+        } catch (\Throwable $e) {
+            return ['Routing rule sync warning: ' . $e->getMessage()];
+        }
     }
 
     // -------------------------------------------------------------------------

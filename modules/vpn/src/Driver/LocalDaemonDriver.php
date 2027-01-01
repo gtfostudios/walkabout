@@ -109,6 +109,73 @@ final class LocalDaemonDriver implements VpnDriverInterface
         ]);
     }
 
+    public function listUpstreams(): array
+    {
+        return $this->request('GET', '/v1/upstreams');
+    }
+
+    public function upsertUpstream(array $payload): array
+    {
+        $body = self::normalizeUpsertUpstreamPayload($payload);
+        return $this->request('POST', '/v1/upstreams', $body);
+    }
+
+    public function removeUpstream(string $slug): array
+    {
+        return $this->request('POST', '/v1/upstreams/remove', ['slug' => $slug]);
+    }
+
+    public function syncRoutingRules(array $rules): array
+    {
+        return $this->request('POST', '/v1/routing/sync', [
+            'rules' => array_values($rules),
+        ]);
+    }
+
+    /**
+     * Normalizes an upstream tunnel payload to match `walkabout-vpn`'s `POST /v1/upstreams` JSON schema.
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public static function normalizeUpsertUpstreamPayload(array $payload): array
+    {
+        $out = [
+            'slug' => (string)($payload['slug'] ?? ''),
+            'private_key' => (string)($payload['private_key'] ?? ''),
+            'address_cidr' => (string)($payload['address_cidr'] ?? ''),
+            'peer_public_key' => (string)($payload['peer_public_key'] ?? ''),
+            'endpoint' => (string)($payload['endpoint'] ?? ''),
+        ];
+
+        if (isset($payload['interface']) && is_string($payload['interface']) && trim($payload['interface']) !== '') {
+            $out['interface'] = trim($payload['interface']);
+        }
+        if (isset($payload['table_id']) && $payload['table_id'] !== null && (int)$payload['table_id'] > 0) {
+            $out['table_id'] = (int)$payload['table_id'];
+        }
+        if (isset($payload['preshared_key']) && is_string($payload['preshared_key']) && trim($payload['preshared_key']) !== '') {
+            $out['preshared_key'] = trim($payload['preshared_key']);
+        }
+        if (isset($payload['dns_servers']) && is_array($payload['dns_servers'])) {
+            $out['dns_servers'] = array_values(array_map('strval', $payload['dns_servers']));
+        }
+        if (isset($payload['mtu']) && $payload['mtu'] !== null && (int)$payload['mtu'] > 0) {
+            $out['mtu'] = (int)$payload['mtu'];
+        }
+        if (isset($payload['persistent_keepalive']) && $payload['persistent_keepalive'] !== null) {
+            $out['persistent_keepalive'] = (int)$payload['persistent_keepalive'];
+        }
+        if (array_key_exists('kill_switch', $payload)) {
+            $out['kill_switch'] = (bool)$payload['kill_switch'];
+        }
+        if (array_key_exists('enabled', $payload)) {
+            $out['enabled'] = (bool)$payload['enabled'];
+        }
+
+        return $out;
+    }
+
     /**
      * Normalizes an upsert payload to match `walkabout-vpn`'s `UpsertPeerRequest` JSON schema.
      *

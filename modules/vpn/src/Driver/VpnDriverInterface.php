@@ -85,4 +85,56 @@ interface VpnDriverInterface
      * @return array<string, mixed>
      */
     public function syncPeers(array $peers, bool $prune = false): array;
+
+    /**
+     * GET /v1/upstreams
+     *
+     * @return array<string, mixed>
+     */
+    public function listUpstreams(): array;
+
+    /**
+     * POST /v1/upstreams
+     *
+     * @param array{
+     *     slug: string,
+     *     interface?: ?string,
+     *     table_id?: ?int,
+     *     private_key: string,
+     *     address_cidr: string,
+     *     peer_public_key: string,
+     *     preshared_key?: ?string,
+     *     endpoint: string,
+     *     dns_servers?: list<string>,
+     *     mtu?: ?int,
+     *     persistent_keepalive?: ?int,
+     *     kill_switch?: bool,
+     *     enabled?: bool
+     * } $payload
+     * @return array<string, mixed>
+     */
+    public function upsertUpstream(array $payload): array;
+
+    /**
+     * POST /v1/upstreams/remove
+     *
+     * @return array<string, mixed>
+     */
+    public function removeUpstream(string $slug): array;
+
+    /**
+     * POST /v1/routing/sync
+     *
+     * @param list<array{
+     *     id: string|int,
+     *     upstream_slug: string,
+     *     scope: string,
+     *     source_ips: list<string>,
+     *     domains: list<string>,
+     *     cidrs: list<string>,
+     *     enabled: bool
+     * }> $rules
+     * @return array<string, mixed>
+     */
+    public function syncRoutingRules(array $rules): array;
 }

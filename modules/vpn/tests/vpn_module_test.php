@@ -248,6 +248,54 @@ final class MockVpnDriver implements VpnDriverInterface
         }
         return ['ok' => true, 'synced' => count($peers), 'prune' => $prune];
     }
+
+    public function listUpstreams(): array
+    {
+        if ($this->failReads) {
+            throw new RuntimeException("Mock gateway {$this->slug} offline");
+        }
+        return [
+            'ok' => true,
+            'upstreams' => [],
+            'routing' => [
+                'rule_count' => 0,
+                'resolved_v4_count' => 0,
+                'resolved_v6_count' => 0,
+                'last_refresh_at' => null,
+                'nft_table' => 'walkabout_vpn_pbr',
+            ],
+        ];
+    }
+
+    public function upsertUpstream(array $payload): array
+    {
+        if ($this->failMutations) {
+            throw new RuntimeException("Mock gateway {$this->slug} upstream upsert failed");
+        }
+        return ['ok' => true, 'upstream' => ['slug' => (string)($payload['slug'] ?? '')]];
+    }
+
+    public function removeUpstream(string $slug): array
+    {
+        if ($this->failMutations) {
+            throw new RuntimeException("Mock gateway {$this->slug} upstream remove failed");
+        }
+        return ['ok' => true, 'removed' => $slug];
+    }
+
+    public function syncRoutingRules(array $rules): array
+    {
+        if ($this->failMutations) {
+            throw new RuntimeException("Mock gateway {$this->slug} routing sync failed");
+        }
+        return [
+            'ok' => true,
+            'applied_rules' => count($rules),
+            'resolved_v4_count' => 0,
+            'resolved_v6_count' => 0,
+            'warnings' => [],
+        ];
+    }
 }
 
 // -------------------------------------------------------------------------

@@ -64,6 +64,31 @@ EventBus::listen('scheduler.tasks', static function (array $tasks): array {
                 },
             ];
         }
+
+        // Register hourly PIA WireGuard key/token auto-refresh when any enabled PIA upstream exists.
+        try {
+            $hasEnabledPia = false;
+            foreach ($repo->listUpstreams(true) as $upstream) {
+                if (($upstream['provider'] ?? '') === 'pia') {
+                    $hasEnabledPia = true;
+                    break;
+                }
+            }
+            if ($hasEnabledPia) {
+                $tasks[] = [
+                    'key' => 'vpn:pia-refresh',
+                    'owner' => 'vpn',
+                    'id' => 'pia-refresh',
+                    'description' => 'Refresh Private Internet Access (PIA) WireGuard keys before 24h expiry',
+                    'interval_seconds' => 3600,
+                    'handler' => static function (): array {
+                        return (new VpnService())->refreshPiaUpstreams();
+                    },
+                ];
+            }
+        } catch (\Throwable) {
+            // Skip cleanly if vpn_upstreams migration (VpnV3) has not been applied yet.
+        }
     } catch (\Throwable) {
         // Skip scheduling cleanly if VPN tables are not migrated yet.
     }
