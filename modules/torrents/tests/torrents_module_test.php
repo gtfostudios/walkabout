@@ -29,6 +29,7 @@ require_once $coreAppDir . '/Core/Autoloader.php';
 
 require_once $moduleRoot . '/migrations/0001_torrents_init.php';
 require_once $moduleRoot . '/src/DinkyBtClient.php';
+require_once $moduleRoot . '/src/MediaNameCleaner.php';
 require_once $moduleRoot . '/src/TorrentsRepository.php';
 require_once $moduleRoot . '/src/TorrentsService.php';
 require_once $moduleRoot . '/src/TorrentsController.php';
@@ -36,6 +37,7 @@ require_once $moduleRoot . '/src/TorrentsController.php';
 use App\Core\Config;
 use App\Core\Database;
 use WalkaboutExt\Torrents\DinkyBtClient;
+use WalkaboutExt\Torrents\MediaNameCleaner;
 use WalkaboutExt\Torrents\Migrations\TorrentsInit;
 use WalkaboutExt\Torrents\TorrentsController;
 use WalkaboutExt\Torrents\TorrentsRepository;
@@ -169,6 +171,25 @@ assertSame(
     null,
     TorrentsService::extractMagnetFromInput('https://github.com/org/repo/commit/ff7941d3f475e084f91ffb6ed2b48aa2a0d7fd4c'),
     'non-torrent commit URL is not misclassified as torrent hash URL'
+);
+
+// Flix-derived MediaNameCleaner tests
+$ytsClean = MediaNameCleaner::cleanTorrentName('Hadestown The Musical (2026) [1080p] [WEBRip] [x265] [10bit] [5.1] [YTS.GG - YTS.BZ]');
+assertSame('Hadestown The Musical (2026)', $ytsClean['display'], 'MediaNameCleaner strips YTS bracket soup to Title (Year)');
+assertTrue($ytsClean['cleaned'], 'MediaNameCleaner marks YTS title as cleaned');
+assertSame(['1080p', 'WEBRip', 'x265'], $ytsClean['tags'], 'MediaNameCleaner extracts top 3 quality badges');
+
+$tvClean = MediaNameCleaner::cleanTorrentName('The.Bear.S03E02.Next.1080p.WEB-DL.x265-GRP.mkv');
+assertSame('The Bear S03E02 — Next', $tvClean['display'], 'MediaNameCleaner formats TV episodes cleanly');
+
+$isoClean = MediaNameCleaner::cleanTorrentName('ubuntu-24.04.1-desktop-amd64.iso');
+assertSame('ubuntu-24.04.1-desktop-amd64.iso', $isoClean['display'], 'MediaNameCleaner leaves ISO filenames untouched');
+assertTrue(!$isoClean['cleaned'], 'MediaNameCleaner does not flag ISO as cleaned');
+
+assertSame(
+    'Onwards And Sideways (2026).mp4',
+    MediaNameCleaner::cleanMediaFilename('Onwards And Sideways (2026) [1080p]/Onwards.And.Sideways.2026.1080p.WEBRip.x265-[YTS.GG].mp4', 'Onwards And Sideways (2026)'),
+    'MediaNameCleaner cleans video filename inside bundle'
 );
 
 $threw = false;
@@ -468,7 +489,8 @@ assertTrue(str_contains($indexHtml, 'data-can-manage="1"'), 'index.phtml exposes
 assertTrue(str_contains($indexHtml, 'id="dinkybt-quick-upload"') && str_contains($indexHtml, 'data-file-upload="true"'), 'index.phtml renders FileUpload dropzone on main workspace');
 assertTrue(str_contains($indexHtml, 'id="dinkybt-torrents-loading"') && str_contains($indexHtml, 'backdrop-blur-md'), 'index.phtml renders centered glass LoadingOverlay');
 assertTrue(str_contains($indexHtml, 'extractMagnetFromUrl'), 'index.phtml extracts info-hash from torrent download URLs on Ctrl+V');
-assertTrue(str_contains($indexHtml, 'Ubuntu/ubuntu.iso') && str_contains($indexHtml, 'Files (2)'), 'index.phtml renders expandable torrent files list');
+assertTrue(str_contains($indexHtml, 'id="dinkybt-inspector"') && str_contains($indexHtml, 'ui-list-segmented'), 'index.phtml renders Option 2 master-detail split workspace with M3E segmented list and inspector');
+assertTrue(str_contains($indexHtml, 'ubuntu.iso') && str_contains($indexHtml, 'Files (2)'), 'index.phtml renders torrent files list inside Inspector');
 assertTrue(str_contains($indexHtml, "document.addEventListener('paste'") && str_contains($indexHtml, 'paused: true'), 'index.phtml wires global Ctrl+V paste handler adding torrents paused');
 assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $indexHtml) === 0, 'index.phtml has no duplicate aria-label attributes');
 

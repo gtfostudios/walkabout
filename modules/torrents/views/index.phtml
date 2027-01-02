@@ -15,13 +15,16 @@ use App\Core\Components\Input;
 use App\Core\Components\LoadingOverlay;
 use App\Core\Components\ModuleHeader;
 use App\Core\Components\Progress;
+use App\Core\Components\SearchField;
+use App\Core\Components\SegmentedControl;
 use App\Core\Components\Stat;
 use App\Core\Components\StatusDot;
 use App\Core\Components\SwitchControl;
 use App\Core\Components\Textarea;
+use WalkaboutExt\Torrents\MediaNameCleaner;
 
 /**
- * Main dinkybt workspace (/torrents).
+ * Main dinkybt workspace (/torrents) — Option 2 Master-Detail Split Workspace.
  *
  * @var bool $online
  * @var ?string $daemonError
@@ -70,6 +73,121 @@ $fmtRate = static function (int $bps): string {
     return format_bytes($bps) . '/s';
 };
 
+// Pre-process torrents once for both the left segmented queue and right-hand Torrent Inspector.
+$preparedTorrents = [];
+$initialSelectedHash = '';
+foreach ($torrents as $t) {
+    if (!is_array($t)) {
+        continue;
+    }
+    $hash = (string)($t['info_hash'] ?? '');
+    $rawName = (string)($t['name'] ?? $hash);
+    $cleaned = MediaNameCleaner::cleanTorrentName($rawName);
+    $state = (string)($t['state'] ?? 'Unknown');
+    $stateLower = strtolower($state);
+    $progressPct = round(((float)($t['progress'] ?? 0.0)) * 100.0, 1);
+    $sizeBytes = (int)($t['total_size'] ?? 0);
+    $piecesTotal = (int)($t['pieces_total'] ?? 0);
+    $rawFiles = is_array($t['files'] ?? null) ? array_values(array_filter($t['files'], 'is_array')) : [];
+    $fileCount = (int)($t['file_count'] ?? count($rawFiles));
+    $hasMeta = array_key_exists('has_metadata', $t)
+        ? !empty($t['has_metadata'])
+        : ($sizeBytes > 0 || $fileCount > 0 || $piecesTotal > 0);
+    $tDown = (int)($t['download_rate_bps'] ?? 0);
+    $tUp = (int)($t['upload_rate_bps'] ?? 0);
+    $ratio = number_format((float)($t['ratio'] ?? 0.0), 2);
+    $peers = (int)($t['peers_connected'] ?? 0);
+    $isPaused = $stateLower === 'paused';
+    $isSeq = !empty($t['sequential']);
+    $isPrivate = !empty($t['private']);
+    $category = (string)($t['category'] ?? '');
+    $threat = is_array($t['threat'] ?? null) ? $t['threat'] : [];
+    $threatLevel = strtolower((string)($threat['level'] ?? 'none'));
+    $threatDismissed = !empty($threat['dismissed']);
+    $threatReasons = array_values(array_map('strval', is_array($threat['reasons'] ?? null) ? $threat['reasons'] : []));
+    $malwarePeersBlocked = (int)($threat['malware_peers_blocked'] ?? 0);
+    $hashScanStatus = strtolower((string)($threat['hash_scan_status'] ?? 'idle'));
+    $hashFilesChecked = (int)($threat['hash_files_checked'] ?? 0);
+    $showThreatWarning = !$threatDismissed && in_array($threatLevel, ['low', 'medium', 'high'], true);
+    $filterBucket = match ($stateLower) {
+        'downloading', 'metadata', 'checking', 'moving' => 'downloading',
+        'seeding' => 'seeding',
+        'paused' => 'paused',
+        default => 'all',
+    };
+    $stateVariant = match ($stateLower) {
+        'seeding' => 'success',
+        'downloading', 'metadata', 'checking' => 'info',
+        'paused' => 'neutral',
+        'error' => 'error',
+        default => 'warning',
+    };
+
+    $cleanFiles = [];
+    foreach ($rawFiles as $rf) {
+        $origPath = (string)($rf['path'] ?? '');
+        $flen = (int)($rf['length'] ?? 0);
+        $fprog = round(((float)($rf['progress'] ?? 0.0)) * 100.0, 1);
+        $displayFile = MediaNameCleaner::cleanMediaFilename($origPath, $cleaned['cleaned'] ? $cleaned['display'] : null);
+        $cleanFiles[] = [
+            'display' => $displayFile !== '' ? $displayFile : $origPath,
+            'path' => $origPath,
+            'length' => $flen,
+            'size_label' => format_bytes($flen),
+            'progress' => $fprog,
+        ];
+    }
+
+    $entry = [
+        'hash' => $hash,
+        'display_name' => $cleaned['display'],
+        'raw_name' => $rawName,
+        'was_cleaned' => $cleaned['cleaned'],
+        'tags' => $cleaned['tags'],
+        'state' => $state,
+        'state_lower' => $stateLower,
+        'state_variant' => $stateVariant,
+        'filter_bucket' => $filterBucket,
+        'progress' => $progressPct,
+        'size_bytes' => $sizeBytes,
+        'size_label' => format_bytes($sizeBytes),
+        'pieces_total' => $piecesTotal,
+        'file_count' => $fileCount,
+        'files' => $cleanFiles,
+        'has_metadata' => $hasMeta,
+        'down_bps' => $tDown,
+        'down_label' => $fmtRate($tDown),
+        'up_bps' => $tUp,
+        'up_label' => $fmtRate($tUp),
+        'ratio' => $ratio,
+        'peers' => $peers,
+        'is_paused' => $isPaused,
+        'sequential' => $isSeq,
+        'private' => $isPrivate,
+        'category' => $category,
+        'threat_level' => $threatLevel,
+        'show_threat' => $showThreatWarning,
+        'threat_reasons' => $threatReasons,
+        'malware_peers_blocked' => $malwarePeersBlocked,
+        'hash_scan_status' => $hashScanStatus,
+        'hash_files_checked' => $hashFilesChecked,
+    ];
+    $preparedTorrents[] = $entry;
+    if ($initialSelectedHash === '' && $showThreatWarning) {
+        $initialSelectedHash = $hash;
+    }
+}
+if ($initialSelectedHash === '' && !empty($preparedTorrents)) {
+    $initialSelectedHash = (string)$preparedTorrents[0]['hash'];
+}
+$selectedEntry = null;
+foreach ($preparedTorrents as $pt) {
+    if ($pt['hash'] === $initialSelectedHash) {
+        $selectedEntry = $pt;
+        break;
+    }
+}
+
 $isGlobalAdmin = class_exists(Auth::class) && Auth::isAdmin();
 $headerButtons = [];
 if ($canManage) {
@@ -77,7 +195,7 @@ if ($canManage) {
         'icon' => Icon::render('plus', ['size' => 'sm']),
         'size' => 'icon-sm',
         'variant' => 'secondary',
-        'tooltip' => "Add Torrent or Magnet\nQueue a magnet URI or .torrent file",
+        'tooltip' => "Add Torrent or Magnet\nQueue a magnet URI, torrent URL, or .torrent file",
         'attributes' => ['data-dialog-trigger' => 'dinkybt-add-drawer'],
     ]);
 }
@@ -89,7 +207,6 @@ if ($canAdmin) {
         'href' => '/torrents/ipfilter',
         'tooltip' => "IPFilter & Blocklists\nManage blocklist feeds and peer bans",
     ]);
-    // Global admins get Access + Settings auto-injected by ModuleHeader; keep Settings reachable for module-only admins.
     if (!$isGlobalAdmin) {
         $headerButtons[] = Button::render('', [
             'icon' => Icon::render('settings', ['size' => 'sm']),
@@ -100,9 +217,28 @@ if ($canAdmin) {
         ]);
     }
 }
-$headerActions = count($headerButtons) > 1
-    ? ButtonGroup::render($headerButtons, ['variant' => 'joined', 'size' => 'sm'])
-    : ($headerButtons[0] ?? '');
+$headerActions = '';
+if ($canManage) {
+    $headerActions .= Button::render('Add Torrent', [
+        'variant' => 'tonal',
+        'size' => 'sm',
+        'icon' => Icon::render('plus', ['size' => 'sm']),
+        'attributes' => ['data-dialog-trigger' => 'dinkybt-add-drawer'],
+    ]);
+}
+if (count($headerButtons) > 1) {
+    $headerActions .= ButtonGroup::render($headerButtons, ['variant' => 'joined', 'size' => 'sm']);
+} elseif (count($headerButtons) === 1) {
+    $headerActions .= $headerButtons[0];
+}
+if ($headerActions !== '') {
+    $headerActions = '<div class="flex items-center gap-2">' . $headerActions . '</div>';
+}
+
+$inspectorJson = json_encode(
+    $preparedTorrents,
+    JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+) ?: '[]';
 ?>
 
 <?= ModuleHeader::render([
@@ -128,8 +264,8 @@ $headerActions = count($headerButtons) > 1
 
     <!-- Live VPN / NAT-PMP / IPFilter status ribbon -->
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3 text-sm">
-        <div class="flex flex-wrap items-center gap-3">
-            <span class="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+        <div class="flex flex-wrap items-center gap-2.5">
+            <span class="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
                 <?= StatusDot::render($online ? 'online' : 'offline') ?>
                 <span><?= $online ? 'dinkybt online' : 'dinkybt offline' ?></span>
             </span>
@@ -141,10 +277,10 @@ $headerActions = count($headerButtons) > 1
                 $natpmpPort !== null
                     ? ('NAT-PMP :' . (int)$natpmpPort . ($natpmpIp !== '' ? ' (' . $natpmpIp . ')' : ''))
                     : 'NAT-PMP idle',
-                ['variant' => $natpmpPort !== null ? 'info' : 'neutral', 'size' => 'sm']
+                ['variant' => $natpmpPort !== null ? 'neutral' : 'neutral', 'size' => 'sm']
             ) ?>
             <?= Chip::render('IPFilter: ' . number_format($ipfRanges) . ' ranges · ' . number_format($ipfBans) . ' bans', [
-                'variant' => $ipfRanges > 0 ? 'info' : 'neutral',
+                'variant' => 'neutral',
                 'size' => 'sm',
             ]) ?>
         </div>
@@ -153,23 +289,15 @@ $headerActions = count($headerButtons) > 1
             <?php if ($canAdmin): ?>
                 <?= Button::render('IPFilter & Bans', [
                     'href' => '/torrents/ipfilter',
-                    'variant' => 'ghost',
+                    'variant' => 'secondary',
                     'size' => 'sm',
                     'icon' => Icon::render('shield', ['size' => 'sm']),
                 ]) ?>
                 <?= Button::render('Speed Limits', [
-                    'variant' => 'ghost',
+                    'variant' => 'secondary',
                     'size' => 'sm',
                     'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
                     'attributes' => ['data-dialog-trigger' => 'dinkybt-limits-drawer'],
-                ]) ?>
-            <?php endif; ?>
-            <?php if ($canManage): ?>
-                <?= Button::render('Add Torrent', [
-                    'variant' => 'tonal',
-                    'size' => 'sm',
-                    'icon' => Icon::render('plus', ['size' => 'sm']),
-                    'attributes' => ['data-dialog-trigger' => 'dinkybt-add-drawer'],
                 ]) ?>
             <?php endif; ?>
         </div>
@@ -184,25 +312,24 @@ $headerActions = count($headerButtons) > 1
 
     <div id="dinkybt-flash" class="hidden"></div>
 
-    <?php if ($canManage): ?>
-        <div id="dinkybt-quick-upload-zone">
-            <?= FileUpload::render('quick_torrent_files', [
-                'id' => 'dinkybt-quick-upload',
-                'multiple' => true,
-                'accept' => '.torrent,application/x-bittorrent',
-                'maxSize' => 4,
-                'placeholder' => 'Drop .torrent files here or click to browse',
-                'description' => 'Files are queued paused automatically (up to 4 MiB each) · Or press Ctrl+V anywhere to paste a magnet link, info-hash, or torrent download URL.',
-            ]) ?>
-        </div>
-    <?php endif; ?>
+    <?php if (empty($preparedTorrents)): ?>
+        <?php if ($canManage): ?>
+            <div id="dinkybt-quick-upload-zone">
+                <?= FileUpload::render('quick_torrent_files', [
+                    'id' => 'dinkybt-quick-upload',
+                    'multiple' => true,
+                    'accept' => '.torrent,application/x-bittorrent',
+                    'maxSize' => 4,
+                    'placeholder' => 'Drop .torrent files here or click to browse',
+                    'description' => 'Files are queued paused automatically (up to 4 MiB each) · Or press Ctrl+V anywhere to paste a magnet link, info-hash, or torrent download URL.',
+                ]) ?>
+            </div>
+        <?php endif; ?>
 
-    <!-- Torrent list -->
-    <?php if (empty($torrents)): ?>
         <?= EmptyState::render([
             'icon' => Icon::render('network', ['size' => 'lg', 'class' => 'text-accent']),
             'title' => 'No torrents queued',
-            'description' => 'Drop a .torrent file above, press Ctrl+V to paste a magnet/torrent URL paused, or open full options.',
+            'description' => 'Drop a .torrent file above, press Ctrl+V to paste a magnet or torrent URL paused, or open full options.',
             'actions' => $canManage ? Button::render('Add Torrent / Magnet', [
                 'variant' => 'tonal',
                 'icon' => Icon::render('plus', ['size' => 'sm']),
@@ -210,200 +337,268 @@ $headerActions = count($headerButtons) > 1
             ]) : '',
         ]) ?>
     <?php else: ?>
-        <div class="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]" id="dinkybt-list">
-            <?php foreach ($torrents as $t): ?>
-                <?php
-                $hash = (string)($t['info_hash'] ?? '');
-                $name = (string)($t['name'] ?? $hash);
-                $state = (string)($t['state'] ?? 'Unknown');
-                $progressPct = round(((float)($t['progress'] ?? 0.0)) * 100.0, 1);
-                $sizeBytes = (int)($t['total_size'] ?? 0);
-                $piecesTotal = (int)($t['pieces_total'] ?? 0);
-                $files = is_array($t['files'] ?? null) ? array_values(array_filter($t['files'], 'is_array')) : [];
-                $fileCount = (int)($t['file_count'] ?? count($files));
-                $hasMeta = array_key_exists('has_metadata', $t)
-                    ? !empty($t['has_metadata'])
-                    : ($sizeBytes > 0 || $fileCount > 0 || $piecesTotal > 0);
-                $tDown = (int)($t['download_rate_bps'] ?? 0);
-                $tUp = (int)($t['upload_rate_bps'] ?? 0);
-                $ratio = number_format((float)($t['ratio'] ?? 0.0), 2);
-                $peers = (int)($t['peers_connected'] ?? 0);
-                $isPaused = strtolower($state) === 'paused';
-                $isSeq = !empty($t['sequential']);
-                $isPrivate = !empty($t['private']);
-                $category = (string)($t['category'] ?? '');
-                $threat = is_array($t['threat'] ?? null) ? $t['threat'] : [];
-                $threatLevel = strtolower((string)($threat['level'] ?? 'none'));
-                $threatDismissed = !empty($threat['dismissed']);
-                $threatReasons = is_array($threat['reasons'] ?? null) ? $threat['reasons'] : [];
-                $malwarePeersBlocked = (int)($threat['malware_peers_blocked'] ?? 0);
-                $hashScanStatus = strtolower((string)($threat['hash_scan_status'] ?? 'idle'));
-                $hashFilesChecked = (int)($threat['hash_files_checked'] ?? 0);
-                $showThreatWarning = !$threatDismissed && in_array($threatLevel, ['low', 'medium', 'high'], true);
-                $threatBadgeVariant = match ($threatLevel) {
-                    'high' => 'error',
-                    'medium' => 'warning',
-                    'low' => 'info',
-                    default => 'neutral',
-                };
-                $stateVariant = match (strtolower($state)) {
-                    'seeding' => 'success',
-                    'downloading', 'metadata', 'checking' => 'info',
-                    'paused' => 'neutral',
-                    'error' => 'error',
-                    default => 'warning',
-                };
-                ?>
-                <div class="py-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between" data-torrent-hash="<?= e($hash) ?>"<?= !$hasMeta ? ' data-resolving-meta="1"' : '' ?>>
-                    <div class="min-w-0 flex-1 space-y-2">
-                        <div class="flex flex-wrap items-center gap-2">
-                            <span class="font-medium text-[var(--text-primary)] truncate"><?= e($name) ?></span>
-                            <?= Chip::render($state, ['variant' => $stateVariant, 'size' => 'sm']) ?>
-                            <?php if (!$hasMeta): ?>
-                                <?= Chip::render('Resolving metadata…', ['variant' => 'info', 'size' => 'sm']) ?>
-                            <?php endif; ?>
-                            <?php if ($isPrivate): ?>
-                                <?= Chip::render('Private', ['variant' => 'warning', 'size' => 'sm']) ?>
-                            <?php endif; ?>
-                            <?php if ($isSeq): ?>
-                                <?= Chip::render('Sequential', ['variant' => 'info', 'size' => 'sm']) ?>
-                            <?php endif; ?>
-                            <?php if ($category !== ''): ?>
-                                <?= Chip::render($category, ['variant' => 'neutral', 'size' => 'sm']) ?>
-                            <?php endif; ?>
-                            <?php if ($showThreatWarning): ?>
-                                <?= Chip::render(
-                                    $threatLevel === 'high' ? 'High Threat Intel' : ($threatLevel === 'medium' ? 'Suspicious Intel' : 'Low Intel'),
-                                    ['variant' => $threatBadgeVariant, 'size' => 'sm']
-                                ) ?>
-                            <?php elseif ($hashScanStatus === 'clean' && $hashFilesChecked > 0): ?>
-                                <?= Chip::render('Hashes Clean (' . $hashFilesChecked . ')', ['variant' => 'success', 'size' => 'sm']) ?>
-                            <?php elseif ($hashScanStatus === 'pending'): ?>
-                                <?= Chip::render('Checking Hashes…', ['variant' => 'info', 'size' => 'sm']) ?>
-                            <?php endif; ?>
-                        </div>
+        <!-- Option 2: Master-Detail Split Workspace (M3E Segmented Queue + Persistent Inspector) -->
+        <div class="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
+            <!-- Left Pane: Filter Bar + M3E Segmented Torrent Cards -->
+            <div class="lg:col-span-7 xl:col-span-8 space-y-3 min-w-0">
+                <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                    <?= SegmentedControl::render('bt_filter', [
+                        ['value' => 'all', 'label' => 'All'],
+                        ['value' => 'downloading', 'label' => 'Downloading'],
+                        ['value' => 'paused', 'label' => 'Paused'],
+                        ['value' => 'seeding', 'label' => 'Seeding'],
+                    ], 'all', [
+                        'id' => 'dinkybt-filter',
+                        'size' => 'sm',
+                        'theme' => 'tonal',
+                    ]) ?>
+                    <?= SearchField::render('bt_search', [
+                        'id' => 'dinkybt-search',
+                        'placeholder' => 'Search queue...',
+                        'size' => 'sm',
+                        'class' => 'w-full sm:w-64',
+                    ]) ?>
+                </div>
 
-                        <?php if ($showThreatWarning && !empty($threatReasons)): ?>
-                            <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3 text-xs space-y-2">
-                                <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <span class="font-medium text-[var(--text-primary)]">
-                                        Threat Intelligence Warning (files intact — not stripped)
+                <ul class="ui-list-segmented" id="dinkybt-list">
+                    <?php foreach ($preparedTorrents as $pt): ?>
+                        <?php
+                        $isSelected = $pt['hash'] === $initialSelectedHash;
+                        $searchBlob = strtolower($pt['display_name'] . ' ' . $pt['raw_name'] . ' ' . $pt['hash'] . ' ' . $pt['category']);
+                        $rowBorder = $isSelected ? ' border-accent/60 bg-surface-elevated/35' : '';
+                        ?>
+                        <li
+                            class="px-4 py-3.5 cursor-pointer transition-colors hover:bg-surface-elevated/25<?= $rowBorder ?>"
+                            data-torrent-row="1"
+                            data-torrent-hash="<?= e($pt['hash']) ?>"
+                            data-filter-bucket="<?= e($pt['filter_bucket']) ?>"
+                            data-search="<?= e($searchBlob) ?>"
+                            <?= !$pt['has_metadata'] ? 'data-resolving-meta="1"' : '' ?>
+                        >
+                            <!-- Line 1: Clean Title + Quiet Quality Badges + Status/Intel Pills -->
+                            <div class="flex items-center justify-between gap-3">
+                                <div class="min-w-0 flex items-center gap-2">
+                                    <span class="font-medium text-sm text-[var(--text-primary)] truncate" data-tooltip="<?= e($pt['raw_name']) ?>">
+                                        <?= e($pt['display_name']) ?>
                                     </span>
-                                    <?php if ($canManage): ?>
-                                        <?= Button::render($isPaused ? 'Trust & Resume' : 'Trust / Dismiss', [
-                                            'size' => 'sm',
-                                            'variant' => 'ghost',
-                                            'icon' => Icon::render('check', ['size' => 'sm']),
-                                            'attributes' => [
-                                                'data-bt-action' => 'trust',
-                                                'data-hash' => $hash,
-                                                'data-resume' => $isPaused ? '1' : '0',
-                                            ],
-                                        ]) ?>
+                                    <?php foreach (array_slice($pt['tags'], 0, 2) as $tag): ?>
+                                        <span class="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-xl bg-surface-elevated text-xs font-medium text-[var(--text-secondary)] shrink-0">
+                                            <?= e($tag) ?>
+                                        </span>
+                                    <?php endforeach; ?>
+                                </div>
+
+                                <div class="flex items-center gap-1.5 shrink-0">
+                                    <?php if ($pt['show_threat']): ?>
+                                        <?php
+                                        $threatColor = $pt['threat_level'] === 'high' ? 'text-[var(--status-danger)]' : 'text-[var(--status-warning)]';
+                                        $threatTip = ucfirst($pt['threat_level']) . ' Intel — click row to inspect details';
+                                        ?>
+                                        <span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-surface-elevated border border-border-subtle <?= $threatColor ?>" data-tooltip="<?= e($threatTip) ?>">
+                                            <?= Icon::render('shield-alert', ['size' => 'xs']) ?>
+                                        </span>
+                                    <?php endif; ?>
+                                    <?php if (!$pt['has_metadata']): ?>
+                                        <?= Chip::render('Resolving metadata…', ['variant' => 'info', 'size' => 'sm']) ?>
+                                    <?php endif; ?>
+                                    <?= Chip::render($pt['state'], ['variant' => $pt['state_variant'], 'size' => 'sm']) ?>
+                                </div>
+                            </div>
+
+                            <!-- Line 2: Compact Progress + Essential Metrics + Joined Action Buttons -->
+                            <div class="mt-2.5 flex items-center justify-between gap-3">
+                                <div class="min-w-0 flex-1 flex flex-wrap items-center gap-2.5 text-xs text-[var(--text-secondary)] tabular-nums">
+                                    <?php if ($pt['has_metadata']): ?>
+                                        <div class="w-28 sm:w-36 shrink-0">
+                                            <?= Progress::render($pt['progress'], [
+                                                'size' => 'sm',
+                                                'variant' => $pt['state_variant'] === 'success' ? 'success' : 'default',
+                                            ]) ?>
+                                        </div>
+                                        <span><?= e((string)$pt['progress']) ?>%</span>
+                                        <span aria-hidden="true">·</span>
+                                        <span><?= e($pt['size_label']) ?></span>
+                                        <?php if (!$pt['is_paused'] && ($pt['down_bps'] > 0 || $pt['up_bps'] > 0 || $pt['peers'] > 0)): ?>
+                                            <span aria-hidden="true">·</span>
+                                            <span class="text-accent"><?= e($pt['down_bps'] > 0 ? $pt['down_label'] : $pt['up_label']) ?></span>
+                                            <span aria-hidden="true">·</span>
+                                            <span><?= (int)$pt['peers'] ?> <?= $pt['peers'] === 1 ? 'peer' : 'peers' ?></span>
+                                        <?php endif; ?>
+                                    <?php else: ?>
+                                        <span><?= $pt['peers'] > 0 ? ('Peers: ' . (int)$pt['peers']) : 'Discovering peers over VPN…' ?></span>
                                     <?php endif; ?>
                                 </div>
-                                <ul class="list-disc pl-5 space-y-0.5 text-[var(--text-secondary)]">
-                                    <?php foreach ($threatReasons as $reason): ?>
-                                        <li><?= e((string)$reason) ?></li>
-                                    <?php endforeach; ?>
-                                </ul>
+
+                                <?php if ($canManage): ?>
+                                    <div class="shrink-0" data-bt-actions-wrap="1">
+                                        <?= ButtonGroup::render([
+                                            Button::render($pt['is_paused'] ? 'Resume' : 'Pause', [
+                                                'size' => 'sm',
+                                                'variant' => 'secondary',
+                                                'tooltip' => $pt['is_paused'] ? 'Resume torrent' : 'Pause torrent',
+                                                'attributes' => [
+                                                    'data-bt-action' => $pt['is_paused'] ? 'resume' : 'pause',
+                                                    'data-hash' => $pt['hash'],
+                                                ],
+                                            ]),
+                                            Button::render('', [
+                                                'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+                                                'size' => 'icon-sm',
+                                                'variant' => $pt['sequential'] ? 'tonal' : 'secondary',
+                                                'tooltip' => $pt['sequential'] ? 'Disable Sequential' : 'Enable Sequential',
+                                                'attributes' => [
+                                                    'data-bt-action' => 'sequential',
+                                                    'data-hash' => $pt['hash'],
+                                                    'data-next' => $pt['sequential'] ? '0' : '1',
+                                                ],
+                                            ]),
+                                            Button::delete([
+                                                'tooltip' => 'Remove Torrent',
+                                                'attributes' => [
+                                                    'data-bt-action' => 'remove',
+                                                    'data-hash' => $pt['hash'],
+                                                ],
+                                            ]),
+                                        ], ['variant' => 'joined', 'size' => 'sm']) ?>
+                                    </div>
+                                <?php endif; ?>
                             </div>
-                        <?php endif; ?>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
 
-                        <?= Progress::render($progressPct, [
-                            'size' => 'sm',
-                            'variant' => $stateVariant === 'success' ? 'success' : 'default',
-                        ]) ?>
+                <div id="dinkybt-filter-empty" class="hidden rounded-3xl border border-[var(--border-subtle)] bg-surface-raised px-4 py-8 text-center text-sm text-[var(--text-secondary)]">
+                    No torrents match your current filter.
+                </div>
+            </div>
 
-                        <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)] tabular-nums">
-                            <span><?= $hasMeta ? (e((string)$progressPct) . '% of ' . e(format_bytes($sizeBytes))) : 'Fetching metadata…' ?></span>
-                            <?php if ($fileCount > 0): ?>
-                                <span aria-hidden="true">·</span>
-                                <span><?= $fileCount ?> <?= $fileCount === 1 ? 'file' : 'files' ?></span>
-                            <?php endif; ?>
-                            <?php if ($piecesTotal > 0): ?>
-                                <span aria-hidden="true">·</span>
-                                <span><?= number_format($piecesTotal) ?> pieces</span>
-                            <?php endif; ?>
-                            <span aria-hidden="true">·</span>
-                            <span>Down: <?= e($fmtRate($tDown)) ?></span>
-                            <span aria-hidden="true">·</span>
-                            <span>Up: <?= e($fmtRate($tUp)) ?></span>
-                            <span aria-hidden="true">·</span>
-                            <span>Ratio: <?= e($ratio) ?></span>
-                            <span aria-hidden="true">·</span>
-                            <span>Peers: <?= (int)$peers ?></span>
-                            <?php if ($malwarePeersBlocked > 0): ?>
-                                <span aria-hidden="true">·</span>
-                                <span>Malware IPs blocked: <?= (int)$malwarePeersBlocked ?></span>
-                            <?php endif; ?>
+            <!-- Right Pane: Persistent Torrent Inspector + Compact Quick Uploader -->
+            <aside class="lg:col-span-5 xl:col-span-4 space-y-4 lg:sticky lg:top-4 min-w-0">
+                <section id="dinkybt-inspector" class="rounded-3xl border border-[var(--border-subtle)] bg-surface-raised p-5 space-y-4">
+                    <?php if ($selectedEntry !== null): ?>
+                        <div class="flex items-center justify-between gap-2 text-xs">
+                            <span class="font-semibold uppercase tracking-wider text-accent">Torrent Inspector</span>
+                            <span id="ins-meta-summary" class="text-[var(--text-secondary)] tabular-nums">
+                                <?= $selectedEntry['has_metadata']
+                                    ? (number_format($selectedEntry['pieces_total']) . ' pieces · ' . e($selectedEntry['size_label']))
+                                    : 'Resolving metadata…' ?>
+                            </span>
                         </div>
 
-                        <?php if (!empty($files)): ?>
-                            <details class="pt-1 group">
-                                <summary class="cursor-pointer select-none text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5">
-                                    <?= Icon::render('folder', ['size' => 'xs']) ?>
-                                    <span>Files (<?= number_format($fileCount) ?>) · <?= e(format_bytes($sizeBytes)) ?></span>
-                                </summary>
-                                <div class="mt-2 max-h-56 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] divide-y divide-[var(--border-subtle)]">
-                                    <?php foreach ($files as $f): ?>
-                                        <?php
-                                        $fpath = (string)($f['path'] ?? '');
-                                        $flen = (int)($f['length'] ?? 0);
-                                        $fprog = round(((float)($f['progress'] ?? 0.0)) * 100.0, 1);
-                                        ?>
-                                        <div class="px-3 py-1.5 flex items-center justify-between gap-3 text-xs">
-                                            <span class="font-mono text-[var(--text-primary)] truncate" data-tooltip="<?= e($fpath) ?>"><?= e($fpath) ?></span>
+                        <div class="space-y-1.5">
+                            <h2 id="ins-title" class="text-base font-semibold text-[var(--text-primary)] leading-snug break-words">
+                                <?= e($selectedEntry['display_name']) ?>
+                            </h2>
+                            <p id="ins-raw-name" class="text-xs font-mono text-[var(--text-secondary)] break-all<?= $selectedEntry['was_cleaned'] ? '' : ' hidden' ?>">
+                                <?= e($selectedEntry['raw_name']) ?>
+                            </p>
+                            <div id="ins-tags" class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <?php foreach ($selectedEntry['tags'] as $tag): ?>
+                                    <?= Chip::render($tag, ['variant' => 'neutral', 'size' => 'sm']) ?>
+                                <?php endforeach; ?>
+                                <?php if ($selectedEntry['private']): ?>
+                                    <?= Chip::render('Private', ['variant' => 'warning', 'size' => 'sm']) ?>
+                                <?php endif; ?>
+                                <?php if ($selectedEntry['category'] !== ''): ?>
+                                    <?= Chip::render($selectedEntry['category'], ['variant' => 'info', 'size' => 'sm']) ?>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+
+                        <!-- Threat Intel Notice (compact, shown only when torrent has active threat findings) -->
+                        <div id="ins-threat-box" class="<?= $selectedEntry['show_threat'] ? '' : 'hidden' ?> rounded-xl border border-[var(--border-strong)] bg-surface-sunken p-3.5 space-y-2.5">
+                            <div class="flex items-start justify-between gap-2">
+                                <div class="min-w-0 space-y-1">
+                                    <div class="flex items-center gap-1.5 text-xs font-semibold text-[var(--status-warning)]">
+                                        <?= Icon::render('shield-alert', ['size' => 'xs']) ?>
+                                        <span id="ins-threat-heading">
+                                            <?= e(ucfirst($selectedEntry['threat_level']) . ' Intel' . ($selectedEntry['malware_peers_blocked'] > 0 ? (' — ' . $selectedEntry['malware_peers_blocked'] . ' peer' . ($selectedEntry['malware_peers_blocked'] === 1 ? '' : 's') . ' blocked') : '')) ?>
+                                        </span>
+                                    </div>
+                                    <p id="ins-threat-reason" class="text-xs text-[var(--text-secondary)] leading-relaxed">
+                                        <?= e($selectedEntry['threat_reasons'][0] ?? 'Files intact — non-destructive threat intelligence alert.') ?>
+                                    </p>
+                                </div>
+                                <?php if ($canManage): ?>
+                                    <div class="shrink-0">
+                                        <?= Button::render($selectedEntry['is_paused'] ? 'Trust & Resume' : 'Trust / Dismiss', [
+                                            'size' => 'sm',
+                                            'variant' => 'secondary',
+                                            'attributes' => [
+                                                'id' => 'ins-trust-btn',
+                                                'data-bt-action' => 'trust',
+                                                'data-hash' => $selectedEntry['hash'],
+                                                'data-resume' => $selectedEntry['is_paused'] ? '1' : '0',
+                                            ],
+                                        ]) ?>
+                                    </div>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+
+                        <!-- 3-Column Transfer Telemetry -->
+                        <div class="grid grid-cols-3 gap-3 border-y border-[var(--border-subtle)] py-3 text-xs tabular-nums">
+                            <div>
+                                <div class="text-[var(--text-secondary)]">Progress</div>
+                                <div id="ins-progress" class="mt-0.5 font-semibold text-[var(--text-primary)]"><?= e((string)$selectedEntry['progress']) ?>%</div>
+                            </div>
+                            <div>
+                                <div class="text-[var(--text-secondary)]">Ratio</div>
+                                <div id="ins-ratio" class="mt-0.5 font-semibold text-[var(--text-primary)]"><?= e($selectedEntry['ratio']) ?></div>
+                            </div>
+                            <div>
+                                <div class="text-[var(--text-secondary)]">Sequential</div>
+                                <div id="ins-seq" class="mt-0.5 font-semibold text-[var(--text-primary)]"><?= $selectedEntry['sequential'] ? 'On' : 'Off' ?></div>
+                            </div>
+                        </div>
+
+                        <!-- Files Tree -->
+                        <div class="space-y-2">
+                            <div class="flex items-center justify-between text-xs">
+                                <span id="ins-files-label" class="font-semibold text-[var(--text-primary)]">
+                                    Files (<?= number_format($selectedEntry['file_count']) ?>)
+                                </span>
+                                <span id="ins-files-size" class="text-[var(--text-secondary)] tabular-nums">
+                                    <?= $selectedEntry['has_metadata'] ? e($selectedEntry['size_label']) : 'Pending' ?>
+                                </span>
+                            </div>
+                            <div id="ins-files-list" class="max-h-72 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-surface-sunken divide-y divide-[var(--border-subtle)]">
+                                <?php if (empty($selectedEntry['files'])): ?>
+                                    <div class="px-3 py-4 text-xs text-[var(--text-secondary)] text-center">
+                                        <?= $selectedEntry['has_metadata'] ? 'No file entries reported.' : 'Waiting for BEP-9 metadata over ProtonVPN…' ?>
+                                    </div>
+                                <?php else: ?>
+                                    <?php foreach ($selectedEntry['files'] as $f): ?>
+                                        <div class="px-3 py-2 flex items-center justify-between gap-3 text-xs">
+                                            <span class="inline-flex items-center gap-2 min-w-0">
+                                                <span class="text-[var(--text-secondary)] shrink-0"><?= Icon::render('file-text', ['size' => 'xs']) ?></span>
+                                                <span class="font-mono text-[var(--text-primary)] truncate" data-tooltip="<?= e($f['path']) ?>"><?= e($f['display']) ?></span>
+                                            </span>
                                             <span class="shrink-0 text-[var(--text-secondary)] tabular-nums">
-                                                <?= e(format_bytes($flen)) ?><?= $fprog > 0 ? (' · ' . e((string)$fprog) . '%') : '' ?>
+                                                <?= e($f['size_label']) ?><?= $f['progress'] > 0 ? (' · ' . e((string)$f['progress']) . '%') : '' ?>
                                             </span>
                                         </div>
                                     <?php endforeach; ?>
-                                    <?php if ($fileCount > count($files)): ?>
-                                        <div class="px-3 py-1.5 text-xs text-[var(--text-secondary)]">
-                                            Showing first <?= number_format(count($files)) ?> of <?= number_format($fileCount) ?> files.
-                                        </div>
-                                    <?php endif; ?>
-                                </div>
-                            </details>
-                        <?php endif; ?>
-                    </div>
-
-                    <?php if ($canManage): ?>
-                        <div class="flex items-center gap-2 shrink-0">
-                            <?= ButtonGroup::render([
-                                Button::render($isPaused ? 'Resume' : 'Pause', [
-                                    'size' => 'sm',
-                                    'variant' => 'secondary',
-                                    'tooltip' => $isPaused ? 'Resume torrent' : 'Pause torrent',
-                                    'attributes' => [
-                                        'data-bt-action' => $isPaused ? 'resume' : 'pause',
-                                        'data-hash' => $hash,
-                                    ],
-                                ]),
-                                Button::render('', [
-                                    'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
-                                    'size' => 'icon-sm',
-                                    'variant' => $isSeq ? 'tonal' : 'secondary',
-                                    'tooltip' => $isSeq ? 'Disable Sequential' : 'Enable Sequential',
-                                    'attributes' => [
-                                        'data-bt-action' => 'sequential',
-                                        'data-hash' => $hash,
-                                        'data-next' => $isSeq ? '0' : '1',
-                                    ],
-                                ]),
-                                Button::delete([
-                                    'tooltip' => 'Remove Torrent',
-                                    'attributes' => [
-                                        'data-bt-action' => 'remove',
-                                        'data-hash' => $hash,
-                                    ],
-                                ]),
-                            ], ['variant' => 'joined', 'size' => 'sm']) ?>
+                                <?php endif; ?>
+                            </div>
                         </div>
                     <?php endif; ?>
-                </div>
-            <?php endforeach; ?>
+                </section>
+
+                <?php if ($canManage): ?>
+                    <div id="dinkybt-quick-upload-zone">
+                        <?= FileUpload::render('quick_torrent_files', [
+                            'id' => 'dinkybt-quick-upload',
+                            'variant' => 'compact',
+                            'multiple' => true,
+                            'accept' => '.torrent,application/x-bittorrent',
+                            'maxSize' => 4,
+                            'placeholder' => 'Drop .torrent files or browse',
+                            'description' => 'Queues paused · or press Ctrl+V anywhere to paste link',
+                        ]) ?>
+                    </div>
+                <?php endif; ?>
+            </aside>
         </div>
     <?php endif; ?>
 </div>
@@ -453,7 +648,7 @@ $headerActions = count($headerButtons) > 1
         'id' => 'dinkybt-add-drawer',
         'side' => 'right',
         'title' => 'Add Torrent or Magnet',
-        'description' => 'Queue a download inside dinkybt.',
+        'description' => 'Queue a download inside dinkybt over ProtonVPN.',
         'content' => $addForm,
     ]) ?>
 <?php endif; ?>
@@ -491,8 +686,10 @@ $headerActions = count($headerButtons) > 1
     'id' => 'dinkybt-torrents-loading',
     'icon' => 'network',
     'title' => 'Adding Torrent...',
-    'description' => 'Queuing torrent paused inside dinkybt...',
+    'description' => 'Fetching torrent metadata over ProtonVPN (paused)...',
 ]) ?>
+
+<script id="dinkybt-torrents-data" type="application/json"><?= $inspectorJson ?></script>
 
 <script nonce="<?= e(csp_nonce()) ?>">
 (function () {
@@ -505,11 +702,23 @@ $headerActions = count($headerButtons) > 1
     const overlayCard = overlayEl ? overlayEl.querySelector('[data-loading-card]') : null;
     const overlayTitle = overlayEl ? overlayEl.querySelector('.loading-title') : null;
     const overlayDesc = overlayEl ? overlayEl.querySelector('.loading-desc') : null;
+    const dataScript = document.getElementById('dinkybt-torrents-data');
+    const torrentsByHash = new Map();
+    if (dataScript) {
+        try {
+            const parsed = JSON.parse(dataScript.textContent || '[]');
+            if (Array.isArray(parsed)) {
+                parsed.forEach((item) => {
+                    if (item && item.hash) torrentsByHash.set(item.hash, item);
+                });
+            }
+        } catch (_) {}
+    }
 
     function showLoading(title, description) {
         if (!overlayEl) return;
         if (overlayTitle) overlayTitle.textContent = title || 'Adding Torrent...';
-        if (overlayDesc) overlayDesc.textContent = description || 'Queuing torrent paused inside dinkybt...';
+        if (overlayDesc) overlayDesc.textContent = description || 'Fetching torrent metadata over ProtonVPN (paused)...';
         overlayEl.classList.remove('opacity-0', 'pointer-events-none');
         overlayEl.classList.add('opacity-100', 'pointer-events-auto');
         if (overlayCard) {
@@ -604,8 +813,6 @@ $headerActions = count($headerButtons) > 1
         if (rawMatches && rawMatches.length > 0) {
             return Array.from(new Set(rawMatches.map((m) => m.trim()))).map((magnet) => ({ magnet }));
         }
-        // Support pasting bare BitTorrent v1/v2 info-hashes, hash-bearing torrent download URLs
-        // (e.g. https://yts.pw/torrent/download/<40-hex>), and direct .torrent URLs (fetched inside wg-torrent).
         const items = [];
         const seen = new Set();
         for (const rawLine of text.split(/\r?\n/)) {
@@ -634,6 +841,162 @@ $headerActions = count($headerButtons) > 1
         return items;
     }
 
+    // 1. Master-detail Torrent Inspector selection
+    function renderInspector(hash) {
+        const t = torrentsByHash.get(hash);
+        if (!t) return;
+        document.querySelectorAll('[data-torrent-row="1"]').forEach((row) => {
+            const active = row.dataset.torrentHash === hash;
+            row.classList.toggle('border-accent/60', active);
+            row.classList.toggle('bg-surface-elevated/35', active);
+        });
+
+        const metaSummary = document.getElementById('ins-meta-summary');
+        const titleEl = document.getElementById('ins-title');
+        const rawEl = document.getElementById('ins-raw-name');
+        const tagsEl = document.getElementById('ins-tags');
+        const threatBox = document.getElementById('ins-threat-box');
+        const threatHead = document.getElementById('ins-threat-heading');
+        const threatReason = document.getElementById('ins-threat-reason');
+        const trustBtn = document.getElementById('ins-trust-btn');
+        const progEl = document.getElementById('ins-progress');
+        const ratioEl = document.getElementById('ins-ratio');
+        const seqEl = document.getElementById('ins-seq');
+        const filesLabel = document.getElementById('ins-files-label');
+        const filesSize = document.getElementById('ins-files-size');
+        const filesList = document.getElementById('ins-files-list');
+
+        if (metaSummary) {
+            metaSummary.textContent = t.has_metadata
+                ? (Number(t.pieces_total || 0).toLocaleString() + ' pieces · ' + t.size_label)
+                : 'Resolving metadata…';
+        }
+        if (titleEl) titleEl.textContent = t.display_name || t.raw_name || hash;
+        if (rawEl) {
+            rawEl.textContent = t.raw_name || '';
+            rawEl.classList.toggle('hidden', !t.was_cleaned);
+        }
+        if (tagsEl) {
+            tagsEl.replaceChildren();
+            const badges = []
+                .concat(Array.isArray(t.tags) ? t.tags : [])
+                .concat(t.private ? ['Private'] : [])
+                .concat(t.category ? [t.category] : []);
+            badges.forEach((lbl) => {
+                const span = document.createElement('span');
+                span.className = 'inline-flex items-center px-2 py-0.5 rounded-full bg-surface-elevated border border-border-subtle text-xs text-text-secondary';
+                span.textContent = lbl;
+                tagsEl.appendChild(span);
+            });
+        }
+        if (threatBox) {
+            threatBox.classList.toggle('hidden', !t.show_threat);
+            if (t.show_threat) {
+                const lvl = String(t.threat_level || 'low');
+                const cap = lvl.charAt(0).toUpperCase() + lvl.slice(1);
+                const blocked = Number(t.malware_peers_blocked || 0);
+                if (threatHead) {
+                    threatHead.textContent = cap + ' Intel' + (blocked > 0 ? (' — ' + blocked + ' peer' + (blocked === 1 ? '' : 's') + ' blocked') : '');
+                }
+                if (threatReason) {
+                    threatReason.textContent = (Array.isArray(t.threat_reasons) && t.threat_reasons[0])
+                        ? t.threat_reasons[0]
+                        : 'Files intact — non-destructive threat intelligence alert.';
+                }
+                if (trustBtn) {
+                    trustBtn.dataset.hash = t.hash;
+                    trustBtn.dataset.resume = t.is_paused ? '1' : '0';
+                    trustBtn.textContent = t.is_paused ? 'Trust & Resume' : 'Trust / Dismiss';
+                }
+            }
+        }
+        if (progEl) progEl.textContent = String(t.progress) + '%';
+        if (ratioEl) ratioEl.textContent = String(t.ratio);
+        if (seqEl) seqEl.textContent = t.sequential ? 'On' : 'Off';
+        if (filesLabel) filesLabel.textContent = 'Files (' + Number(t.file_count || 0).toLocaleString() + ')';
+        if (filesSize) filesSize.textContent = t.has_metadata ? t.size_label : 'Pending';
+
+        if (filesList) {
+            filesList.replaceChildren();
+            const list = Array.isArray(t.files) ? t.files : [];
+            if (list.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'px-3 py-4 text-xs text-text-secondary text-center';
+                empty.textContent = t.has_metadata
+                    ? 'No file entries reported.'
+                    : 'Waiting for BEP-9 metadata over ProtonVPN…';
+                filesList.appendChild(empty);
+            } else {
+                list.forEach((f) => {
+                    const row = document.createElement('div');
+                    row.className = 'px-3 py-2 flex items-center justify-between gap-3 text-xs';
+                    const nameSpan = document.createElement('span');
+                    nameSpan.className = 'font-mono text-text-primary truncate';
+                    nameSpan.dataset.tooltip = f.path || f.display || '';
+                    nameSpan.textContent = f.display || f.path || '';
+                    const sizeSpan = document.createElement('span');
+                    sizeSpan.className = 'shrink-0 text-text-secondary tabular-nums';
+                    sizeSpan.textContent = f.size_label + (f.progress > 0 ? (' · ' + f.progress + '%') : '');
+                    row.appendChild(nameSpan);
+                    row.appendChild(sizeSpan);
+                    filesList.appendChild(row);
+                });
+            }
+        }
+    }
+
+    document.querySelectorAll('[data-torrent-row="1"]').forEach((row) => {
+        row.addEventListener('click', (ev) => {
+            if (ev.target instanceof Element && ev.target.closest('[data-bt-actions-wrap], button, a')) {
+                return;
+            }
+            const hash = row.dataset.torrentHash || '';
+            if (hash) renderInspector(hash);
+        });
+    });
+
+    // 2. Live Filter + Search
+    let activeFilter = 'all';
+    const searchInput = document.getElementById('dinkybt-search');
+    const filterEmpty = document.getElementById('dinkybt-filter-empty');
+    function applyQueueFilters() {
+        const q = searchInput ? String(searchInput.value || '').trim().toLowerCase() : '';
+        let visibleCount = 0;
+        let firstVisibleHash = '';
+        document.querySelectorAll('[data-torrent-row="1"]').forEach((row) => {
+            const bucket = row.dataset.filterBucket || 'all';
+            const hay = row.dataset.search || '';
+            const matchFilter = activeFilter === 'all' || bucket === activeFilter;
+            const matchSearch = q === '' || hay.includes(q);
+            const show = matchFilter && matchSearch;
+            row.classList.toggle('hidden', !show);
+            if (show) {
+                visibleCount++;
+                if (!firstVisibleHash) firstVisibleHash = row.dataset.torrentHash || '';
+            }
+        });
+        if (filterEmpty) filterEmpty.classList.toggle('hidden', visibleCount > 0);
+        if (visibleCount > 0 && firstVisibleHash) {
+            const activeRow = document.querySelector('[data-torrent-row="1"].border-accent\\/60');
+            if (!activeRow || activeRow.classList.contains('hidden')) {
+                renderInspector(firstVisibleHash);
+            }
+        }
+    }
+    const filterWrap = document.getElementById('dinkybt-filter');
+    if (filterWrap) {
+        filterWrap.addEventListener('change', (ev) => {
+            if (ev.target && ev.target.value) {
+                activeFilter = String(ev.target.value);
+                applyQueueFilters();
+            }
+        });
+    }
+    if (searchInput) {
+        searchInput.addEventListener('input', applyQueueFilters);
+    }
+
+    // 3. Paused Queueing (Quick Dropzone + Page Drop + Ctrl+V Paste)
     let queueBusy = false;
 
     async function queuePausedItems(torrentFiles, payloads) {
@@ -680,7 +1043,6 @@ $headerActions = count($headerButtons) > 1
     }
 
     if (canManage) {
-        // Quick big dropzone & file picker on the main /torrents workspace (adds paused).
         const quickZone = document.getElementById('dinkybt-quick-upload-zone');
         const quickInput = document.getElementById('dinkybt-quick-upload');
         const quickDropzone = quickZone ? quickZone.querySelector('.ui-file-upload-dropzone') : null;
@@ -708,7 +1070,6 @@ $headerActions = count($headerButtons) > 1
             });
         }
 
-        // Page-wide drag-and-drop fallback for .torrent files dropped anywhere outside open dialogs/dropzones.
         document.addEventListener('dragover', (ev) => {
             if (isEditableTarget(document.activeElement) || document.querySelector('dialog[open]')) return;
             if (ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes('Files')) {
@@ -731,7 +1092,6 @@ $headerActions = count($headerButtons) > 1
             const cd = ev.clipboardData;
             if (!cd) return;
 
-            // 1. Check for copied .torrent files in clipboard.
             const torrentFiles = [];
             if (cd.files && cd.files.length > 0) {
                 for (const file of filterTorrentFiles(cd.files)) {
@@ -747,21 +1107,16 @@ $headerActions = count($headerButtons) > 1
                 }
             }
 
-            // 2. Otherwise inspect plain text for magnet URIs, info-hashes, or torrent download URLs.
             const plain = torrentFiles.length === 0 ? String(cd.getData('text/plain') || '').trim() : '';
             const payloads = torrentFiles.length === 0 ? extractClipboardPayloads(plain) : [];
+            if (torrentFiles.length === 0 && payloads.length === 0) return;
 
-            if (torrentFiles.length === 0 && payloads.length === 0) {
-                return;
-            }
-
-            // 3. Queue every pasted torrent in paused state.
             ev.preventDefault();
             await queuePausedItems(torrentFiles, payloads);
         });
     }
 
-    // Auto-refresh once when any paused magnet finishes resolving BEP-9 metadata in dinkybt.
+    // 4. Auto-refresh when any paused magnet finishes resolving BEP-9 metadata
     const resolvingNodes = Array.from(document.querySelectorAll('[data-resolving-meta="1"]'));
     if (resolvingNodes.length > 0) {
         const pendingHashes = new Set(resolvingNodes.map((el) => el.dataset.torrentHash || '').filter(Boolean));
@@ -781,12 +1136,14 @@ $headerActions = count($headerButtons) > 1
         }, 3000);
     }
 
+    // 5. Add Torrent drawer form + Bandwidth Limits form + Row Actions
     const addForm = document.getElementById('dinkybt-add-form');
     if (addForm) {
         addForm.addEventListener('submit', async (ev) => {
             ev.preventDefault();
             const fd = new FormData(addForm);
             fd.append('csrf_token', csrf);
+            showLoading('Adding Torrent...', 'Sending torrent to dinkybt over ProtonVPN...');
             try {
                 const res = await fetch('/torrents/add', {
                     method: 'POST',
@@ -799,7 +1156,8 @@ $headerActions = count($headerButtons) > 1
                 }
                 window.location.reload();
             } catch (err) {
-                alert(err.message);
+                hideLoading();
+                notify(err && err.message ? err.message : 'Failed to add torrent', 'error');
             }
         });
     }
@@ -816,38 +1174,40 @@ $headerActions = count($headerButtons) > 1
                 });
                 window.location.reload();
             } catch (err) {
-                alert(err.message);
+                notify(err && err.message ? err.message : 'Failed to save limits', 'error');
             }
         });
     }
 
-    document.querySelectorAll('[data-bt-action]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-            const action = btn.dataset.btAction;
-            const hash = btn.dataset.hash;
-            if (!hash) return;
-            try {
-                if (action === 'pause') {
-                    await postJson('/torrents/' + encodeURIComponent(hash) + '/pause', {});
-                } else if (action === 'resume') {
-                    await postJson('/torrents/' + encodeURIComponent(hash) + '/resume', {});
-                } else if (action === 'sequential') {
-                    await postJson('/torrents/' + encodeURIComponent(hash) + '/options', {
-                        sequential: btn.dataset.next === '1'
-                    });
-                } else if (action === 'trust') {
-                    await postJson('/torrents/' + encodeURIComponent(hash) + '/trust', {
-                        resume: btn.dataset.resume === '1'
-                    });
-                } else if (action === 'remove') {
-                    const deleteFiles = window.confirm('Also delete downloaded files from disk? Click Cancel to keep files or OK to delete.');
-                    await postJson('/torrents/' + encodeURIComponent(hash) + '/remove', { delete_files: deleteFiles });
-                }
-                window.location.reload();
-            } catch (err) {
-                alert(err.message);
+    document.addEventListener('click', async (ev) => {
+        const btn = ev.target instanceof Element ? ev.target.closest('[data-bt-action]') : null;
+        if (!btn) return;
+        const action = btn.dataset.btAction;
+        const hash = btn.dataset.hash;
+        if (!action || !hash) return;
+        ev.stopPropagation();
+        try {
+            if (action === 'pause') {
+                await postJson('/torrents/' + encodeURIComponent(hash) + '/pause', {});
+            } else if (action === 'resume') {
+                await postJson('/torrents/' + encodeURIComponent(hash) + '/resume', {});
+            } else if (action === 'sequential') {
+                await postJson('/torrents/' + encodeURIComponent(hash) + '/options', {
+                    sequential: btn.dataset.next === '1'
+                });
+            } else if (action === 'trust') {
+                await postJson('/torrents/' + encodeURIComponent(hash) + '/trust', {
+                    resume: btn.dataset.resume === '1'
+                });
+            } else if (action === 'remove') {
+                const delFiles = window.confirm('Also delete downloaded files from disk?\nClick OK to delete files, or Cancel to remove only the torrent entry.');
+                if (!window.confirm('Confirm removing this torrent?')) return;
+                await postJson('/torrents/' + encodeURIComponent(hash) + '/remove', { delete_files: delFiles });
             }
-        });
+            window.location.reload();
+        } catch (err) {
+            notify(err && err.message ? err.message : 'Action failed', 'error');
+        }
     });
 })();
 </script>
