@@ -333,16 +333,31 @@ final class TorrentsService
     {
         $magnet = trim((string)($input['magnet'] ?? ''));
         $torrentB64 = trim((string)($input['torrent_b64'] ?? ''));
+        $torrentUrl = trim((string)($input['torrent_url'] ?? ''));
 
-        if ($magnet === '' && $torrentB64 === '') {
-            throw new InvalidArgumentException('Provide a magnet link or a .torrent file.');
+        if ($magnet === '' && $torrentB64 === '' && $torrentUrl === '') {
+            throw new InvalidArgumentException('Provide a magnet link, torrent URL, or .torrent file.');
         }
-        // Normalize bare BitTorrent v1/v2 info-hashes and hash-bearing torrent download URLs
-        // (e.g. https://yts.pw/torrent/download/<40-hex>) into magnet URIs without any host HTTP fetch.
+
+        // If a torrent download URL was pasted into the magnet field, route it through
+        // dinkybt-daemon's VPN-isolated torrent_url fetcher (with optional magnet fallback).
+        if ($magnet !== '' && $torrentUrl === '' && preg_match('#^https?://#i', $magnet) === 1) {
+            $torrentUrl = $magnet;
+            $magnet = self::extractMagnetFromInput($torrentUrl) ?? '';
+        }
+
+        if ($torrentUrl !== '') {
+            self::validateTorrentUrl($torrentUrl);
+            if ($magnet === '') {
+                $magnet = self::extractMagnetFromInput($torrentUrl) ?? '';
+            }
+        }
+
+        // Normalize bare BitTorrent v1/v2 info-hashes into magnet URIs.
         if ($magnet !== '' && !str_starts_with(strtolower($magnet), 'magnet:?')) {
             $normalized = self::extractMagnetFromInput($magnet);
             if ($normalized === null) {
-                throw new InvalidArgumentException('Magnet URI must start with "magnet:?" (or be a valid BitTorrent info-hash / torrent hash URL).');
+                throw new InvalidArgumentException('Magnet URI must start with "magnet:?" (or be a valid BitTorrent info-hash).');
             }
             $magnet = $normalized;
         }
@@ -361,10 +376,15 @@ final class TorrentsService
             'sequential' => self::toBool($input['sequential'] ?? false),
             'first_last_priority' => self::toBool($input['first_last_priority'] ?? false),
         ];
-        if ($magnet !== '') {
-            $payload['magnet'] = $magnet;
-        } else {
+        if ($torrentB64 !== '') {
             $payload['torrent_b64'] = $torrentB64;
+        } else {
+            if ($torrentUrl !== '') {
+                $payload['torrent_url'] = $torrentUrl;
+            }
+            if ($magnet !== '') {
+                $payload['magnet'] = $magnet;
+            }
         }
 
         return $this->client()->addTorrent($payload);
@@ -530,6 +550,28 @@ final class TorrentsService
             throw new InvalidArgumentException('Invalid IP or CIDR target.');
         }
         return $this->client()->unbanPeer($target);
+    }
+
+    /**
+     * Validates a remote `.torrent` download URL before handing it to `dinkybt-daemon`
+     * (which fetches it strictly inside the isolated `wg-torrent` WireGuard netns).
+     */
+    public static function validateTorrentUrl(string $raw): string
+    {
+        $clean = trim($raw);
+        $parts = parse_url($clean);
+        if (!is_array($parts)) {
+            throw new InvalidArgumentException('Invalid torrent URL.');
+        }
+        $scheme = strtolower((string)($parts['scheme'] ?? ''));
+        $host = strtolower(trim((string)($parts['host'] ?? ''), '[]'));
+        if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
+            throw new InvalidArgumentException('Torrent URL must use http:// or https://.');
+        }
+        if ($host === 'localhost' || str_ends_with($host, '.local') || str_ends_with($host, '.internal') || self::isPrivateLanHost($host)) {
+            throw new InvalidArgumentException('Torrent URL cannot target localhost or private LAN addresses.');
+        }
+        return $clean;
     }
 
     /**

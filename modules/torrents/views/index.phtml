@@ -218,6 +218,12 @@ $headerActions = count($headerButtons) > 1
                 $state = (string)($t['state'] ?? 'Unknown');
                 $progressPct = round(((float)($t['progress'] ?? 0.0)) * 100.0, 1);
                 $sizeBytes = (int)($t['total_size'] ?? 0);
+                $piecesTotal = (int)($t['pieces_total'] ?? 0);
+                $files = is_array($t['files'] ?? null) ? array_values(array_filter($t['files'], 'is_array')) : [];
+                $fileCount = (int)($t['file_count'] ?? count($files));
+                $hasMeta = array_key_exists('has_metadata', $t)
+                    ? !empty($t['has_metadata'])
+                    : ($sizeBytes > 0 || $fileCount > 0 || $piecesTotal > 0);
                 $tDown = (int)($t['download_rate_bps'] ?? 0);
                 $tUp = (int)($t['upload_rate_bps'] ?? 0);
                 $ratio = number_format((float)($t['ratio'] ?? 0.0), 2);
@@ -248,11 +254,14 @@ $headerActions = count($headerButtons) > 1
                     default => 'warning',
                 };
                 ?>
-                <div class="py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between" data-torrent-hash="<?= e($hash) ?>">
+                <div class="py-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between" data-torrent-hash="<?= e($hash) ?>"<?= !$hasMeta ? ' data-resolving-meta="1"' : '' ?>>
                     <div class="min-w-0 flex-1 space-y-2">
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="font-medium text-[var(--text-primary)] truncate"><?= e($name) ?></span>
                             <?= Chip::render($state, ['variant' => $stateVariant, 'size' => 'sm']) ?>
+                            <?php if (!$hasMeta): ?>
+                                <?= Chip::render('Resolving metadata…', ['variant' => 'info', 'size' => 'sm']) ?>
+                            <?php endif; ?>
                             <?php if ($isPrivate): ?>
                                 <?= Chip::render('Private', ['variant' => 'warning', 'size' => 'sm']) ?>
                             <?php endif; ?>
@@ -306,16 +315,58 @@ $headerActions = count($headerButtons) > 1
                             'variant' => $stateVariant === 'success' ? 'success' : 'default',
                         ]) ?>
 
-                        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)] tabular-nums">
-                            <span><?= e((string)$progressPct) ?>% of <?= e(format_bytes($sizeBytes)) ?></span>
+                        <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)] tabular-nums">
+                            <span><?= $hasMeta ? (e((string)$progressPct) . '% of ' . e(format_bytes($sizeBytes))) : 'Fetching metadata…' ?></span>
+                            <?php if ($fileCount > 0): ?>
+                                <span aria-hidden="true">·</span>
+                                <span><?= $fileCount ?> <?= $fileCount === 1 ? 'file' : 'files' ?></span>
+                            <?php endif; ?>
+                            <?php if ($piecesTotal > 0): ?>
+                                <span aria-hidden="true">·</span>
+                                <span><?= number_format($piecesTotal) ?> pieces</span>
+                            <?php endif; ?>
+                            <span aria-hidden="true">·</span>
                             <span>Down: <?= e($fmtRate($tDown)) ?></span>
+                            <span aria-hidden="true">·</span>
                             <span>Up: <?= e($fmtRate($tUp)) ?></span>
+                            <span aria-hidden="true">·</span>
                             <span>Ratio: <?= e($ratio) ?></span>
+                            <span aria-hidden="true">·</span>
                             <span>Peers: <?= (int)$peers ?></span>
                             <?php if ($malwarePeersBlocked > 0): ?>
+                                <span aria-hidden="true">·</span>
                                 <span>Malware IPs blocked: <?= (int)$malwarePeersBlocked ?></span>
                             <?php endif; ?>
                         </div>
+
+                        <?php if (!empty($files)): ?>
+                            <details class="pt-1 group">
+                                <summary class="cursor-pointer select-none text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                                    <?= Icon::render('folder', ['size' => 'xs']) ?>
+                                    <span>Files (<?= number_format($fileCount) ?>) · <?= e(format_bytes($sizeBytes)) ?></span>
+                                </summary>
+                                <div class="mt-2 max-h-56 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] divide-y divide-[var(--border-subtle)]">
+                                    <?php foreach ($files as $f): ?>
+                                        <?php
+                                        $fpath = (string)($f['path'] ?? '');
+                                        $flen = (int)($f['length'] ?? 0);
+                                        $fprog = round(((float)($f['progress'] ?? 0.0)) * 100.0, 1);
+                                        ?>
+                                        <div class="px-3 py-1.5 flex items-center justify-between gap-3 text-xs">
+                                            <span class="font-mono text-[var(--text-primary)] truncate" data-tooltip="<?= e($fpath) ?>"><?= e($fpath) ?></span>
+                                            <span class="shrink-0 text-[var(--text-secondary)] tabular-nums">
+                                                <?= e(format_bytes($flen)) ?><?= $fprog > 0 ? (' · ' . e((string)$fprog) . '%') : '' ?>
+                                            </span>
+                                        </div>
+                                    <?php endforeach; ?>
+                                    <?php if ($fileCount > count($files)): ?>
+                                        <div class="px-3 py-1.5 text-xs text-[var(--text-secondary)]">
+                                            Showing first <?= number_format(count($files)) ?> of <?= number_format($fileCount) ?> files.
+                                        </div>
+                                    <?php endif; ?>
+                                </div>
+                            </details>
+                        <?php endif; ?>
                     </div>
 
                     <?php if ($canManage): ?>
@@ -547,42 +598,52 @@ $headerActions = count($headerButtons) > 1
         return null;
     }
 
-    function extractClipboardMagnets(text) {
+    function extractClipboardPayloads(text) {
         if (!text) return [];
         const rawMatches = text.match(/magnet:\?[^\s"'<>]+/gi);
         if (rawMatches && rawMatches.length > 0) {
-            return Array.from(new Set(rawMatches.map((m) => m.trim())));
+            return Array.from(new Set(rawMatches.map((m) => m.trim()))).map((magnet) => ({ magnet }));
         }
-        // Support pasting bare BitTorrent v1/v2 info-hashes or hash-bearing torrent download URLs
-        // (e.g. https://yts.pw/torrent/download/<40-hex>).
-        const magnets = [];
+        // Support pasting bare BitTorrent v1/v2 info-hashes, hash-bearing torrent download URLs
+        // (e.g. https://yts.pw/torrent/download/<40-hex>), and direct .torrent URLs (fetched inside wg-torrent).
+        const items = [];
+        const seen = new Set();
         for (const rawLine of text.split(/\r?\n/)) {
             const line = rawLine.trim();
-            if (!line) continue;
+            if (!line || seen.has(line)) continue;
             if (/^[0-9a-f]{40}$/i.test(line)) {
-                magnets.push('magnet:?xt=urn:btih:' + line.toLowerCase());
+                seen.add(line);
+                items.push({ magnet: 'magnet:?xt=urn:btih:' + line.toLowerCase() });
             } else if (/^[a-z2-7]{32}$/i.test(line)) {
-                magnets.push('magnet:?xt=urn:btih:' + line.toUpperCase());
+                seen.add(line);
+                items.push({ magnet: 'magnet:?xt=urn:btih:' + line.toUpperCase() });
             } else if (/^[0-9a-f]{64}$/i.test(line)) {
-                magnets.push('magnet:?xt=urn:btmh:1220' + line.toLowerCase());
+                seen.add(line);
+                items.push({ magnet: 'magnet:?xt=urn:btmh:1220' + line.toLowerCase() });
             } else if (/^https?:\/\//i.test(line)) {
                 const extracted = extractMagnetFromUrl(line);
-                if (extracted) magnets.push(extracted);
+                if (extracted) {
+                    seen.add(line);
+                    items.push({ torrent_url: line, magnet: extracted });
+                } else if (/\.torrent(\?\S*)?$/i.test(line)) {
+                    seen.add(line);
+                    items.push({ torrent_url: line });
+                }
             }
         }
-        return Array.from(new Set(magnets));
+        return items;
     }
 
     let queueBusy = false;
 
-    async function queuePausedItems(torrentFiles, magnets) {
+    async function queuePausedItems(torrentFiles, payloads) {
         if (queueBusy) return;
-        const total = torrentFiles.length + magnets.length;
+        const total = torrentFiles.length + payloads.length;
         if (total === 0) return;
         queueBusy = true;
         showLoading(
             total > 1 ? ('Adding ' + total + ' Torrents...') : 'Adding Torrent...',
-            'Queuing paused inside dinkybt over ProtonVPN...'
+            'Fetching torrent metadata over ProtonVPN (paused)...'
         );
         let added = 0;
         const errors = [];
@@ -595,9 +656,9 @@ $headerActions = count($headerButtons) > 1
                     errors.push(err.message);
                 }
             }
-            for (const magnet of magnets) {
+            for (const item of payloads) {
                 try {
-                    await postJson('/torrents/add', { magnet: magnet, paused: true });
+                    await postJson('/torrents/add', Object.assign({}, item, { paused: true }));
                     added++;
                 } catch (err) {
                     errors.push(err.message);
@@ -686,22 +747,38 @@ $headerActions = count($headerButtons) > 1
                 }
             }
 
-            // 2. Otherwise inspect plain text for magnet URIs, info-hashes, or hash-bearing torrent URLs.
+            // 2. Otherwise inspect plain text for magnet URIs, info-hashes, or torrent download URLs.
             const plain = torrentFiles.length === 0 ? String(cd.getData('text/plain') || '').trim() : '';
-            const magnets = torrentFiles.length === 0 ? extractClipboardMagnets(plain) : [];
+            const payloads = torrentFiles.length === 0 ? extractClipboardPayloads(plain) : [];
 
-            if (torrentFiles.length === 0 && magnets.length === 0) {
-                if (/^https?:\/\/\S+\.torrent(\?\S*)?$/i.test(plain)) {
-                    ev.preventDefault();
-                    notify('Remote .torrent URLs without an embedded info-hash are not fetched from the host (VPN isolation). Paste a magnet link, hash URL, or .torrent file.', 'warning');
-                }
+            if (torrentFiles.length === 0 && payloads.length === 0) {
                 return;
             }
 
             // 3. Queue every pasted torrent in paused state.
             ev.preventDefault();
-            await queuePausedItems(torrentFiles, magnets);
+            await queuePausedItems(torrentFiles, payloads);
         });
+    }
+
+    // Auto-refresh once when any paused magnet finishes resolving BEP-9 metadata in dinkybt.
+    const resolvingNodes = Array.from(document.querySelectorAll('[data-resolving-meta="1"]'));
+    if (resolvingNodes.length > 0) {
+        const pendingHashes = new Set(resolvingNodes.map((el) => el.dataset.torrentHash || '').filter(Boolean));
+        const metaPoll = window.setInterval(async () => {
+            if (document.hidden || queueBusy) return;
+            try {
+                const res = await fetch('/torrents/api/state', { headers: { 'Accept': 'application/json' } });
+                if (!res.ok) return;
+                const data = await res.json();
+                const list = Array.isArray(data.torrents) ? data.torrents : [];
+                const anyResolved = list.some((t) => pendingHashes.has(t.info_hash) && (t.has_metadata || (t.total_size > 0)));
+                if (anyResolved) {
+                    window.clearInterval(metaPoll);
+                    window.location.reload();
+                }
+            } catch (_) {}
+        }, 3000);
     }
 
     const addForm = document.getElementById('dinkybt-add-form');

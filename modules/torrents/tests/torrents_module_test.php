@@ -153,10 +153,11 @@ $service->addTorrent(['magnet' => str_repeat('F', 64), 'paused' => true]);
 $lastAddCall = $calls[count($calls) - 1];
 assertSame('magnet:?xt=urn:btmh:1220' . str_repeat('f', 64), $lastAddCall[2]['magnet'] ?? null, '64-hex v2 info-hash normalizes to btmh magnet');
 
-// Hash-bearing torrent download URLs (e.g. yts.pw/torrent/download/<40-hex>) extract the info-hash without host HTTP fetch
+// Hash-bearing torrent download URLs forward BOTH torrent_url (VPN-isolated fetch) AND magnet fallback
 $service->addTorrent(['magnet' => 'https://yts.pw/torrent/download/FF7941D3F475E084F91FFB6ED2B48AA2A0D7FD4C', 'paused' => true]);
 $lastAddCall = $calls[count($calls) - 1];
-assertSame('magnet:?xt=urn:btih:ff7941d3f475e084f91ffb6ed2b48aa2a0d7fd4c', $lastAddCall[2]['magnet'] ?? null, 'torrent download URL with 40-hex hash normalizes to btih magnet');
+assertSame('https://yts.pw/torrent/download/FF7941D3F475E084F91FFB6ED2B48AA2A0D7FD4C', $lastAddCall[2]['torrent_url'] ?? null, 'torrent download URL forwarded as torrent_url for VPN fetch');
+assertSame('magnet:?xt=urn:btih:ff7941d3f475e084f91ffb6ed2b48aa2a0d7fd4c', $lastAddCall[2]['magnet'] ?? null, 'torrent download URL with 40-hex hash also provides btih magnet fallback');
 assertSame(true, $lastAddCall[2]['paused'] ?? null, 'paused=true preserved for torrent hash URL');
 
 assertSame(
@@ -172,11 +173,19 @@ assertSame(
 
 $threw = false;
 try {
-    $service->addTorrent(['magnet' => 'http://evil.example/file.torrent']);
+    $service->addTorrent(['magnet' => 'http://127.0.0.1/internal.torrent']);
 } catch (InvalidArgumentException) {
     $threw = true;
 }
-assertTrue($threw, 'reject non-magnet URI');
+assertTrue($threw, 'reject localhost/private torrent_url');
+
+$threw = false;
+try {
+    $service->addTorrent(['magnet' => 'ftp://evil.example/file.torrent']);
+} catch (InvalidArgumentException) {
+    $threw = true;
+}
+assertTrue($threw, 'reject non-http/magnet URI');
 
 $threw = false;
 try {
@@ -434,6 +443,13 @@ $indexHtml = $renderView($moduleRoot . '/views/index.phtml', [
             'sequential' => false,
             'private' => false,
             'category' => 'linux',
+            'has_metadata' => true,
+            'file_count' => 2,
+            'pieces_total' => 512,
+            'files' => [
+                ['path' => 'Ubuntu/ubuntu.iso', 'length' => 2147480000, 'progress' => 0.42],
+                ['path' => 'Ubuntu/SHA256SUMS', 'length' => 3648, 'progress' => 1.0],
+            ],
         ],
     ],
     'settings' => ['auto_refresh_secs' => '5'],
@@ -452,6 +468,7 @@ assertTrue(str_contains($indexHtml, 'data-can-manage="1"'), 'index.phtml exposes
 assertTrue(str_contains($indexHtml, 'id="dinkybt-quick-upload"') && str_contains($indexHtml, 'data-file-upload="true"'), 'index.phtml renders FileUpload dropzone on main workspace');
 assertTrue(str_contains($indexHtml, 'id="dinkybt-torrents-loading"') && str_contains($indexHtml, 'backdrop-blur-md'), 'index.phtml renders centered glass LoadingOverlay');
 assertTrue(str_contains($indexHtml, 'extractMagnetFromUrl'), 'index.phtml extracts info-hash from torrent download URLs on Ctrl+V');
+assertTrue(str_contains($indexHtml, 'Ubuntu/ubuntu.iso') && str_contains($indexHtml, 'Files (2)'), 'index.phtml renders expandable torrent files list');
 assertTrue(str_contains($indexHtml, "document.addEventListener('paste'") && str_contains($indexHtml, 'paused: true'), 'index.phtml wires global Ctrl+V paste handler adding torrents paused');
 assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $indexHtml) === 0, 'index.phtml has no duplicate aria-label attributes');
 
