@@ -20,6 +20,7 @@ final class DinkyBtClient
     private string $socketPath;
     private string $baseUrl;
     private int $timeoutSeconds;
+    private string $bearerToken;
 
     /** @var (Closure(string, string, ?array<string, mixed>): array{status: int, body: array<string, mixed>})|null */
     private ?Closure $transport;
@@ -31,12 +32,31 @@ final class DinkyBtClient
         string $socketPath = self::DEFAULT_SOCKET_PATH,
         string $baseUrl = '',
         int $timeoutSeconds = 10,
-        ?Closure $transport = null
+        ?Closure $transport = null,
+        string $bearerToken = ''
     ) {
         $this->socketPath = trim($socketPath) !== '' ? trim($socketPath) : self::DEFAULT_SOCKET_PATH;
         $this->baseUrl = rtrim(trim($baseUrl), '/');
         $this->timeoutSeconds = max(1, min(60, $timeoutSeconds));
         $this->transport = $transport;
+        $this->bearerToken = trim($bearerToken);
+    }
+
+    public function isRemote(): bool
+    {
+        return $this->baseUrl !== '';
+    }
+
+    /** @return array<string, mixed> */
+    public function vpnStatus(): array
+    {
+        return $this->request('GET', '/v1/vpn/status');
+    }
+
+    /** @return array<string, mixed> */
+    public function applyVpnConfig(string $rawConfig): array
+    {
+        return $this->request('POST', '/v1/vpn/apply', ['config' => $rawConfig]);
     }
 
     /** @return array<string, mixed> */
@@ -226,6 +246,9 @@ final class DinkyBtClient
         }
 
         $headers = ['Accept: application/json'];
+        if (!$useUnix && $this->bearerToken !== '') {
+            $headers[] = 'Authorization: Bearer ' . $this->bearerToken;
+        }
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
         curl_setopt($ch, CURLOPT_TIMEOUT, $this->timeoutSeconds);
@@ -265,27 +288,5 @@ final class DinkyBtClient
             throw new RuntimeException($msg);
         }
         return $decoded;
-    }
-
-    /**
-     * Checks whether PHP's `open_basedir` permits calling `file_exists()` on `$path`, avoiding
-     * spurious PHP warnings when libcurl connects directly to a Unix socket outside `open_basedir`.
-     */
-    private static function isPathAllowedByOpenBasedir(string $path): bool
-    {
-        $raw = trim((string)ini_get('open_basedir'));
-        if ($raw === '') {
-            return true;
-        }
-        foreach (explode(PATH_SEPARATOR, $raw) as $prefix) {
-            $prefix = rtrim(trim($prefix), '/');
-            if ($prefix === '') {
-                continue;
-            }
-            if ($path === $prefix || str_starts_with($path, $prefix . '/')) {
-                return true;
-            }
-        }
-        return false;
     }
 }

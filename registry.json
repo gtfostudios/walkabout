@@ -61,13 +61,13 @@
     {
       "slug": "torrents",
       "name": "Torrents",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "status": "stable",
       "has_os_deps": false,
       "license": "MIT",
       "path": "modules/torrents",
-      "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.11/walkabout-module-torrents-0.1.1.tar.gz",
-      "sha256": "1379b7f89ded88e3417300e5d0474daf84cc7fc165acaad582a0fa3b1d7cfa53",
+      "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.12/walkabout-module-torrents-0.1.2.tar.gz",
+      "sha256": "4fc85d211ca76eae9f0511b12cfbeb13d86c1c1a8a90e0f15837e493b21f10d5",
       "requires": "services(local): dinkybt; php: pdo, curl",
       "setup_command": "",
       "description": "Manage dinkybt BitTorrent transfers, ProtonVPN NAT-PMP status, curated IPFilter blocklists, and behavioral peer banning."

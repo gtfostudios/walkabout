@@ -100,17 +100,25 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
     ]) ?>
 
     <?= Card::render([
-        'title' => 'Daemon Control Socket',
+        'title' => 'Daemon Connection (Local Socket or Remote LAN Bridge)',
         'content' => '<form id="dinkybt-settings-form" class="space-y-4">'
             . Input::render('socket_path', [
-                'label' => 'Unix Control Socket Path (Recommended for isolated netns)',
+                'label' => 'Local Unix Control Socket Path (used when Remote URL is empty)',
                 'value' => (string)($settings['socket_path'] ?? '/run/dinkybt/control.sock'),
                 'required' => true,
             ])
             . Input::render('daemon_url', [
-                'label' => 'Loopback HTTP Override (optional, dev only — leave empty for Unix socket)',
-                'placeholder' => 'http://127.0.0.1:9091',
+                'label' => 'Remote LAN Bridge / Loopback HTTP URL (optional — e.g. dedicated VPN/NAS host)',
+                'placeholder' => 'http://10.0.0.2:9091',
                 'value' => (string)($settings['daemon_url'] ?? ''),
+            ])
+            . Input::render('daemon_token', [
+                'type' => 'password',
+                'label' => 'Remote Bridge Bearer Token (required for non-loopback LAN bridge)',
+                'placeholder' => !empty($settings['daemon_token_configured']) && $settings['daemon_token_configured'] === '1'
+                    ? 'Configured (leave blank to keep existing token)'
+                    : 'Paste shared token from /etc/dinkybt/bridge.token',
+                'value' => '',
             ])
             . Input::render('default_category', [
                 'label' => 'Default Category',
@@ -295,6 +303,7 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
                     body: JSON.stringify({
                         socket_path: fd.get('socket_path'),
                         daemon_url: fd.get('daemon_url'),
+                        daemon_token: fd.get('daemon_token'),
                         default_category: fd.get('default_category'),
                         auto_refresh_secs: Number(fd.get('auto_refresh_secs') || 5)
                     })

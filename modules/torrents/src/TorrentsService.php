@@ -42,7 +42,8 @@ final class TorrentsService
         }
         $socketPath = $this->repo->getSetting('socket_path', DinkyBtClient::DEFAULT_SOCKET_PATH);
         $daemonUrl = $this->repo->getSetting('daemon_url', '');
-        return new DinkyBtClient($socketPath, $daemonUrl);
+        $daemonToken = $this->repo->getSetting('daemon_token', '');
+        return new DinkyBtClient($socketPath, $daemonUrl, 25, null, $daemonToken);
     }
 
     /** @return array<string, string> */
@@ -52,6 +53,7 @@ final class TorrentsService
         return [
             'socket_path' => $stored['socket_path'] ?? DinkyBtClient::DEFAULT_SOCKET_PATH,
             'daemon_url' => $stored['daemon_url'] ?? '',
+            'daemon_token_configured' => trim((string)($stored['daemon_token'] ?? '')) !== '' ? '1' : '0',
             'default_category' => $stored['default_category'] ?? '',
             'auto_refresh_secs' => $stored['auto_refresh_secs'] ?? '5',
         ];
@@ -66,10 +68,29 @@ final class TorrentsService
         }
 
         $daemonUrl = trim((string)($input['daemon_url'] ?? ''));
+        $isLoopback = false;
         if ($daemonUrl !== '') {
-            if (!preg_match('#^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(/.*)?$#i', $daemonUrl)) {
-                throw new InvalidArgumentException('Daemon URL override is restricted to loopback (127.0.0.1 / localhost).');
+            $parsed = parse_url($daemonUrl);
+            $scheme = strtolower((string)($parsed['scheme'] ?? ''));
+            $host = strtolower(trim((string)($parsed['host'] ?? ''), '[]'));
+            if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
+                throw new InvalidArgumentException('Daemon URL must be a valid http(s):// loopback or private LAN address.');
             }
+            $isLoopback = in_array($host, ['127.0.0.1', 'localhost', '::1'], true);
+            if (!$isLoopback && !self::isPrivateLanHost($host)) {
+                throw new InvalidArgumentException('Daemon URL is restricted to loopback or private RFC1918 LAN addresses.');
+            }
+        }
+
+        $existingToken = trim($this->repo->getSetting('daemon_token', ''));
+        $clearToken = self::toBool($input['clear_daemon_token'] ?? false);
+        $incomingToken = trim((string)($input['daemon_token'] ?? ''));
+        if ($incomingToken !== '' && (strlen($incomingToken) < 16 || strlen($incomingToken) > 256 || preg_match('/[\x00-\x1f\x7f]/', $incomingToken) === 1)) {
+            throw new InvalidArgumentException('Bridge Bearer token must be 16–256 printable characters.');
+        }
+        $effectiveToken = $clearToken ? '' : ($incomingToken !== '' ? $incomingToken : $existingToken);
+        if ($daemonUrl !== '' && !$isLoopback && $effectiveToken === '') {
+            throw new InvalidArgumentException('A Bearer token is required when connecting to a remote LAN dinkybt bridge.');
         }
 
         $defaultCategory = self::sanitizeCategory((string)($input['default_category'] ?? ''));
@@ -77,6 +98,9 @@ final class TorrentsService
 
         $this->repo->setSetting('socket_path', $socketPath);
         $this->repo->setSetting('daemon_url', $daemonUrl);
+        if ($clearToken || $incomingToken !== '') {
+            $this->repo->setSetting('daemon_token', $effectiveToken);
+        }
         $this->repo->setSetting('default_category', $defaultCategory);
         $this->repo->setSetting('auto_refresh_secs', (string)$refresh);
     }
@@ -84,6 +108,29 @@ final class TorrentsService
     /** @return array<string, mixed> */
     public function vpnTunnelStatus(): array
     {
+        $client = $this->client();
+        if ($this->wgHelperRunner === null && $client->isRemote()) {
+            try {
+                $decoded = $client->vpnStatus();
+                $decoded['available'] = true;
+                return $decoded;
+            } catch (\Throwable $e) {
+                return [
+                    'available' => false,
+                    'configured' => false,
+                    'netns_active' => false,
+                    'netns_state' => 'error',
+                    'daemon_state' => 'unknown',
+                    'endpoint' => '',
+                    'address' => '',
+                    'dns' => '',
+                    'peer_public_key' => '',
+                    'handshake_age_secs' => null,
+                    'error' => $e->getMessage(),
+                ];
+            }
+        }
+
         $res = $this->runWgHelper('--status', null);
         $decoded = json_decode($res['stdout'], true);
         if ($res['code'] !== 0 || !is_array($decoded)) {
@@ -168,6 +215,16 @@ final class TorrentsService
 
         if (!$hasInterface || !$hasPrivateKey || !$hasAddress || !$hasPeer || !$hasPublicKey || !$hasEndpoint) {
             throw new InvalidArgumentException('WireGuard config must include [Interface] (PrivateKey, Address) and [Peer] (PublicKey, Endpoint).');
+        }
+
+        $client = $this->client();
+        if ($this->wgHelperRunner === null && $client->isRemote()) {
+            $decoded = $client->applyVpnConfig($normalized . "\n");
+            if (empty($decoded['ok'])) {
+                throw new \RuntimeException((string)($decoded['error'] ?? 'Failed to apply WireGuard tunnel configuration on remote bridge.'));
+            }
+            $decoded['available'] = true;
+            return $decoded;
         }
 
         $res = $this->runWgHelper('--apply', $normalized . "\n");
@@ -497,6 +554,17 @@ final class TorrentsService
             throw new InvalidArgumentException('Category must use letters, digits, hyphens, or underscores (max 40 chars).');
         }
         return $clean;
+    }
+
+    private static function isPrivateLanHost(string $host): bool
+    {
+        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+        }
+        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+        }
+        return false;
     }
 
     private static function toBool(mixed $value): bool

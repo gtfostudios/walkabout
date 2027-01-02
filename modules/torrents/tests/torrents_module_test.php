@@ -148,14 +148,49 @@ assertTrue($threw, 'reject non-magnet URI');
 
 $threw = false;
 try {
-    $service->saveSettings(['socket_path' => '/run/dinkybt/control.sock', 'daemon_url' => 'http://192.168.1.99:9091']);
+    $service->saveSettings(['socket_path' => '/run/dinkybt/control.sock', 'daemon_url' => 'https://203.0.113.99:9091']);
 } catch (InvalidArgumentException) {
     $threw = true;
 }
-assertTrue($threw, 'reject non-loopback daemon_url override');
+assertTrue($threw, 'reject public internet daemon_url override');
 
-$service->saveSettings(['socket_path' => '/run/dinkybt/control.sock', 'daemon_url' => 'http://127.0.0.1:9091', 'default_category' => 'media', 'auto_refresh_secs' => '10']);
+$threw = false;
+try {
+    $service->saveSettings(['socket_path' => '/run/dinkybt/control.sock', 'daemon_url' => 'http://10.20.30.40:9091']);
+} catch (InvalidArgumentException) {
+    $threw = true;
+}
+assertTrue($threw, 'reject remote LAN daemon_url without Bearer token');
+
+$service->saveSettings([
+    'socket_path' => '/run/dinkybt/control.sock',
+    'daemon_url' => 'http://10.20.30.40:9091',
+    'daemon_token' => 'test-lan-bridge-token-0123456789',
+    'default_category' => 'media',
+    'auto_refresh_secs' => '10',
+]);
 assertSame('media', $service->settings()['default_category'], 'saved default_category');
+assertSame('1', $service->settings()['daemon_token_configured'], 'daemon_token marked configured');
+assertTrue(!array_key_exists('daemon_token', $service->settings()), 'raw daemon_token never echoed in settings()');
+
+// Remote LAN bridge routes VPN status & apply through DinkyBtClient
+$remoteCalls = [];
+$remoteClient = new DinkyBtClient('/run/dinkybt/control.sock', 'http://10.20.30.40:9091', 5, function (string $method, string $path, ?array $payload) use (&$remoteCalls): array {
+    $remoteCalls[] = [$method, $path, $payload];
+    if ($method === 'GET' && $path === '/v1/vpn/status') {
+        return ['status' => 200, 'body' => ['ok' => true, 'configured' => true, 'netns_active' => true, 'endpoint' => '198.51.100.10:51820']];
+    }
+    if ($method === 'POST' && $path === '/v1/vpn/apply') {
+        return ['status' => 200, 'body' => ['ok' => true, 'configured' => true, 'netns_active' => true, 'endpoint' => '198.51.100.10:51820']];
+    }
+    return ['status' => 200, 'body' => ['ok' => true]];
+}, 'test-lan-bridge-token-0123456789');
+$remoteSvc = new TorrentsService($repo, $remoteClient);
+$remoteVpn = $remoteSvc->vpnTunnelStatus();
+assertTrue(!empty($remoteVpn['netns_active']), 'remote bridge returns VPN status');
+$remoteApplied = $remoteSvc->saveVpnTunnelConfig("[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.2.0.2/32\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = 198.51.100.10:51820\n");
+assertTrue(!empty($remoteApplied['netns_active']), 'remote bridge applies VPN config');
+assertSame('/v1/vpn/apply', $remoteCalls[1][1], 'remote apply called /v1/vpn/apply');
 
 // 4. IPFilter service checks
 $ref = $service->refreshIpFilter();
