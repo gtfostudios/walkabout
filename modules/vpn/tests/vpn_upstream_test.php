@@ -1461,11 +1461,32 @@ assertThrows(
 $service->deleteRoutingRule($canaryRuleId, $alice, false);
 $service->pausePeer((int)$alicePeer2['peer']['id'], $alice, false);
 
-// 7g-3. Verify 0004_vpn_upstream_ha migration is idempotent on existing database
+// 7g-3. Verify 0004_vpn_upstream_ha + 0005_vpn_upstream_ha_repair are idempotent AND upgrade an empty pre-HA table!
 require_once __DIR__ . '/../migrations/0004_vpn_upstream_ha.php';
+require_once __DIR__ . '/../migrations/0005_vpn_upstream_ha_repair.php';
 (new \WalkaboutExt\Vpn\Migrations\VpnUpstreamHa($repo->db()))->up();
-(new \WalkaboutExt\Vpn\Migrations\VpnUpstreamHa($repo->db()))->up();
-assertTrue(true, 'VpnUpstreamHa migration runs idempotently twice without error');
+(new \WalkaboutExt\Vpn\Migrations\VpnUpstreamHaRepair($repo->db()))->up();
+assertTrue(true, 'VpnUpstreamHa and VpnUpstreamHaRepair run idempotently without error');
+
+$emptyUpgradePath = $tmpDir . '/storage/empty-ha-upgrade.' . ($useDinky ? 'dinky' : 'sqlite');
+$emptyUpgradeDb = Database::createConnection(
+    $useDinky
+        ? ['driver' => 'dinkydb', 'mode' => 'embedded', 'path' => $emptyUpgradePath]
+        : ['driver' => 'sqlite', 'path' => $emptyUpgradePath]
+);
+$idPkSql = $useDinky ? 'id INTEGER PRIMARY KEY AUTO_INCREMENT' : 'id INTEGER PRIMARY KEY';
+$emptyUpgradeDb->exec("CREATE TABLE vpn_upstreams ({$idPkSql}, slug TEXT NOT NULL, name TEXT NOT NULL)");
+$emptyUpgradeDb->exec("CREATE TABLE vpn_routing_rules ({$idPkSql}, upstream_id INTEGER NOT NULL, name TEXT NOT NULL)");
+(new \WalkaboutExt\Vpn\Migrations\VpnUpstreamHaRepair($emptyUpgradeDb))->up();
+(new \WalkaboutExt\Vpn\Migrations\VpnUpstreamHaRepair($emptyUpgradeDb))->up();
+$emptyUpgradeDb->exec("INSERT INTO vpn_upstreams (slug, name, gateway_mode, gateway_slug) VALUES ('test-up', 'Test', 'primary_only', '')");
+$emptyUpgradeDb->exec("INSERT INTO vpn_routing_rules (upstream_id, name, peer_ids) VALUES (1, 'Rule', '[1]')");
+$upCheck = $emptyUpgradeDb->query("SELECT gateway_mode, gateway_slug FROM vpn_upstreams WHERE slug = 'test-up'")->fetch(PDO::FETCH_ASSOC);
+assertSame('primary_only', $upCheck['gateway_mode'] ?? null, 'VpnUpstreamHaRepair adds gateway_mode to previously empty vpn_upstreams table');
+if ($emptyUpgradeDb instanceof DinkyConnection) {
+    $emptyUpgradeDb->close();
+}
+$emptyUpgradeDb = null;
 
 // Anti-IDOR: Bob cannot toggle or delete Alice's routing rule (403).
 assertThrows(
