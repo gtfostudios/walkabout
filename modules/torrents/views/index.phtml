@@ -204,6 +204,20 @@ $headerActions = count($headerButtons) > 1
                 $isSeq = !empty($t['sequential']);
                 $isPrivate = !empty($t['private']);
                 $category = (string)($t['category'] ?? '');
+                $threat = is_array($t['threat'] ?? null) ? $t['threat'] : [];
+                $threatLevel = strtolower((string)($threat['level'] ?? 'none'));
+                $threatDismissed = !empty($threat['dismissed']);
+                $threatReasons = is_array($threat['reasons'] ?? null) ? $threat['reasons'] : [];
+                $malwarePeersBlocked = (int)($threat['malware_peers_blocked'] ?? 0);
+                $hashScanStatus = strtolower((string)($threat['hash_scan_status'] ?? 'idle'));
+                $hashFilesChecked = (int)($threat['hash_files_checked'] ?? 0);
+                $showThreatWarning = !$threatDismissed && in_array($threatLevel, ['low', 'medium', 'high'], true);
+                $threatBadgeVariant = match ($threatLevel) {
+                    'high' => 'danger',
+                    'medium' => 'warning',
+                    'low' => 'info',
+                    default => 'neutral',
+                };
                 $stateVariant = match (strtolower($state)) {
                     'seeding' => 'success',
                     'downloading', 'metadata', 'checking' => 'info',
@@ -226,7 +240,44 @@ $headerActions = count($headerButtons) > 1
                             <?php if ($category !== ''): ?>
                                 <?= Badge::render($category, ['variant' => 'neutral']) ?>
                             <?php endif; ?>
+                            <?php if ($showThreatWarning): ?>
+                                <?= Badge::render(
+                                    $threatLevel === 'high' ? 'High Threat Intel' : ($threatLevel === 'medium' ? 'Suspicious Intel' : 'Low Intel'),
+                                    ['variant' => $threatBadgeVariant]
+                                ) ?>
+                            <?php elseif ($hashScanStatus === 'clean' && $hashFilesChecked > 0): ?>
+                                <?= Badge::render('Hashes Clean (' . $hashFilesChecked . ')', ['variant' => 'success']) ?>
+                            <?php elseif ($hashScanStatus === 'pending'): ?>
+                                <?= Badge::render('Checking Hashes…', ['variant' => 'info']) ?>
+                            <?php endif; ?>
                         </div>
+
+                        <?php if ($showThreatWarning && !empty($threatReasons)): ?>
+                            <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3 text-xs space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <span class="font-medium text-[var(--text-primary)]">
+                                        Threat Intelligence Warning (files intact — not stripped)
+                                    </span>
+                                    <?php if ($canManage): ?>
+                                        <?= Button::render($isPaused ? 'Trust & Resume' : 'Trust / Dismiss', [
+                                            'size' => 'sm',
+                                            'variant' => 'ghost',
+                                            'icon' => 'check',
+                                            'attributes' => [
+                                                'data-bt-action' => 'trust',
+                                                'data-hash' => $hash,
+                                                'data-resume' => $isPaused ? '1' : '0',
+                                            ],
+                                        ]) ?>
+                                    <?php endif; ?>
+                                </div>
+                                <ul class="list-disc pl-5 space-y-0.5 text-[var(--text-secondary)]">
+                                    <?php foreach ($threatReasons as $reason): ?>
+                                        <li><?= e((string)$reason) ?></li>
+                                    <?php endforeach; ?>
+                                </ul>
+                            </div>
+                        <?php endif; ?>
 
                         <?= Progress::render($progressPct, [
                             'max' => 100,
@@ -240,6 +291,9 @@ $headerActions = count($headerButtons) > 1
                             <span>Up: <?= e($fmtRate($tUp)) ?></span>
                             <span>Ratio: <?= e($ratio) ?></span>
                             <span>Peers: <?= (int)$peers ?></span>
+                            <?php if ($malwarePeersBlocked > 0): ?>
+                                <span>Malware IPs blocked: <?= (int)$malwarePeersBlocked ?></span>
+                            <?php endif; ?>
                         </div>
                     </div>
 
@@ -438,6 +492,10 @@ $headerActions = count($headerButtons) > 1
                 } else if (action === 'sequential') {
                     await postJson('/torrents/' + encodeURIComponent(hash) + '/options', {
                         sequential: btn.dataset.next === '1'
+                    });
+                } else if (action === 'trust') {
+                    await postJson('/torrents/' + encodeURIComponent(hash) + '/trust', {
+                        resume: btn.dataset.resume === '1'
                     });
                 } else if (action === 'remove') {
                     const deleteFiles = window.confirm('Also delete downloaded files from disk? Click Cancel to keep files or OK to delete.');

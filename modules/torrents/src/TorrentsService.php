@@ -83,35 +83,23 @@ final class TorrentsService
     /** @return array<string, mixed> */
     public function vpnTunnelStatus(): array
     {
-        if ($this->wgHelperRunner === null && !is_executable(self::WG_HELPER_PATH)) {
-            return [
-                'available' => false,
-                'configured' => false,
-                'netns_active' => false,
-                'netns_state' => 'unavailable',
-                'daemon_state' => 'unavailable',
-                'endpoint' => '',
-                'address' => '',
-                'dns' => '',
-                'peer_public_key' => '',
-                'handshake_age_secs' => null,
-            ];
-        }
         $res = $this->runWgHelper('--status', null);
         $decoded = json_decode($res['stdout'], true);
         if ($res['code'] !== 0 || !is_array($decoded)) {
+            $errMsg = trim($res['stderr']);
+            $missing = str_contains($errMsg, 'No such file') || str_contains($errMsg, 'command not found');
             return [
-                'available' => true,
+                'available' => !$missing,
                 'configured' => false,
                 'netns_active' => false,
-                'netns_state' => 'error',
-                'daemon_state' => 'unknown',
+                'netns_state' => $missing ? 'unavailable' : 'error',
+                'daemon_state' => $missing ? 'unavailable' : 'unknown',
                 'endpoint' => '',
                 'address' => '',
                 'dns' => '',
                 'peer_public_key' => '',
                 'handshake_age_secs' => null,
-                'error' => trim($res['stderr']) !== '' ? trim($res['stderr']) : 'Unable to read tunnel status.',
+                'error' => $errMsg !== '' ? $errMsg : 'Unable to read tunnel status.',
             ];
         }
         $decoded['available'] = true;
@@ -179,10 +167,6 @@ final class TorrentsService
 
         if (!$hasInterface || !$hasPrivateKey || !$hasAddress || !$hasPeer || !$hasPublicKey || !$hasEndpoint) {
             throw new InvalidArgumentException('WireGuard config must include [Interface] (PrivateKey, Address) and [Peer] (PublicKey, Endpoint).');
-        }
-
-        if ($this->wgHelperRunner === null && !is_executable(self::WG_HELPER_PATH)) {
-            throw new \RuntimeException('dinkybt WireGuard helper is not installed on this host.');
         }
 
         $res = $this->runWgHelper('--apply', $normalized . "\n");
@@ -344,6 +328,34 @@ final class TorrentsService
             $patch['upload_limit_bps'] = max(0, (int)$input['upload_limit_bps']);
         }
         return $this->client()->updateTorrentOptions($hash, $patch);
+    }
+
+    /** @return array<string, mixed> */
+    public function trustTorrent(string $hash, bool $resume = false): array
+    {
+        return $this->client()->trustTorrent(self::validateInfoHash($hash), $resume);
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function saveSecuritySettings(array $input): array
+    {
+        $payload = [
+            'stop_seeding_on_complete' => !array_key_exists('stop_seeding_on_complete', $input) || !empty($input['stop_seeding_on_complete']),
+            'auto_hash_check' => !empty($input['auto_hash_check']),
+            'auto_pause_on_high_threat' => !empty($input['auto_pause_on_high_threat']),
+            'clear_malwarebazaar_key' => !empty($input['clear_malwarebazaar_key']),
+        ];
+        $key = trim((string)($input['malwarebazaar_auth_key'] ?? ''));
+        if ($key !== '') {
+            if (strlen($key) > 256 || preg_match('/[\x00-\x1f\x7f]/', $key) === 1) {
+                throw new InvalidArgumentException('Invalid MalwareBazaar Auth-Key format.');
+            }
+            $payload['malwarebazaar_auth_key'] = $key;
+        }
+        return $this->client()->saveSecurityPolicy($payload);
     }
 
     /** @return array<string, mixed> */

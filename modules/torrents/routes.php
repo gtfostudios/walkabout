@@ -14,6 +14,7 @@ Router::post('/torrents/add', [TorrentsController::class, 'addTorrent'], ['auth'
 Router::post('/torrents/{hash}/pause', [TorrentsController::class, 'pauseTorrent'], ['auth']);
 Router::post('/torrents/{hash}/resume', [TorrentsController::class, 'resumeTorrent'], ['auth']);
 Router::post('/torrents/{hash}/options', [TorrentsController::class, 'updateTorrentOptions'], ['auth']);
+Router::post('/torrents/{hash}/trust', [TorrentsController::class, 'trustTorrent'], ['auth']);
 Router::post('/torrents/{hash}/remove', [TorrentsController::class, 'removeTorrent'], ['auth']);
 Router::post('/torrents/limits', [TorrentsController::class, 'saveLimits'], ['auth']);
 
@@ -27,3 +28,4 @@ Router::post('/torrents/ipfilter/unban', [TorrentsController::class, 'unbanPeer'
 
 Router::post('/torrents/settings', [TorrentsController::class, 'saveSettings'], ['auth']);
 Router::post('/torrents/settings/vpn', [TorrentsController::class, 'saveVpnConfig'], ['auth']);
+Router::post('/torrents/settings/security', [TorrentsController::class, 'saveSecuritySettings'], ['auth']);

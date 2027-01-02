@@ -90,6 +90,29 @@ final class DinkyBtClient
     }
 
     /** @return array<string, mixed> */
+    public function trustTorrent(string $hash, bool $resume = false): array
+    {
+        return $this->request('POST', '/v1/torrents/' . rawurlencode($hash) . '/trust', [
+            'resume' => $resume,
+        ]);
+    }
+
+    /** @return array<string, mixed> */
+    public function securityPolicy(): array
+    {
+        return $this->request('GET', '/v1/security');
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public function saveSecurityPolicy(array $payload): array
+    {
+        return $this->request('POST', '/v1/security', $payload);
+    }
+
+    /** @return array<string, mixed> */
     public function removeTorrent(string $hash, bool $deleteFiles = false): array
     {
         return $this->request('POST', '/v1/torrents/' . rawurlencode($hash) . '/remove', [
@@ -196,7 +219,7 @@ final class DinkyBtClient
         }
 
         $useUnix = $this->baseUrl === '';
-        if ($useUnix && !file_exists($this->socketPath)) {
+        if ($useUnix && self::isPathAllowedByOpenBasedir($this->socketPath) && !file_exists($this->socketPath)) {
             throw new RuntimeException('dinkybt daemon socket not found at ' . $this->socketPath);
         }
 
@@ -219,7 +242,7 @@ final class DinkyBtClient
         if ($payload !== null) {
             $json = json_encode($payload, JSON_UNESCAPED_SLASHES);
             if ($json === false) {
-                curl_close($ch);
+                unset($ch);
                 throw new RuntimeException('Failed to encode request JSON.');
             }
             $headers[] = 'Content-Type: application/json';
@@ -231,7 +254,7 @@ final class DinkyBtClient
         $errno = curl_errno($ch);
         $err = curl_error($ch);
         $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+        unset($ch);
 
         if ($errno !== 0 || !is_string($raw)) {
             throw new RuntimeException('dinkybt unreachable: ' . ($err !== '' ? $err : 'connection failed'));
@@ -246,5 +269,27 @@ final class DinkyBtClient
             throw new RuntimeException($msg);
         }
         return $decoded;
+    }
+
+    /**
+     * Checks whether PHP's `open_basedir` permits calling `file_exists()` on `$path`, avoiding
+     * spurious PHP warnings when libcurl connects directly to a Unix socket outside `open_basedir`.
+     */
+    private static function isPathAllowedByOpenBasedir(string $path): bool
+    {
+        $raw = trim((string)ini_get('open_basedir'));
+        if ($raw === '') {
+            return true;
+        }
+        foreach (explode(PATH_SEPARATOR, $raw) as $prefix) {
+            $prefix = rtrim(trim($prefix), '/');
+            if ($prefix === '') {
+                continue;
+            }
+            if ($path === $prefix || str_starts_with($path, $prefix . '/')) {
+                return true;
+            }
+        }
+        return false;
     }
 }

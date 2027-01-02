@@ -9,6 +9,7 @@ use App\Core\Components\Card;
 use App\Core\Components\FileUpload;
 use App\Core\Components\Input;
 use App\Core\Components\ModuleHeader;
+use App\Core\Components\SwitchControl;
 use App\Core\Components\Textarea;
 
 /**
@@ -29,6 +30,11 @@ $settings = is_array($settings ?? null) ? $settings : [];
 $csrfToken = (string)($csrfToken ?? csrf_token());
 
 $natpmp = is_array($summary['natpmp_lease'] ?? null) ? $summary['natpmp_lease'] : [];
+$security = is_array($summary['security'] ?? null) ? $summary['security'] : [];
+$stopSeedingComplete = array_key_exists('stop_seeding_on_complete', $security) ? !empty($security['stop_seeding_on_complete']) : true;
+$autoHashCheck = array_key_exists('auto_hash_check', $security) ? !empty($security['auto_hash_check']) : true;
+$autoPauseHigh = !empty($security['auto_pause_on_high_threat']);
+$mbConfigured = !empty($security['malwarebazaar_configured']);
 $vpnConfigured = !empty($vpnStatus['configured']);
 $vpnActive = !empty($vpnStatus['netns_active']);
 $vpnBadge = $vpnActive
@@ -123,6 +129,43 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
 
     <?php if ($online): ?>
         <?= Card::render([
+            'title' => 'Sharing Rule & Malware Threat Intelligence',
+            'headerAction' => Badge::render(
+                $mbConfigured ? 'Cymru MHR + MalwareBazaar' : 'Team Cymru MHR Active',
+                ['variant' => 'success']
+            ),
+            'content' => '<form id="dinkybt-security-form" class="space-y-4">'
+                . '<p class="text-xs text-[var(--text-secondary)]">dinkybt never strips or deletes files from your torrents. Known malware/C2 peer IPs are blocked at the network layer, deceptive file disguises trigger warnings, and completed executables/archives are automatically checked by SHA-256 hash only (zero file uploads) over the VPN tunnel.</p>'
+                . SwitchControl::render('stop_seeding_on_complete', [
+                    'label' => 'Stop seeding automatically on completion',
+                    'description' => 'Immediately pauses each torrent, disconnects all peers, and sends a Stopped event to trackers the moment a download reaches 100%.',
+                    'checked' => $stopSeedingComplete,
+                ])
+                . SwitchControl::render('auto_hash_check', [
+                    'label' => 'Automatic post-download SHA-256 hash check',
+                    'description' => 'Checks completed executables, scripts, and archives automatically against Team Cymru MHR (always on, no key required) plus MalwareBazaar when an Auth-Key is set below.',
+                    'checked' => $autoHashCheck,
+                ])
+                . SwitchControl::render('auto_pause_on_high_threat', [
+                    'label' => 'Auto-pause torrent on High malware risk',
+                    'description' => 'Off by default (warn-only). When enabled, pauses High-risk torrents so you can inspect and choose Trust & Resume or Remove.',
+                    'checked' => $autoPauseHigh,
+                ])
+                . Input::render('malwarebazaar_auth_key', [
+                    'type' => 'password',
+                    'label' => 'MalwareBazaar Auth-Key (optional — free at auth.abuse.ch)',
+                    'placeholder' => $mbConfigured ? 'Configured (leave blank to keep existing key)' : 'Paste free abuse.ch Auth-Key for malware family names',
+                    'value' => '',
+                ])
+                . '<div class="flex flex-wrap items-center gap-3 pt-1">'
+                . Button::render('Save Threat Policy', ['type' => 'submit', 'variant' => 'primary', 'icon' => 'shield'])
+                . ($mbConfigured ? Button::render('Clear Auth-Key', ['type' => 'button', 'variant' => 'ghost', 'attributes' => ['id' => 'dinkybt-clear-mb-key']]) : '')
+                . '<span id="dinkybt-sec-status-msg" class="text-xs text-[var(--text-secondary)]"></span>'
+                . '</div>'
+                . '</form>',
+        ]) ?>
+
+        <?= Card::render([
             'title' => 'Live VPN & NAT-PMP Diagnostics',
             'content' => '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">'
                 . '<div><dt class="text-xs text-[var(--text-secondary)]">Peer ID</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($summary['peer_id'] ?? '—')) . '</dd></div>'
@@ -143,8 +186,71 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
     const form = document.getElementById('dinkybt-settings-form');
     const vpnForm = document.getElementById('dinkybt-vpn-form');
     const vpnMsg = document.getElementById('dinkybt-vpn-status-msg');
+    const secForm = document.getElementById('dinkybt-security-form');
+    const secMsg = document.getElementById('dinkybt-sec-status-msg');
+    const clearMbBtn = document.getElementById('dinkybt-clear-mb-key');
     if (!root) return;
     const csrf = root.dataset.csrf || '';
+
+    if (secForm) {
+        secForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            if (secMsg) secMsg.textContent = 'Saving threat protection policy...';
+            const fd = new FormData(secForm);
+            try {
+                const res = await fetch('/torrents/settings/security', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': csrf,
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        stop_seeding_on_complete: secForm.querySelector('[name="stop_seeding_on_complete"]')?.checked ?? true,
+                        auto_hash_check: secForm.querySelector('[name="auto_hash_check"]')?.checked ?? true,
+                        auto_pause_on_high_threat: secForm.querySelector('[name="auto_pause_on_high_threat"]')?.checked ?? false,
+                        malwarebazaar_auth_key: String(fd.get('malwarebazaar_auth_key') || '')
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || data.ok === false) {
+                    throw new Error(data.error || 'Failed to save threat policy');
+                }
+                window.location.reload();
+            } catch (err) {
+                if (secMsg) secMsg.textContent = err.message;
+                alert(err.message);
+            }
+        });
+    }
+
+    if (clearMbBtn && secForm) {
+        clearMbBtn.addEventListener('click', async () => {
+            try {
+                const res = await fetch('/torrents/settings/security', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': csrf,
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        stop_seeding_on_complete: secForm.querySelector('[name="stop_seeding_on_complete"]')?.checked ?? true,
+                        auto_hash_check: secForm.querySelector('[name="auto_hash_check"]')?.checked ?? true,
+                        auto_pause_on_high_threat: secForm.querySelector('[name="auto_pause_on_high_threat"]')?.checked ?? false,
+                        clear_malwarebazaar_key: true
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || data.ok === false) {
+                    throw new Error(data.error || 'Failed to clear Auth-Key');
+                }
+                window.location.reload();
+            } catch (err) {
+                alert(err.message);
+            }
+        });
+    }
 
     if (vpnForm) {
         vpnForm.addEventListener('submit', async (ev) => {

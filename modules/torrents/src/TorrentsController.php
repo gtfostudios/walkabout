@@ -183,6 +183,16 @@ final class TorrentsController extends Controller
         $this->runJsonAction(fn () => ['ok' => true, 'torrent' => $this->service->updateTorrentOptions($hash, $body)]);
     }
 
+    public function trustTorrent(string $hash): void
+    {
+        if (!$this->requirePrivilege(['torrents_manage', 'torrents_admin'], true) || !$this->requireCsrf()) {
+            return;
+        }
+        $body = $this->readBody();
+        $resume = !empty($body['resume']);
+        $this->runJsonAction(fn () => ['ok' => true, 'torrent' => $this->service->trustTorrent($hash, $resume)]);
+    }
+
     public function removeTorrent(string $hash): void
     {
         if (!$this->requirePrivilege(['torrents_manage', 'torrents_admin'], true) || !$this->requireCsrf()) {
@@ -307,6 +317,15 @@ final class TorrentsController extends Controller
         $this->runJsonAction(fn () => ['ok' => true, 'vpn' => $this->service->saveVpnTunnelConfig($rawConfig)]);
     }
 
+    public function saveSecuritySettings(): void
+    {
+        if (!$this->requirePrivilege(['torrents_admin'], true) || !$this->requireCsrf()) {
+            return;
+        }
+        $body = $this->readBody();
+        $this->runJsonAction(fn () => ['ok' => true, 'security' => $this->service->saveSecuritySettings($body)]);
+    }
+
     /** @param Closure(): array<string, mixed> $fn */
     private function runJsonAction(Closure $fn): void
     {
@@ -419,9 +438,10 @@ final class TorrentsController extends Controller
             ($this->viewResponder)($name, $data, $status);
             return;
         }
-        http_response_code($status);
-        $viewPath = dirname(__DIR__) . '/views/' . $name . '.phtml';
-        View::renderFile($viewPath, $data);
+        if ($status !== 200) {
+            http_response_code($status);
+        }
+        View::render('@ext:torrents/' . $name, $data);
     }
 
     /** @param array<string, mixed> $payload */
