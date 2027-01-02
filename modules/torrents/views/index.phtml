@@ -9,8 +9,10 @@ use App\Core\Components\ButtonGroup;
 use App\Core\Components\Chip;
 use App\Core\Components\Drawer;
 use App\Core\Components\EmptyState;
+use App\Core\Components\FileUpload;
 use App\Core\Components\Icon;
 use App\Core\Components\Input;
+use App\Core\Components\LoadingOverlay;
 use App\Core\Components\ModuleHeader;
 use App\Core\Components\Progress;
 use App\Core\Components\Stat;
@@ -182,12 +184,25 @@ $headerActions = count($headerButtons) > 1
 
     <div id="dinkybt-flash" class="hidden"></div>
 
+    <?php if ($canManage): ?>
+        <div id="dinkybt-quick-upload-zone">
+            <?= FileUpload::render('quick_torrent_files', [
+                'id' => 'dinkybt-quick-upload',
+                'multiple' => true,
+                'accept' => '.torrent,application/x-bittorrent',
+                'maxSize' => 4,
+                'placeholder' => 'Drop .torrent files here or click to browse',
+                'description' => 'Files are queued paused automatically (up to 4 MiB each) · Or press Ctrl+V anywhere to paste a magnet link, info-hash, or torrent download URL.',
+            ]) ?>
+        </div>
+    <?php endif; ?>
+
     <!-- Torrent list -->
     <?php if (empty($torrents)): ?>
         <?= EmptyState::render([
             'icon' => Icon::render('network', ['size' => 'lg', 'class' => 'text-accent']),
             'title' => 'No torrents queued',
-            'description' => 'Add a magnet URI, upload a .torrent file, or press Ctrl+V anywhere on this page to add a torrent paused.',
+            'description' => 'Drop a .torrent file above, press Ctrl+V to paste a magnet/torrent URL paused, or open full options.',
             'actions' => $canManage ? Button::render('Add Torrent / Magnet', [
                 'variant' => 'tonal',
                 'icon' => Icon::render('plus', ['size' => 'sm']),
@@ -346,14 +361,18 @@ $headerActions = count($headerButtons) > 1
     <?php
     $addForm = '<form id="dinkybt-add-form" class="space-y-4">'
         . Textarea::render('magnet', [
-            'label' => 'Magnet URI',
-            'placeholder' => 'magnet:?xt=urn:btih:...',
+            'label' => 'Magnet URI, Info-Hash, or Torrent Download URL',
+            'placeholder' => 'magnet:?xt=urn:btih:... or https://.../torrent/download/<40-hex-hash>',
             'rows' => 3,
         ])
-        . '<div class="space-y-1">'
-        . '<label class="block text-xs font-medium text-[var(--text-secondary)]" for="dinkybt-torrent-file">Or upload .torrent file (max 4 MiB)</label>'
-        . '<input id="dinkybt-torrent-file" name="torrent_file" type="file" accept=".torrent,application/x-bittorrent" class="block w-full text-sm text-[var(--text-secondary)]">'
-        . '</div>'
+        . FileUpload::render('torrent_file', [
+            'id' => 'dinkybt-torrent-file',
+            'label' => 'Or upload .torrent file',
+            'placeholder' => 'Drop .torrent file here or click to browse',
+            'description' => 'BitTorrent .torrent file (up to 4 MiB)',
+            'accept' => '.torrent,application/x-bittorrent',
+            'maxSize' => 4,
+        ])
         . Input::render('category', [
             'label' => 'Category (optional)',
             'placeholder' => 'e.g. linux, movies, tv',
@@ -417,6 +436,13 @@ $headerActions = count($headerButtons) > 1
     ]) ?>
 <?php endif; ?>
 
+<?= LoadingOverlay::render([
+    'id' => 'dinkybt-torrents-loading',
+    'icon' => 'network',
+    'title' => 'Adding Torrent...',
+    'description' => 'Queuing torrent paused inside dinkybt...',
+]) ?>
+
 <script nonce="<?= e(csp_nonce()) ?>">
 (function () {
     const root = document.getElementById('dinkybt-root');
@@ -424,6 +450,32 @@ $headerActions = count($headerButtons) > 1
     const csrf = root.dataset.csrf || '';
     const canManage = root.dataset.canManage === '1';
     const MAX_TORRENT_BYTES = 4 * 1024 * 1024;
+    const overlayEl = document.getElementById('dinkybt-torrents-loading');
+    const overlayCard = overlayEl ? overlayEl.querySelector('[data-loading-card]') : null;
+    const overlayTitle = overlayEl ? overlayEl.querySelector('.loading-title') : null;
+    const overlayDesc = overlayEl ? overlayEl.querySelector('.loading-desc') : null;
+
+    function showLoading(title, description) {
+        if (!overlayEl) return;
+        if (overlayTitle) overlayTitle.textContent = title || 'Adding Torrent...';
+        if (overlayDesc) overlayDesc.textContent = description || 'Queuing torrent paused inside dinkybt...';
+        overlayEl.classList.remove('opacity-0', 'pointer-events-none');
+        overlayEl.classList.add('opacity-100', 'pointer-events-auto');
+        if (overlayCard) {
+            overlayCard.classList.remove('scale-95');
+            overlayCard.classList.add('scale-100');
+        }
+    }
+
+    function hideLoading() {
+        if (!overlayEl) return;
+        overlayEl.classList.add('opacity-0', 'pointer-events-none');
+        overlayEl.classList.remove('opacity-100', 'pointer-events-auto');
+        if (overlayCard) {
+            overlayCard.classList.add('scale-95');
+            overlayCard.classList.remove('scale-100');
+        }
+    }
 
     function notify(message, type) {
         if (typeof window.showToast === 'function') {
@@ -476,31 +528,144 @@ $headerActions = count($headerButtons) > 1
         return Boolean(document.querySelector('dialog[open]'));
     }
 
+    function extractMagnetFromUrl(urlStr) {
+        let parsed;
+        try {
+            parsed = new URL(urlStr);
+        } catch (_) {
+            return null;
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        const haystack = (parsed.pathname || '') + (parsed.search || '');
+        if (!/(?:torrent|download|magnet|btih|info_?hash|[?&]hash=|\.torrent)/i.test(haystack)) {
+            return null;
+        }
+        const m64 = haystack.match(/(?:^|[\/=?&])([0-9a-f]{64})(?:\.torrent)?(?:$|[\/&#?])/i);
+        if (m64) return 'magnet:?xt=urn:btmh:1220' + m64[1].toLowerCase();
+        const m40 = haystack.match(/(?:^|[\/=?&])([0-9a-f]{40})(?:\.torrent)?(?:$|[\/&#?])/i);
+        if (m40) return 'magnet:?xt=urn:btih:' + m40[1].toLowerCase();
+        return null;
+    }
+
     function extractClipboardMagnets(text) {
         if (!text) return [];
         const rawMatches = text.match(/magnet:\?[^\s"'<>]+/gi);
         if (rawMatches && rawMatches.length > 0) {
             return Array.from(new Set(rawMatches.map((m) => m.trim())));
         }
-        // Support pasting bare BitTorrent v1 (40-hex / 32-base32) or v2 (64-hex) info-hashes.
+        // Support pasting bare BitTorrent v1/v2 info-hashes or hash-bearing torrent download URLs
+        // (e.g. https://yts.pw/torrent/download/<40-hex>).
         const magnets = [];
         for (const rawLine of text.split(/\r?\n/)) {
             const line = rawLine.trim();
+            if (!line) continue;
             if (/^[0-9a-f]{40}$/i.test(line)) {
                 magnets.push('magnet:?xt=urn:btih:' + line.toLowerCase());
             } else if (/^[a-z2-7]{32}$/i.test(line)) {
                 magnets.push('magnet:?xt=urn:btih:' + line.toUpperCase());
             } else if (/^[0-9a-f]{64}$/i.test(line)) {
                 magnets.push('magnet:?xt=urn:btmh:1220' + line.toLowerCase());
+            } else if (/^https?:\/\//i.test(line)) {
+                const extracted = extractMagnetFromUrl(line);
+                if (extracted) magnets.push(extracted);
             }
         }
         return Array.from(new Set(magnets));
     }
 
+    let queueBusy = false;
+
+    async function queuePausedItems(torrentFiles, magnets) {
+        if (queueBusy) return;
+        const total = torrentFiles.length + magnets.length;
+        if (total === 0) return;
+        queueBusy = true;
+        showLoading(
+            total > 1 ? ('Adding ' + total + ' Torrents...') : 'Adding Torrent...',
+            'Queuing paused inside dinkybt over ProtonVPN...'
+        );
+        let added = 0;
+        const errors = [];
+        try {
+            for (const file of torrentFiles) {
+                try {
+                    await uploadTorrentFile(file, true);
+                    added++;
+                } catch (err) {
+                    errors.push(err.message);
+                }
+            }
+            for (const magnet of magnets) {
+                try {
+                    await postJson('/torrents/add', { magnet: magnet, paused: true });
+                    added++;
+                } catch (err) {
+                    errors.push(err.message);
+                }
+            }
+            if (added > 0) {
+                const msg = added > 1
+                    ? ('Added ' + added + ' torrents (paused).')
+                    : 'Added torrent (paused).';
+                notify(errors.length > 0 ? (msg + ' ' + errors.length + ' failed: ' + errors[0]) : msg, errors.length > 0 ? 'warning' : 'success');
+                window.setTimeout(() => window.location.reload(), errors.length > 0 ? 1200 : 350);
+            } else {
+                hideLoading();
+                if (errors.length > 0) notify(errors[0], 'error');
+            }
+        } finally {
+            queueBusy = false;
+        }
+    }
+
     if (canManage) {
-        let pasteBusy = false;
+        // Quick big dropzone & file picker on the main /torrents workspace (adds paused).
+        const quickZone = document.getElementById('dinkybt-quick-upload-zone');
+        const quickInput = document.getElementById('dinkybt-quick-upload');
+        const quickDropzone = quickZone ? quickZone.querySelector('.ui-file-upload-dropzone') : null;
+        const filterTorrentFiles = (fileList) => Array.from(fileList || []).filter((file) => {
+            const name = (file.name || '').toLowerCase();
+            return name.endsWith('.torrent') || file.type === 'application/x-bittorrent';
+        });
+
+        if (quickInput) {
+            quickInput.addEventListener('change', () => {
+                const files = filterTorrentFiles(quickInput.files);
+                if (files.length > 0) {
+                    quickInput.value = '';
+                    queuePausedItems(files, []);
+                }
+            });
+        }
+        if (quickDropzone) {
+            quickDropzone.addEventListener('drop', (ev) => {
+                const files = filterTorrentFiles(ev.dataTransfer && ev.dataTransfer.files);
+                if (files.length > 0) {
+                    if (quickInput) quickInput.value = '';
+                    queuePausedItems(files, []);
+                }
+            });
+        }
+
+        // Page-wide drag-and-drop fallback for .torrent files dropped anywhere outside open dialogs/dropzones.
+        document.addEventListener('dragover', (ev) => {
+            if (isEditableTarget(document.activeElement) || document.querySelector('dialog[open]')) return;
+            if (ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes('Files')) {
+                ev.preventDefault();
+            }
+        });
+        document.addEventListener('drop', (ev) => {
+            if (ev.defaultPrevented || queueBusy) return;
+            if (document.querySelector('dialog[open]')) return;
+            if (quickZone && ev.target instanceof Element && quickZone.contains(ev.target)) return;
+            const files = filterTorrentFiles(ev.dataTransfer && ev.dataTransfer.files);
+            if (files.length === 0) return;
+            ev.preventDefault();
+            queuePausedItems(files, []);
+        });
+
         document.addEventListener('paste', async (ev) => {
-            if (ev.defaultPrevented || pasteBusy) return;
+            if (ev.defaultPrevented || queueBusy) return;
             if (isEditableTarget(ev.target) || isEditableTarget(document.activeElement)) return;
             const cd = ev.clipboardData;
             if (!cd) return;
@@ -508,73 +673,34 @@ $headerActions = count($headerButtons) > 1
             // 1. Check for copied .torrent files in clipboard.
             const torrentFiles = [];
             if (cd.files && cd.files.length > 0) {
-                for (const file of Array.from(cd.files)) {
-                    const name = (file.name || '').toLowerCase();
-                    if (name.endsWith('.torrent') || file.type === 'application/x-bittorrent') {
-                        torrentFiles.push(file);
-                    }
+                for (const file of filterTorrentFiles(cd.files)) {
+                    torrentFiles.push(file);
                 }
             } else if (cd.items && cd.items.length > 0) {
                 for (const item of Array.from(cd.items)) {
                     if (item.kind !== 'file') continue;
                     const file = item.getAsFile();
-                    if (!file) continue;
-                    const name = (file.name || '').toLowerCase();
-                    if (name.endsWith('.torrent') || file.type === 'application/x-bittorrent') {
+                    if (file && filterTorrentFiles([file]).length > 0) {
                         torrentFiles.push(file);
                     }
                 }
             }
 
-            // 2. Otherwise inspect plain text for magnet URIs or bare BitTorrent info-hashes.
+            // 2. Otherwise inspect plain text for magnet URIs, info-hashes, or hash-bearing torrent URLs.
             const plain = torrentFiles.length === 0 ? String(cd.getData('text/plain') || '').trim() : '';
             const magnets = torrentFiles.length === 0 ? extractClipboardMagnets(plain) : [];
 
             if (torrentFiles.length === 0 && magnets.length === 0) {
                 if (/^https?:\/\/\S+\.torrent(\?\S*)?$/i.test(plain)) {
                     ev.preventDefault();
-                    notify('Remote .torrent URLs are not fetched from the host (VPN isolation). Paste a magnet link, info-hash, or .torrent file.', 'warning');
+                    notify('Remote .torrent URLs without an embedded info-hash are not fetched from the host (VPN isolation). Paste a magnet link, hash URL, or .torrent file.', 'warning');
                 }
                 return;
             }
 
             // 3. Queue every pasted torrent in paused state.
             ev.preventDefault();
-            pasteBusy = true;
-            const total = torrentFiles.length + magnets.length;
-            notify(total > 1 ? ('Adding ' + total + ' torrents (paused)…') : 'Adding torrent (paused)…', 'info');
-
-            let added = 0;
-            const errors = [];
-            try {
-                for (const file of torrentFiles) {
-                    try {
-                        await uploadTorrentFile(file, true);
-                        added++;
-                    } catch (err) {
-                        errors.push(err.message);
-                    }
-                }
-                for (const magnet of magnets) {
-                    try {
-                        await postJson('/torrents/add', { magnet: magnet, paused: true });
-                        added++;
-                    } catch (err) {
-                        errors.push(err.message);
-                    }
-                }
-                if (added > 0) {
-                    const msg = added > 1
-                        ? ('Added ' + added + ' torrents (paused).')
-                        : 'Added torrent (paused).';
-                    notify(errors.length > 0 ? (msg + ' ' + errors.length + ' failed: ' + errors[0]) : msg, errors.length > 0 ? 'warning' : 'success');
-                    window.setTimeout(() => window.location.reload(), errors.length > 0 ? 1500 : 400);
-                } else if (errors.length > 0) {
-                    notify(errors[0], 'error');
-                }
-            } finally {
-                pasteBusy = false;
-            }
+            await queuePausedItems(torrentFiles, magnets);
         });
     }
 

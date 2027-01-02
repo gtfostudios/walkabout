@@ -337,17 +337,14 @@ final class TorrentsService
         if ($magnet === '' && $torrentB64 === '') {
             throw new InvalidArgumentException('Provide a magnet link or a .torrent file.');
         }
-        // Normalize bare BitTorrent v1 (40-hex / 32-base32) and v2 (64-hex) info-hashes into magnet URIs.
+        // Normalize bare BitTorrent v1/v2 info-hashes and hash-bearing torrent download URLs
+        // (e.g. https://yts.pw/torrent/download/<40-hex>) into magnet URIs without any host HTTP fetch.
         if ($magnet !== '' && !str_starts_with(strtolower($magnet), 'magnet:?')) {
-            if (preg_match('/^[0-9a-fA-F]{40}$/', $magnet) === 1) {
-                $magnet = 'magnet:?xt=urn:btih:' . strtolower($magnet);
-            } elseif (preg_match('/^[A-Za-z2-7]{32}$/', $magnet) === 1) {
-                $magnet = 'magnet:?xt=urn:btih:' . strtoupper($magnet);
-            } elseif (preg_match('/^[0-9a-fA-F]{64}$/', $magnet) === 1) {
-                $magnet = 'magnet:?xt=urn:btmh:1220' . strtolower($magnet);
-            } else {
-                throw new InvalidArgumentException('Magnet URI must start with "magnet:?" (or be a valid BitTorrent info-hash).');
+            $normalized = self::extractMagnetFromInput($magnet);
+            if ($normalized === null) {
+                throw new InvalidArgumentException('Magnet URI must start with "magnet:?" (or be a valid BitTorrent info-hash / torrent hash URL).');
             }
+            $magnet = $normalized;
         }
         if ($torrentB64 !== '' && base64_decode($torrentB64, true) === false) {
             throw new InvalidArgumentException('Invalid base64 .torrent payload.');
@@ -533,6 +530,48 @@ final class TorrentsService
             throw new InvalidArgumentException('Invalid IP or CIDR target.');
         }
         return $this->client()->unbanPeer($target);
+    }
+
+    /**
+     * Converts a bare BitTorrent v1/v2 info-hash or a torrent download URL containing an embedded
+     * info-hash (e.g. `https://yts.pw/torrent/download/<40-hex>` or `.../<40-hex>.torrent`) into a
+     * magnet URI without performing any host-side HTTP request (preserving `wg-torrent` isolation).
+     */
+    public static function extractMagnetFromInput(string $raw): ?string
+    {
+        $clean = trim($raw);
+        if ($clean === '') {
+            return null;
+        }
+        if (str_starts_with(strtolower($clean), 'magnet:?')) {
+            return $clean;
+        }
+        if (preg_match('/^[0-9a-fA-F]{40}$/', $clean) === 1) {
+            return 'magnet:?xt=urn:btih:' . strtolower($clean);
+        }
+        if (preg_match('/^[A-Za-z2-7]{32}$/', $clean) === 1) {
+            return 'magnet:?xt=urn:btih:' . strtoupper($clean);
+        }
+        if (preg_match('/^[0-9a-fA-F]{64}$/', $clean) === 1) {
+            return 'magnet:?xt=urn:btmh:1220' . strtolower($clean);
+        }
+        if (preg_match('#^https?://#i', $clean) === 1) {
+            $parts = parse_url($clean);
+            if (!is_array($parts)) {
+                return null;
+            }
+            $haystack = (string)($parts['path'] ?? '') . '?' . (string)($parts['query'] ?? '');
+            if (preg_match('/(?:torrent|download|magnet|btih|info_?hash|[?&]hash=|\.torrent)/i', $haystack) !== 1) {
+                return null;
+            }
+            if (preg_match('/(?:^|[\/=?&])([0-9a-fA-F]{64})(?:\.torrent)?(?:$|[\/&#?])/i', $haystack, $m) === 1) {
+                return 'magnet:?xt=urn:btmh:1220' . strtolower($m[1]);
+            }
+            if (preg_match('/(?:^|[\/=?&])([0-9a-fA-F]{40})(?:\.torrent)?(?:$|[\/&#?])/i', $haystack, $m) === 1) {
+                return 'magnet:?xt=urn:btih:' . strtolower($m[1]);
+            }
+        }
+        return null;
     }
 
     public static function validateInfoHash(string $hash): string
