@@ -22,6 +22,7 @@ use App\Core\Components\Stat;
 use App\Core\Components\StatusDot;
 use App\Core\Components\SwitchControl;
 use App\Core\Components\Textarea;
+use App\Core\Components\Tooltip;
 use WalkaboutExt\Torrents\TorrentsPresenter;
 
 /**
@@ -121,6 +122,10 @@ if (count($headerButtons) > 1) {
 if ($headerActions !== '') {
     $headerActions = '<div class="flex items-center gap-2">' . $headerActions . '</div>';
 }
+
+$seqEnableTooltip = "Enable Sequential Download\nDownloads file pieces in order from start to finish so you can start watching or previewing video/audio before the torrent finishes.\n---\nTrade-off: Can be slightly slower on low-seed swarms than normal rarest-first piece order.";
+$seqDisableTooltip = "Sequential Download Active\nDownloading pieces in order from start to finish for streaming or early media preview.\n---\nClick to switch back to standard rarest-first order for maximum swarm speed.";
+$seqInfoTooltip = "Sequential Download\nDownloads pieces in order from the start of each file instead of rarest-first, allowing video/audio playback before 100% completion.\n---\nLeave Off for fastest overall download speeds; turn On when streaming or previewing media.";
 
 $initialStateJson = json_encode(
     $presented,
@@ -331,7 +336,7 @@ $initialStateJson = json_encode(
                                             'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
                                             'size' => 'icon-sm',
                                             'variant' => $pt['sequential'] ? 'tonal' : 'secondary',
-                                            'tooltip' => $pt['sequential'] ? 'Disable Sequential' : 'Enable Sequential',
+                                            'tooltip' => $pt['sequential'] ? $seqDisableTooltip : $seqEnableTooltip,
                                             'attributes' => [
                                                 'data-bt-action' => 'sequential',
                                                 'data-hash' => $pt['hash'],
@@ -440,7 +445,13 @@ $initialStateJson = json_encode(
                         <div id="ins-ratio" class="mt-0.5 font-semibold text-[var(--text-primary)]"><?= $selectedEntry !== null ? e($selectedEntry['ratio']) : '0.00' ?></div>
                     </div>
                     <div>
-                        <div class="text-[var(--text-secondary)]">Sequential</div>
+                        <div class="text-[var(--text-secondary)]">
+                            <?= Tooltip::render($seqInfoTooltip, [
+                                'variant' => 'inline',
+                                'trigger' => 'Sequential',
+                                'placement' => 'top',
+                            ]) ?>
+                        </div>
                         <div id="ins-seq" class="mt-0.5 font-semibold text-[var(--text-primary)]"><?= ($selectedEntry !== null && $selectedEntry['sequential']) ? 'On' : 'Off' ?></div>
                     </div>
                 </div>
@@ -521,7 +532,7 @@ $initialStateJson = json_encode(
         ])
         . SwitchControl::render('sequential', [
             'label' => 'Sequential download',
-            'description' => 'Download pieces in order for streaming preview.',
+            'description' => 'Download pieces in order from start to finish so you can preview or stream media before 100% completion (slightly slower on low-seed swarms).',
         ])
         . SwitchControl::render('first_last_priority', [
             'label' => 'Prioritize first & last pieces',
@@ -632,7 +643,7 @@ $initialStateJson = json_encode(
             'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
             'size' => 'icon-sm',
             'variant' => 'secondary',
-            'tooltip' => 'Enable Sequential',
+            'tooltip' => $seqEnableTooltip,
             'attributes' => ['data-bt-action' => 'sequential', 'data-hash' => '', 'data-next' => '1', 'data-role' => 'toggle-seq'],
         ]),
         Button::delete([
@@ -976,7 +987,9 @@ $initialStateJson = json_encode(
             if (seqBtn) {
                 seqBtn.dataset.hash = pt.hash;
                 seqBtn.dataset.next = pt.sequential ? '0' : '1';
-                seqBtn.dataset.tooltip = pt.sequential ? 'Disable Sequential' : 'Enable Sequential';
+                seqBtn.dataset.tooltip = pt.sequential
+                    ? "Sequential Download Active\nDownloading pieces in order from start to finish for streaming or early media preview.\n---\nClick to switch back to standard rarest-first order for maximum swarm speed."
+                    : "Enable Sequential Download\nDownloads file pieces in order from start to finish so you can start watching or previewing video/audio before the torrent finishes.\n---\nTrade-off: Can be slightly slower on low-seed swarms than normal rarest-first piece order.";
                 if (pt.sequential) {
                     seqBtn.classList.add('bg-accent-container', 'text-on-accent-container', 'border-accent-border');
                 }

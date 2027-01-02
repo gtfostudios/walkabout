@@ -514,6 +514,7 @@ assertTrue(str_contains($indexHtml, 'id="dinkybt-torrents-loading"') && str_cont
 assertTrue(str_contains($indexHtml, 'extractMagnetFromUrl'), 'index.phtml extracts info-hash from torrent download URLs on Ctrl+V');
 assertTrue(str_contains($indexHtml, 'id="dinkybt-inspector"') && str_contains($indexHtml, 'ui-list-segmented'), 'index.phtml renders Option 2 master-detail split workspace with M3E segmented list and inspector');
 assertTrue(str_contains($indexHtml, 'ubuntu.iso') && str_contains($indexHtml, 'Files (2)'), 'index.phtml renders torrent files list inside Inspector');
+assertTrue(str_contains($indexHtml, 'Enable Sequential Download') && str_contains($indexHtml, 'rarest-first'), 'index.phtml renders descriptive multi-line Sequential Download tooltip');
 assertTrue(str_contains($indexHtml, "document.addEventListener('paste'") && str_contains($indexHtml, 'paused: true'), 'index.phtml wires global Ctrl+V paste handler adding torrents paused');
 assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $indexHtml) === 0, 'index.phtml has no duplicate aria-label attributes');
 
