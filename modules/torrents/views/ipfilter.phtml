@@ -96,10 +96,19 @@ $settingsTabs = [
 ]) ?>
 
 <div class="mx-auto max-w-5xl px-4 pb-10 sm:px-6 flex flex-col gap-5" id="dinkybt-ipfilter-root" data-csrf="<?= e($csrfToken) ?>">
-    <?= Tabs::render($settingsTabs, 'ipfilter', [
-        'variant' => 'line',
-        'compact' => true,
-    ]) ?>
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle">
+        <div class="min-w-0 flex-1">
+            <?= Tabs::render($settingsTabs, 'ipfilter', [
+                'variant' => 'line',
+                'compact' => true,
+                'listClass' => 'border-b-0',
+            ]) ?>
+        </div>
+        <a href="/torrents" class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary hover:text-text-primary transition-colors shrink-0 pb-1">
+            <?= Icon::render('arrow-left', ['size' => 'xs']) ?>
+            <span>Back to Torrents</span>
+        </a>
+    </div>
 
     <div id="dinkybt-ipf-offline" class="<?= $online ? 'hidden' : '' ?>">
         <?= Alert::render([

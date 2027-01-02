@@ -640,6 +640,7 @@ $settingsHtml = $renderView($moduleRoot . '/views/settings.phtml', [
 ]);
 assertTrue(str_contains($settingsHtml, 'Tunnel Active'), 'settings.phtml connection tab renders VPN header_extra Chip');
 assertTrue(str_contains($settingsHtml, 'ui-tabs') && str_contains($settingsHtml, '/torrents/settings/limits'), 'settings.phtml renders canonical underlined Tabs navigation');
+assertTrue(str_contains($settingsHtml, 'Back to Torrents') && str_contains($ipfilterHtml, 'Back to Torrents'), 'settings and ipfilter views render Back to Torrents link');
 assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $settingsHtml) === 0, 'settings.phtml has no duplicate aria-label attributes');
 
 $settingsLimitsHtml = $renderView($moduleRoot . '/views/settings.phtml', [
