@@ -770,12 +770,18 @@ final class MultiNodeCoordinator
      *
      * @return array{ok: bool, all_ok: bool, succeeded: int, failed: int, results: list<array<string, mixed>>, warnings: list<string>}
      */
-    public function addDhcpHost(string $mac, string $ip, string $hostname = ''): array
+    public function addDhcpHost(string $mac, string $ip, string $hostname = '', string $router = ''): array
     {
         $cleanMac = strtolower(trim($mac));
         $cleanIp = trim($ip);
         $cleanHost = trim($hostname);
-        $line = $cleanMac . ',' . $cleanIp . ($cleanHost !== '' ? (',' . $cleanHost) : '');
+        $cleanRouter = trim($router);
+        // Preserve standard 2/3-field format when no custom gateway is set; emit 4th column only when overridden.
+        if ($cleanRouter !== '') {
+            $line = $cleanMac . ',' . $cleanIp . ',' . $cleanHost . ',' . $cleanRouter;
+        } else {
+            $line = $cleanMac . ',' . $cleanIp . ($cleanHost !== '' ? (',' . $cleanHost) : '');
+        }
 
         return $this->fanOut(static function (BunyipApiClient $c) use ($cleanMac, $cleanIp, $line): array {
             $hosts = $c->getDhcpHosts();
@@ -925,6 +931,7 @@ final class MultiNodeCoordinator
             'mac' => strtolower($parts[0]),
             'ip' => $parts[1],
             'hostname' => $parts[2] ?? '',
+            'router' => $parts[3] ?? '',
         ];
     }
 

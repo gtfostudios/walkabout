@@ -1447,12 +1447,16 @@ $clientState = [
               $resMac = trim((string)($res['mac'] ?? ''));
               $resIp = trim((string)($res['ip'] ?? ''));
               $resHost = trim((string)($res['hostname'] ?? ''));
+              $resRouter = trim((string)($res['router'] ?? ''));
           ?>
             <div class="py-3.5 px-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors hover:bg-surface-raised/40">
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="text-sm font-semibold text-text-primary"><?= e($resHost !== '' ? $resHost : $resIp) ?></span>
                   <span class="text-xs font-mono text-text-secondary"><?= e($resIp) ?></span>
+                  <?php if ($resRouter !== ''): ?>
+                    <?= Badge::render('gw ' . $resRouter, ['variant' => 'info']) ?>
+                  <?php endif; ?>
                 </div>
                 <div class="mt-1 text-xs font-mono text-text-muted"><?= e($resMac) ?></div>
               </div>
@@ -1794,6 +1798,12 @@ $clientState = [
             'placeholder' => 'printer',
             'class' => 'font-mono',
         ])
+        . Input::render('router', [
+            'id' => 'bunyip-dhcp-router',
+            'label' => 'Custom Gateway (Optional)',
+            'placeholder' => 'Leave blank to use default DHCP router',
+            'class' => 'font-mono',
+        ])
         . '</form>';
 
     echo Drawer::render([
@@ -1986,7 +1996,7 @@ $clientState = [
 
     const reserveClearBtn = event.target.closest('[data-bunyip-reserve-clear]');
     if (reserveClearBtn) {
-      ['bunyip-dhcp-mac', 'bunyip-dhcp-ip', 'bunyip-dhcp-hostname'].forEach(function (id) {
+      ['bunyip-dhcp-mac', 'bunyip-dhcp-ip', 'bunyip-dhcp-hostname', 'bunyip-dhcp-router'].forEach(function (id) {
         const el = document.getElementById(id);
         if (el instanceof HTMLInputElement) el.value = '';
       });

@@ -584,9 +584,10 @@ final class BunyipController extends Controller
         $mac = trim((string)($body['mac'] ?? ''));
         $ip = trim((string)($body['ip'] ?? ''));
         $hostname = trim((string)($body['hostname'] ?? ''));
+        $router = trim((string)($body['router'] ?? ''));
 
         $this->runFanOutAction(
-            fn (): array => $this->service->addDhcpHost($mac, $ip, $hostname),
+            fn (): array => $this->service->addDhcpHost($mac, $ip, $hostname, $router),
             'Static DHCP reservation saved',
             $this->resolveReturnTo($body, '/network?tab=dhcp')
         );

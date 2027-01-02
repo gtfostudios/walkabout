@@ -703,11 +703,12 @@ final class BunyipService
     /**
      * @return array<string, mixed>
      */
-    public function addDhcpHost(string $mac, string $ip, string $hostname = ''): array
+    public function addDhcpHost(string $mac, string $ip, string $hostname = '', string $router = ''): array
     {
         $cleanMac = strtolower(trim($mac));
         $cleanIp = trim($ip);
         $cleanHost = trim($hostname);
+        $cleanRouter = trim($router);
         if (!preg_match('/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/', $cleanMac)) {
             throw new InvalidArgumentException('MAC address must use colon-separated hex format (e.g. 02:00:5e:00:53:01).', 422);
         }
@@ -717,7 +718,10 @@ final class BunyipService
         if ($cleanHost !== '') {
             self::validateHostname($cleanHost);
         }
-        return $this->requireEnabledCoordinator()->addDhcpHost($cleanMac, $cleanIp, $cleanHost);
+        if ($cleanRouter !== '' && filter_var($cleanRouter, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+            throw new InvalidArgumentException('Custom gateway override must be a valid IPv4 address.', 422);
+        }
+        return $this->requireEnabledCoordinator()->addDhcpHost($cleanMac, $cleanIp, $cleanHost, $cleanRouter);
     }
 
     /**

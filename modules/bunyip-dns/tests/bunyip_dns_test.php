@@ -591,7 +591,12 @@ echo "1. Testing manifest.json v2 & mode-scoped prerequisites...\n";
 $manifestRaw = file_get_contents($moduleRoot . '/manifest.json');
 $manifest = is_string($manifestRaw) ? Json::decodeArray($manifestRaw) : [];
 assertSame('bunyip-dns', $manifest['slug'] ?? null, 'manifest slug is bunyip-dns');
-assertSame('0.2.1', $manifest['version'] ?? null, 'manifest version is 0.2.1');
+assertSame('0.2.2', $manifest['version'] ?? null, 'manifest version is 0.2.2');
+// Verify optional 4th-column per-host DHCP gateway parsing preserves backward compat
+$p3 = \WalkaboutExt\BunyipDns\MultiNodeCoordinator::parseDhcpHostLine('aa:bb:cc:dd:ee:01,10.0.0.20,desktop');
+assertSame('', $p3['router'] ?? null, '3-field DHCP host has empty router');
+$p4 = \WalkaboutExt\BunyipDns\MultiNodeCoordinator::parseDhcpHostLine('aa:bb:cc:dd:ee:02,10.0.0.30,living-tv,10.0.0.4');
+assertSame('10.0.0.4', $p4['router'] ?? null, '4-field DHCP host parses custom router');
 assertSame('stable', $manifest['status'] ?? null, 'manifest status is stable');
 assertSame(true, $manifest['has_os_deps'] ?? null, 'manifest has_os_deps is true');
 assertSame('/network/settings', $manifest['settings_route'] ?? null, 'manifest settings_route is /network/settings');
