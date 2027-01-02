@@ -133,7 +133,29 @@ final class TorrentsController extends Controller
         if (!$this->requirePrivilege(['torrents_view', 'torrents_manage', 'torrents_admin'], true)) {
             return;
         }
-        $this->sendJson(200, $this->service->dashboardState());
+        $state = $this->service->dashboardState();
+        $state['prepared'] = TorrentsPresenter::presentDashboard($state, $this->service->settings());
+        $this->sendJson(200, $state);
+    }
+
+    public function apiIpFilter(): void
+    {
+        if (!$this->requirePrivilege(['torrents_admin'], true)) {
+            return;
+        }
+        $this->sendJson(200, TorrentsPresenter::presentIpFilter($this->service->ipFilterState()));
+    }
+
+    public function apiSettings(): void
+    {
+        if (!$this->requirePrivilege(['torrents_admin'], true)) {
+            return;
+        }
+        $this->sendJson(200, TorrentsPresenter::presentSettings(
+            $this->service->dashboardState(),
+            $this->service->vpnTunnelStatus(),
+            $this->service->settings()
+        ));
     }
 
     public function addTorrent(): void

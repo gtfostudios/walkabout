@@ -9,6 +9,8 @@ Router::get('/torrents', [TorrentsController::class, 'index'], ['auth']);
 Router::get('/torrents/ipfilter', [TorrentsController::class, 'ipfilter'], ['auth']);
 Router::get('/torrents/settings', [TorrentsController::class, 'settings'], ['auth']);
 Router::get('/torrents/api/state', [TorrentsController::class, 'apiState'], ['auth']);
+Router::get('/torrents/api/ipfilter', [TorrentsController::class, 'apiIpFilter'], ['auth']);
+Router::get('/torrents/api/settings', [TorrentsController::class, 'apiSettings'], ['auth']);
 
 Router::post('/torrents/add', [TorrentsController::class, 'addTorrent'], ['auth']);
 Router::post('/torrents/{hash}/pause', [TorrentsController::class, 'pauseTorrent'], ['auth']);

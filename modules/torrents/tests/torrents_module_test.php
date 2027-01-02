@@ -30,6 +30,7 @@ require_once $coreAppDir . '/Core/Autoloader.php';
 require_once $moduleRoot . '/migrations/0001_torrents_init.php';
 require_once $moduleRoot . '/src/DinkyBtClient.php';
 require_once $moduleRoot . '/src/MediaNameCleaner.php';
+require_once $moduleRoot . '/src/TorrentsPresenter.php';
 require_once $moduleRoot . '/src/TorrentsRepository.php';
 require_once $moduleRoot . '/src/TorrentsService.php';
 require_once $moduleRoot . '/src/TorrentsController.php';
@@ -370,6 +371,25 @@ $paramController->removeTorrent(['hash' => $hash40]);
 assertSame(200, $lastStatus, 'removeTorrent accepts Router $params array');
 assertSame('/v1/torrents/' . $hash40 . '/remove', $calls[count($calls) - 1][1], 'removeTorrent calls daemon endpoint');
 
+// AJAX JSON state endpoints (/torrents/api/state, /torrents/api/ipfilter, /torrents/api/settings)
+$paramController->apiState();
+assertSame(200, $lastStatus, 'apiState returns 200');
+assertTrue(isset($lastBody['prepared']['torrents']) && is_array($lastBody['prepared']['torrents']), 'apiState includes prepared AJAX payload');
+assertSame('wg-torrent', $lastBody['prepared']['summary']['bind_interface'] ?? null, 'apiState prepared summary exposes bind_interface');
+
+$paramController->apiIpFilter();
+assertSame(200, $lastStatus, 'apiIpFilter returns 200 for admin');
+assertTrue(isset($lastBody['stats']['v4_label']) && is_array($lastBody['feeds']), 'apiIpFilter returns formatted stats and feeds');
+
+$paramController->apiSettings();
+assertSame(200, $lastStatus, 'apiSettings returns 200 for admin');
+assertTrue(isset($lastBody['vpn']['badge_label']) && isset($lastBody['diagnostics']['bind_interface']), 'apiSettings returns vpn and diagnostics payloads');
+
+$controller->apiIpFilter();
+assertSame(403, $lastStatus, 'apiIpFilter rejects view-only user');
+$controller->apiSettings();
+assertSame(403, $lastStatus, 'apiSettings rejects view-only user');
+
 // 5. WireGuard tunnel config validation & safe privileged helper handoff
 $capturedStdin = null;
 $vpnSvc = new TorrentsService(
@@ -429,6 +449,9 @@ foreach ($viewFiles as $vf) {
         assertTrue(\App\Core\Components\Icon::exists($slug), basename($vf) . " Icon::render('{$slug}') exists in Core");
     }
     assertTrue(!str_contains($src, 'data-drawer-open'), basename($vf) . ' uses data-dialog-trigger instead of data-drawer-open');
+    assertTrue(!str_contains($src, 'window.location.reload('), basename($vf) . ' performs full AJAX updates with zero page reloads');
+    assertTrue(!str_contains($src, 'window.confirm('), basename($vf) . ' uses Walkabout Dialog instead of blocking window.confirm');
+    assertTrue(preg_match('/(?<![a-zA-Z0-9_-])alert\s*\(/', $src) === 0, basename($vf) . ' uses showToast instead of blocking alert()');
 }
 
 $renderView = static function (string $file, array $vars): string {

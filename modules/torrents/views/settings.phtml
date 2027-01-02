@@ -9,12 +9,14 @@ use App\Core\Components\Chip;
 use App\Core\Components\FileUpload;
 use App\Core\Components\Icon;
 use App\Core\Components\Input;
+use App\Core\Components\LoadingOverlay;
 use App\Core\Components\ModuleHeader;
 use App\Core\Components\SwitchControl;
 use App\Core\Components\Textarea;
+use WalkaboutExt\Torrents\TorrentsPresenter;
 
 /**
- * dinkybt connection & VPN diagnostics settings (/torrents/settings).
+ * dinkybt connection & VPN diagnostics settings (/torrents/settings) — Full AJAX.
  *
  * @var bool $online
  * @var ?string $daemonError
@@ -30,22 +32,26 @@ $vpnStatus = is_array($vpnStatus ?? null) ? $vpnStatus : [];
 $settings = is_array($settings ?? null) ? $settings : [];
 $csrfToken = (string)($csrfToken ?? csrf_token());
 
-$natpmp = is_array($summary['natpmp_lease'] ?? null) ? $summary['natpmp_lease'] : [];
-$security = is_array($summary['security'] ?? null) ? $summary['security'] : [];
-$stopSeedingComplete = array_key_exists('stop_seeding_on_complete', $security) ? !empty($security['stop_seeding_on_complete']) : true;
-$autoHashCheck = array_key_exists('auto_hash_check', $security) ? !empty($security['auto_hash_check']) : true;
-$autoPauseHigh = !empty($security['auto_pause_on_high_threat']);
-$mbConfigured = !empty($security['malwarebazaar_configured']);
-$vpnConfigured = !empty($vpnStatus['configured']);
-$vpnActive = !empty($vpnStatus['netns_active']);
-$vpnBadge = $vpnActive
-    ? Chip::render('Tunnel Active', ['variant' => 'success', 'size' => 'sm'])
-    : ($vpnConfigured
-        ? Chip::render('Configured (Stopped)', ['variant' => 'warning', 'size' => 'sm'])
-        : Chip::render('Not Configured', ['variant' => 'neutral', 'size' => 'sm']));
-$handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['handshake_age_secs'])
-    ? ($vpnStatus['handshake_age_secs'] . 's ago')
-    : 'none';
+$presented = TorrentsPresenter::presentSettings(
+    ['online' => $online, 'error' => $daemonError, 'summary' => $summary],
+    $vpnStatus,
+    $settings
+);
+$vpn = $presented['vpn'];
+$sec = $presented['security'];
+$diag = $presented['diagnostics'];
+$mbConfigured = !empty($sec['malwarebazaar_configured']);
+
+$vpnBadge = Chip::render((string)$vpn['badge_label'], [
+    'id' => 'set-vpn-badge',
+    'variant' => (string)$vpn['badge_variant'],
+    'size' => 'sm',
+]);
+$secBadge = Chip::render((string)$sec['badge_label'], [
+    'id' => 'set-sec-badge',
+    'variant' => 'success',
+    'size' => 'sm',
+]);
 ?>
 
 <?= ModuleHeader::render([
@@ -65,13 +71,13 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
         <?= Button::render('Settings', ['href' => '/torrents/settings', 'variant' => 'tonal', 'size' => 'sm', 'icon' => Icon::render('settings', ['size' => 'sm'])]) ?>
     </div>
 
-    <?php if (!$online): ?>
+    <div id="dinkybt-settings-offline" class="<?= $online ? 'hidden' : '' ?>">
         <?= Alert::render([
             'variant' => 'warning',
             'title' => 'dinkybt daemon unreachable',
             'description' => $daemonError ?: 'Paste a ProtonVPN Plus P2P WireGuard config below to bring up wg-torrent and start dinkybt.',
         ]) ?>
-    <?php endif; ?>
+    </div>
 
     <?= Card::render([
         'title' => 'ProtonVPN WireGuard Tunnel (wg-torrent)',
@@ -79,10 +85,10 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
         'content' => '<div class="space-y-4">'
             . '<p class="text-xs text-[var(--text-secondary)]">Generate a Linux WireGuard config on ProtonVPN Plus for a P2P server with <strong>NAT-PMP (Port Forwarding)</strong> and <strong>NetShield (Malware, Ads &amp; Trackers)</strong> enabled. Paste or upload it here; the private key is stored mode <code>0600 root:root</code> inside <code>/etc/dinkybt/wg-torrent.conf</code> and never displayed again.</p>'
             . '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3">'
-            . '<div><dt class="text-xs text-[var(--text-secondary)]">Endpoint</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($vpnStatus['endpoint'] ?: '—')) . '</dd></div>'
-            . '<div><dt class="text-xs text-[var(--text-secondary)]">Tunnel IP</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($vpnStatus['address'] ?: '—')) . '</dd></div>'
-            . '<div><dt class="text-xs text-[var(--text-secondary)]">Isolated Tunnel DNS</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($vpnStatus['dns'] ?: '10.2.0.1 (default)')) . '</dd></div>'
-            . '<div><dt class="text-xs text-[var(--text-secondary)]">Last Handshake / Daemon</dt><dd class="font-mono text-[var(--text-primary)]">' . e($handshakeAge . ' · ' . (string)($vpnStatus['daemon_state'] ?? 'unknown')) . '</dd></div>'
+            . '<div><dt class="text-xs text-[var(--text-secondary)]">Endpoint</dt><dd id="set-vpn-endpoint" class="font-mono text-[var(--text-primary)]">' . e((string)$vpn['endpoint']) . '</dd></div>'
+            . '<div><dt class="text-xs text-[var(--text-secondary)]">Tunnel IP</dt><dd id="set-vpn-address" class="font-mono text-[var(--text-primary)]">' . e((string)$vpn['address']) . '</dd></div>'
+            . '<div><dt class="text-xs text-[var(--text-secondary)]">Isolated Tunnel DNS</dt><dd id="set-vpn-dns" class="font-mono text-[var(--text-primary)]">' . e((string)$vpn['dns']) . '</dd></div>'
+            . '<div><dt class="text-xs text-[var(--text-secondary)]">Last Handshake / Daemon</dt><dd id="set-vpn-handshake" class="font-mono text-[var(--text-primary)]">' . e((string)$vpn['handshake_daemon']) . '</dd></div>'
             . '</dl>'
             . '<form id="dinkybt-vpn-form" class="space-y-4">'
             . Textarea::render('wg_config', [
@@ -116,6 +122,7 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
                 'value' => (string)($settings['daemon_url'] ?? ''),
             ])
             . Input::render('daemon_token', [
+                'id' => 'dinkybt-daemon-token',
                 'type' => 'password',
                 'label' => 'Remote Bridge Bearer Token (required for non-loopback LAN bridge)',
                 'placeholder' => !empty($settings['daemon_token_configured']) && $settings['daemon_token_configured'] === '1'
@@ -139,31 +146,29 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
             . '</form>',
     ]) ?>
 
-    <?php if ($online): ?>
+    <div id="dinkybt-settings-online-wrap" class="space-y-6<?= $online ? '' : ' hidden' ?>">
         <?= Card::render([
             'title' => 'Sharing Rule & Malware Threat Intelligence',
-            'header_extra' => Chip::render(
-                $mbConfigured ? 'Cymru MHR + MalwareBazaar' : 'Team Cymru MHR Active',
-                ['variant' => 'success', 'size' => 'sm']
-            ),
+            'header_extra' => $secBadge,
             'content' => '<form id="dinkybt-security-form" class="space-y-4">'
                 . '<p class="text-xs text-[var(--text-secondary)]">dinkybt never strips or deletes files from your torrents. Known malware/C2 peer IPs are blocked at the network layer, deceptive file disguises trigger warnings, and completed executables/archives are automatically checked by SHA-256 hash only (zero file uploads) over the VPN tunnel.</p>'
                 . SwitchControl::render('stop_seeding_on_complete', [
                     'label' => 'Stop seeding automatically on completion',
                     'description' => 'Immediately pauses each torrent, disconnects all peers, and sends a Stopped event to trackers the moment a download reaches 100%.',
-                    'checked' => $stopSeedingComplete,
+                    'checked' => !empty($sec['stop_seeding_on_complete']),
                 ])
                 . SwitchControl::render('auto_hash_check', [
                     'label' => 'Automatic post-download SHA-256 hash check',
                     'description' => 'Checks completed executables, scripts, and archives automatically against Team Cymru MHR (always on, no key required) plus MalwareBazaar when an Auth-Key is set below.',
-                    'checked' => $autoHashCheck,
+                    'checked' => !empty($sec['auto_hash_check']),
                 ])
                 . SwitchControl::render('auto_pause_on_high_threat', [
                     'label' => 'Auto-pause torrent on High malware risk',
                     'description' => 'Off by default (warn-only). When enabled, pauses High-risk torrents so you can inspect and choose Trust & Resume or Remove.',
-                    'checked' => $autoPauseHigh,
+                    'checked' => !empty($sec['auto_pause_on_high_threat']),
                 ])
                 . Input::render('malwarebazaar_auth_key', [
+                    'id' => 'dinkybt-mb-auth-key',
                     'type' => 'password',
                     'label' => 'MalwareBazaar Auth-Key (optional — free at auth.abuse.ch)',
                     'placeholder' => $mbConfigured ? 'Configured (leave blank to keep existing key)' : 'Paste free abuse.ch Auth-Key for malware family names',
@@ -171,7 +176,12 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
                 ])
                 . '<div class="flex flex-wrap items-center gap-3 pt-1">'
                 . Button::render('Save Threat Policy', ['type' => 'submit', 'variant' => 'primary', 'icon' => Icon::render('shield', ['size' => 'sm'])])
-                . ($mbConfigured ? Button::render('Clear Auth-Key', ['type' => 'button', 'variant' => 'ghost', 'attributes' => ['id' => 'dinkybt-clear-mb-key']]) : '')
+                . Button::render('Clear Auth-Key', [
+                    'type' => 'button',
+                    'variant' => 'ghost',
+                    'class' => $mbConfigured ? '' : 'hidden',
+                    'attributes' => ['id' => 'dinkybt-clear-mb-key'],
+                ])
                 . '<span id="dinkybt-sec-status-msg" class="text-xs text-[var(--text-secondary)]"></span>'
                 . '</div>'
                 . '</form>',
@@ -180,17 +190,23 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
         <?= Card::render([
             'title' => 'Live VPN & NAT-PMP Diagnostics',
             'content' => '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">Peer ID</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($summary['peer_id'] ?? '—')) . '</dd></div>'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">Bound Interface</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($summary['bind_interface'] ?? 'unbound')) . '</dd></div>'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">Listen Port</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($summary['listen_port'] ?? '—')) . '</dd></div>'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP External IP</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($natpmp['external_ip'] ?? 'not mapped')) . '</dd></div>'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP TCP / UDP Port</dt><dd class="font-mono text-[var(--text-primary)]">'
-                    . e(($natpmp['tcp_port'] ?? '—') . ' / ' . ($natpmp['udp_port'] ?? '—')) . '</dd></div>'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP Error</dt><dd class="text-[var(--text-primary)]">' . e((string)($natpmp['error'] ?? 'None')) . '</dd></div>'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">Peer ID</dt><dd id="set-diag-peer-id" class="font-mono text-[var(--text-primary)]">' . e((string)$diag['peer_id']) . '</dd></div>'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">Bound Interface</dt><dd id="set-diag-iface" class="font-mono text-[var(--text-primary)]">' . e((string)$diag['bind_interface']) . '</dd></div>'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">Listen Port</dt><dd id="set-diag-port" class="font-mono text-[var(--text-primary)]">' . e((string)$diag['listen_port']) . '</dd></div>'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP External IP</dt><dd id="set-diag-nat-ip" class="font-mono text-[var(--text-primary)]">' . e((string)$diag['natpmp_ip']) . '</dd></div>'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP TCP / UDP Port</dt><dd id="set-diag-nat-ports" class="font-mono text-[var(--text-primary)]">' . e((string)$diag['natpmp_ports']) . '</dd></div>'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP Error</dt><dd id="set-diag-nat-err" class="text-[var(--text-primary)]">' . e((string)$diag['natpmp_error']) . '</dd></div>'
                 . '</dl>',
         ]) ?>
-    <?php endif; ?>
+    </div>
 </div>
+
+<?= LoadingOverlay::render([
+    'id' => 'dinkybt-settings-loading',
+    'icon' => 'shield',
+    'title' => 'Applying WireGuard Tunnel...',
+    'description' => 'Restarting wg-torrent netns and reconnecting dinkybt...',
+]) ?>
 
 <script nonce="<?= e(csp_nonce()) ?>">
 (function () {
@@ -201,8 +217,111 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
     const secForm = document.getElementById('dinkybt-security-form');
     const secMsg = document.getElementById('dinkybt-sec-status-msg');
     const clearMbBtn = document.getElementById('dinkybt-clear-mb-key');
+    const overlayEl = document.getElementById('dinkybt-settings-loading');
+    const overlayCard = overlayEl ? overlayEl.querySelector('[data-loading-card]') : null;
     if (!root) return;
     const csrf = root.dataset.csrf || '';
+
+    function notify(message, type) {
+        if (typeof window.showToast === 'function') {
+            window.showToast(message, type || 'info', { duration: type === 'error' ? 4 : 3 });
+        }
+    }
+
+    function showOverlay() {
+        if (!overlayEl) return;
+        overlayEl.classList.remove('opacity-0', 'pointer-events-none');
+        overlayEl.classList.add('opacity-100', 'pointer-events-auto');
+        if (overlayCard) {
+            overlayCard.classList.remove('scale-95');
+            overlayCard.classList.add('scale-100');
+        }
+    }
+
+    function hideOverlay() {
+        if (!overlayEl) return;
+        overlayEl.classList.add('opacity-0', 'pointer-events-none');
+        overlayEl.classList.remove('opacity-100', 'pointer-events-auto');
+        if (overlayCard) {
+            overlayCard.classList.add('scale-95');
+            overlayCard.classList.remove('scale-100');
+        }
+    }
+
+    function chipClasses(variant) {
+        const base = 'inline-flex items-center justify-center whitespace-nowrap font-semibold font-sans transition-all duration-200 border tracking-tight select-none shrink-0 px-2.5 py-0.5 text-xs gap-1.5 rounded-full';
+        if (variant === 'success') return base + ' bg-status-success-bg text-status-success border-status-success-border';
+        if (variant === 'warning') return base + ' bg-status-warning-bg text-status-warning border-status-warning-border';
+        return base + ' bg-surface-elevated text-text-secondary border-border-strong';
+    }
+
+    function setText(id, val) {
+        const el = document.getElementById(id);
+        if (el && val !== undefined) el.textContent = String(val);
+    }
+
+    function applySettingsState(data) {
+        if (!data || typeof data !== 'object') return;
+        const isOnline = Boolean(data.online);
+        const offlineWrap = document.getElementById('dinkybt-settings-offline');
+        if (offlineWrap) {
+            offlineWrap.classList.toggle('hidden', isOnline);
+            const desc = offlineWrap.querySelector('p');
+            if (desc && !isOnline && data.error) desc.textContent = String(data.error);
+        }
+        const onlineWrap = document.getElementById('dinkybt-settings-online-wrap');
+        if (onlineWrap) onlineWrap.classList.toggle('hidden', !isOnline);
+
+        const vpn = data.vpn || {};
+        const vpnBadge = document.getElementById('set-vpn-badge');
+        if (vpnBadge && vpn.badge_label) {
+            vpnBadge.textContent = vpn.badge_label;
+            vpnBadge.className = chipClasses(vpn.badge_variant);
+        }
+        setText('set-vpn-endpoint', vpn.endpoint);
+        setText('set-vpn-address', vpn.address);
+        setText('set-vpn-dns', vpn.dns);
+        setText('set-vpn-handshake', vpn.handshake_daemon);
+
+        const sec = data.security || {};
+        const secBadge = document.getElementById('set-sec-badge');
+        if (secBadge && sec.badge_label) secBadge.textContent = sec.badge_label;
+        if (clearMbBtn) clearMbBtn.classList.toggle('hidden', !sec.malwarebazaar_configured);
+        const mbInput = document.getElementById('dinkybt-mb-auth-key');
+        if (mbInput) {
+            mbInput.value = '';
+            mbInput.placeholder = sec.malwarebazaar_configured
+                ? 'Configured (leave blank to keep existing key)'
+                : 'Paste free abuse.ch Auth-Key for malware family names';
+        }
+
+        const diag = data.diagnostics || {};
+        setText('set-diag-peer-id', diag.peer_id);
+        setText('set-diag-iface', diag.bind_interface);
+        setText('set-diag-port', diag.listen_port);
+        setText('set-diag-nat-ip', diag.natpmp_ip);
+        setText('set-diag-nat-ports', diag.natpmp_ports);
+        setText('set-diag-nat-err', diag.natpmp_error);
+
+        const cfg = data.settings || {};
+        const tokenInput = document.getElementById('dinkybt-daemon-token');
+        if (tokenInput) {
+            tokenInput.value = '';
+            tokenInput.placeholder = cfg.daemon_token_configured === '1'
+                ? 'Configured (leave blank to keep existing token)'
+                : 'Paste shared token from /etc/dinkybt/bridge.token';
+        }
+    }
+
+    async function refreshSettingsState() {
+        const res = await fetch('/torrents/api/settings', {
+            headers: { 'Accept': 'application/json' },
+            cache: 'no-store'
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        applySettingsState(data);
+    }
 
     if (secForm) {
         secForm.addEventListener('submit', async (ev) => {
@@ -228,16 +347,20 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
                 if (!res.ok || data.ok === false) {
                     throw new Error(data.error || 'Failed to save threat policy');
                 }
-                window.location.reload();
+                await refreshSettingsState();
+                if (secMsg) secMsg.textContent = 'Saved.';
+                notify('Threat protection policy saved.', 'success');
             } catch (err) {
-                if (secMsg) secMsg.textContent = err.message;
-                alert(err.message);
+                const msg = err && err.message ? err.message : 'Failed to save threat policy';
+                if (secMsg) secMsg.textContent = msg;
+                notify(msg, 'error');
             }
         });
     }
 
     if (clearMbBtn && secForm) {
         clearMbBtn.addEventListener('click', async () => {
+            clearMbBtn.disabled = true;
             try {
                 const res = await fetch('/torrents/settings/security', {
                     method: 'POST',
@@ -257,9 +380,12 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
                 if (!res.ok || data.ok === false) {
                     throw new Error(data.error || 'Failed to clear Auth-Key');
                 }
-                window.location.reload();
+                await refreshSettingsState();
+                notify('MalwareBazaar Auth-Key cleared.', 'info');
             } catch (err) {
-                alert(err.message);
+                notify(err && err.message ? err.message : 'Failed to clear Auth-Key', 'error');
+            } finally {
+                clearMbBtn.disabled = false;
             }
         });
     }
@@ -268,6 +394,7 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
         vpnForm.addEventListener('submit', async (ev) => {
             ev.preventDefault();
             if (vpnMsg) vpnMsg.textContent = 'Applying WireGuard tunnel and restarting dinkybt...';
+            showOverlay();
             const fd = new FormData(vpnForm);
             fd.append('csrf_token', csrf);
             try {
@@ -283,10 +410,16 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
                 if (!res.ok || data.ok === false) {
                     throw new Error(data.error || 'Failed to apply WireGuard tunnel');
                 }
-                window.location.reload();
+                vpnForm.reset();
+                await refreshSettingsState();
+                if (vpnMsg) vpnMsg.textContent = 'Tunnel applied.';
+                notify('WireGuard tunnel updated and restarted.', 'success');
             } catch (err) {
-                if (vpnMsg) vpnMsg.textContent = err.message;
-                alert(err.message);
+                const msg = err && err.message ? err.message : 'Failed to apply WireGuard tunnel';
+                if (vpnMsg) vpnMsg.textContent = msg;
+                notify(msg, 'error');
+            } finally {
+                hideOverlay();
             }
         });
     }
@@ -315,9 +448,10 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
                 if (!res.ok || data.ok === false) {
                     throw new Error(data.error || 'Failed to save settings');
                 }
-                window.location.reload();
+                await refreshSettingsState();
+                notify('Daemon connection settings saved.', 'success');
             } catch (err) {
-                alert(err.message);
+                notify(err && err.message ? err.message : 'Failed to save settings', 'error');
             }
         });
     }
