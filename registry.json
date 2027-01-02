@@ -5,13 +5,13 @@
     {
       "slug": "bunyip-dns",
       "name": "Bunyip DNS",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "status": "stable",
       "has_os_deps": true,
       "license": "MIT",
       "path": "modules/bunyip-dns",
-      "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.3/walkabout-module-bunyip-dns-0.2.1.tar.gz",
-      "sha256": "43ee266b52236cd9fd941f53a48ac3602c661ef61019d610440c7b03fb056610",
+      "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.14/walkabout-module-bunyip-dns-0.2.2.tar.gz",
+      "sha256": "69d7217bf2aadd76e4e289ec44183fda124476b511d7d207def4f2cd393aae74",
       "requires": "bins(local): bunyip-dns; services(local): bunyip-dns; php: pdo, curl, json",
       "setup_command": "walkabout bunyip-dns setup",
       "description": "Live DNS query log, blocklists, local DNS records, and DHCP device management powered by Bunyip DNS."
