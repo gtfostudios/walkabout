@@ -274,6 +274,55 @@ $adminOkController->addTorrent();
 assertSame(200, $lastStatus, 'admin with valid CSRF succeeds');
 assertTrue(!empty($lastBody['ok']), 'admin add response ok=true');
 
+// Parameterized routes receive associative $params arrays from Walkabout Core Router::dispatch()
+$feedBody = ['enabled' => true];
+$paramController = new TorrentsController(
+    $service,
+    function (int $status, array $body) use (&$lastStatus, &$lastBody): void {
+        $lastStatus = $status;
+        $lastBody = $body;
+    },
+    null,
+    fn () => ['id' => 1, 'is_admin' => true],
+    fn () => true,
+    function () use (&$feedBody): array {
+        return $feedBody;
+    },
+    fn () => 'valid-csrf'
+);
+$hash40 = str_repeat('a', 40);
+$paramController->toggleFeed(['id' => 'level1']);
+assertSame(200, $lastStatus, 'toggleFeed accepts Router $params array');
+assertSame('/v1/ipfilter/feeds/level1/toggle', $calls[count($calls) - 1][1], 'toggleFeed calls daemon endpoint');
+assertSame(true, $calls[count($calls) - 1][2]['enabled'] ?? null, 'toggleFeed forwards enabled=true');
+
+$paramController->deleteFeed(['id' => 'custom-list']);
+assertSame(200, $lastStatus, 'deleteFeed accepts Router $params array');
+assertSame('/v1/ipfilter/feeds/custom-list/delete', $calls[count($calls) - 1][1], 'deleteFeed calls daemon endpoint');
+
+$paramController->pauseTorrent(['hash' => $hash40]);
+assertSame(200, $lastStatus, 'pauseTorrent accepts Router $params array');
+assertSame('/v1/torrents/' . $hash40 . '/pause', $calls[count($calls) - 1][1], 'pauseTorrent calls daemon endpoint');
+
+$paramController->resumeTorrent(['hash' => $hash40]);
+assertSame(200, $lastStatus, 'resumeTorrent accepts Router $params array');
+assertSame('/v1/torrents/' . $hash40 . '/resume', $calls[count($calls) - 1][1], 'resumeTorrent calls daemon endpoint');
+
+$feedBody = ['sequential' => true];
+$paramController->updateTorrentOptions(['hash' => $hash40]);
+assertSame(200, $lastStatus, 'updateTorrentOptions accepts Router $params array');
+assertSame('/v1/torrents/' . $hash40 . '/options', $calls[count($calls) - 1][1], 'updateTorrentOptions calls daemon endpoint');
+
+$feedBody = ['resume' => true];
+$paramController->trustTorrent(['hash' => $hash40]);
+assertSame(200, $lastStatus, 'trustTorrent accepts Router $params array');
+assertSame('/v1/torrents/' . $hash40 . '/trust', $calls[count($calls) - 1][1], 'trustTorrent calls daemon endpoint');
+
+$feedBody = ['delete_files' => false];
+$paramController->removeTorrent(['hash' => $hash40]);
+assertSame(200, $lastStatus, 'removeTorrent accepts Router $params array');
+assertSame('/v1/torrents/' . $hash40 . '/remove', $calls[count($calls) - 1][1], 'removeTorrent calls daemon endpoint');
+
 // 5. WireGuard tunnel config validation & safe privileged helper handoff
 $capturedStdin = null;
 $vpnSvc = new TorrentsService(
@@ -319,6 +368,8 @@ $manifestJson = json_decode((string)file_get_contents($moduleRoot . '/manifest.j
 assertTrue(is_array($manifestJson), 'manifest.json parses as JSON');
 $navIcon = (string)($manifestJson['nav']['icon'] ?? '');
 assertTrue($navIcon !== '' && \App\Core\Components\Icon::exists($navIcon), "manifest nav icon '{$navIcon}' exists in Core Lucide set");
+$topIcon = (string)($manifestJson['icon'] ?? '');
+assertTrue($topIcon !== '' && \App\Core\Components\Icon::exists($topIcon), "manifest top-level icon '{$topIcon}' exists in Core Lucide set");
 assertSame('/torrents/settings', (string)($manifestJson['settings_route'] ?? ''), 'manifest declares settings_route');
 
 // Verify every Icon::render('<slug>') literal in views resolves to a bundled Core SVG.

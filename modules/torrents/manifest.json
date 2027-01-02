@@ -2,7 +2,7 @@
   "slug": "torrents",
   "name": "Torrents",
   "description": "Manage dinkybt BitTorrent transfers, ProtonVPN NAT-PMP status, curated IPFilter blocklists, and behavioral peer banning.",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "status": "stable",
   "license": "MIT",
   "enabled": true,
@@ -21,6 +21,7 @@
   "bootstrap": "bootstrap.php",
   "routes": "routes.php",
   "migrations_dir": "migrations",
+  "icon": "network",
   "settings_route": "/torrents/settings",
   "nav": {
     "label": "Torrents",

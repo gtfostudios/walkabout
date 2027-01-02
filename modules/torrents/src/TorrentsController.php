@@ -158,46 +158,51 @@ final class TorrentsController extends Controller
         $this->runJsonAction(fn () => ['ok' => true, 'torrent' => $this->service->addTorrent($body)]);
     }
 
-    public function pauseTorrent(string $hash): void
+    public function pauseTorrent(array|string $params = []): void
     {
         if (!$this->requirePrivilege(['torrents_manage', 'torrents_admin'], true) || !$this->requireCsrf()) {
             return;
         }
+        $hash = $this->extractRouteParam($params, 'hash');
         $this->runJsonAction(fn () => ['ok' => true, 'result' => $this->service->pauseTorrent($hash)]);
     }
 
-    public function resumeTorrent(string $hash): void
+    public function resumeTorrent(array|string $params = []): void
     {
         if (!$this->requirePrivilege(['torrents_manage', 'torrents_admin'], true) || !$this->requireCsrf()) {
             return;
         }
+        $hash = $this->extractRouteParam($params, 'hash');
         $this->runJsonAction(fn () => ['ok' => true, 'result' => $this->service->resumeTorrent($hash)]);
     }
 
-    public function updateTorrentOptions(string $hash): void
+    public function updateTorrentOptions(array|string $params = []): void
     {
         if (!$this->requirePrivilege(['torrents_manage', 'torrents_admin'], true) || !$this->requireCsrf()) {
             return;
         }
+        $hash = $this->extractRouteParam($params, 'hash');
         $body = $this->readBody();
         $this->runJsonAction(fn () => ['ok' => true, 'torrent' => $this->service->updateTorrentOptions($hash, $body)]);
     }
 
-    public function trustTorrent(string $hash): void
+    public function trustTorrent(array|string $params = []): void
     {
         if (!$this->requirePrivilege(['torrents_manage', 'torrents_admin'], true) || !$this->requireCsrf()) {
             return;
         }
+        $hash = $this->extractRouteParam($params, 'hash');
         $body = $this->readBody();
         $resume = !empty($body['resume']);
         $this->runJsonAction(fn () => ['ok' => true, 'torrent' => $this->service->trustTorrent($hash, $resume)]);
     }
 
-    public function removeTorrent(string $hash): void
+    public function removeTorrent(array|string $params = []): void
     {
         if (!$this->requirePrivilege(['torrents_manage', 'torrents_admin'], true) || !$this->requireCsrf()) {
             return;
         }
+        $hash = $this->extractRouteParam($params, 'hash');
         $body = $this->readBody();
         $deleteFiles = !empty($body['delete_files']);
         $this->runJsonAction(fn () => ['ok' => true, 'result' => $this->service->removeTorrent($hash, $deleteFiles)]);
@@ -223,21 +228,23 @@ final class TorrentsController extends Controller
         $this->runJsonAction(fn () => ['ok' => true, 'feed' => $this->service->saveFeed($body)]);
     }
 
-    public function toggleFeed(string $id): void
+    public function toggleFeed(array|string $params = []): void
     {
         if (!$this->requirePrivilege(['torrents_admin'], true) || !$this->requireCsrf()) {
             return;
         }
+        $id = $this->extractRouteParam($params, 'id');
         $body = $this->readBody();
         $enabled = !empty($body['enabled']);
         $this->runJsonAction(fn () => ['ok' => true, 'feed' => $this->service->toggleFeed($id, $enabled)]);
     }
 
-    public function deleteFeed(string $id): void
+    public function deleteFeed(array|string $params = []): void
     {
         if (!$this->requirePrivilege(['torrents_admin'], true) || !$this->requireCsrf()) {
             return;
         }
+        $id = $this->extractRouteParam($params, 'id');
         $this->runJsonAction(fn () => ['ok' => true, 'result' => $this->service->deleteFeed($id)]);
     }
 
@@ -324,6 +331,19 @@ final class TorrentsController extends Controller
         }
         $body = $this->readBody();
         $this->runJsonAction(fn () => ['ok' => true, 'security' => $this->service->saveSecuritySettings($body)]);
+    }
+
+    /**
+     * Walkabout Core Router::dispatch() passes matched placeholders as an associative array.
+     *
+     * @param array<string, mixed>|string $params
+     */
+    private function extractRouteParam(array|string $params, string $key): string
+    {
+        if (is_string($params)) {
+            return $params;
+        }
+        return trim((string)($params[$key] ?? ''));
     }
 
     /** @param Closure(): array<string, mixed> $fn */
