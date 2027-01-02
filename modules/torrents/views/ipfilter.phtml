@@ -16,6 +16,7 @@ use App\Core\Components\LoadingOverlay;
 use App\Core\Components\ModuleHeader;
 use App\Core\Components\Stat;
 use App\Core\Components\SwitchControl;
+use App\Core\Components\Tabs;
 use App\Core\Components\Textarea;
 use WalkaboutExt\Torrents\TorrentsPresenter;
 
@@ -61,31 +62,48 @@ if (!$isGlobalAdmin) {
         'tooltip' => "Daemon Settings\nConfigure WireGuard tunnel and socket",
     ]);
 }
-$headerActions = count($headerButtons) > 1
-    ? ButtonGroup::render($headerButtons, ['variant' => 'joined', 'size' => 'sm'])
-    : $headerButtons[0];
+$settingsTabs = [
+    [
+        'value' => 'connection',
+        'label' => 'Connection',
+        'href' => '/torrents/settings',
+        'icon' => Icon::render('network', ['size' => 'sm']),
+    ],
+    [
+        'value' => 'limits',
+        'label' => 'Speed & Security',
+        'href' => '/torrents/settings/limits',
+        'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+    ],
+    [
+        'value' => 'ipfilter',
+        'label' => 'IPFilter & Bans',
+        'href' => '/torrents/ipfilter',
+        'icon' => Icon::render('shield', ['size' => 'sm']),
+    ],
+];
 ?>
 
 <?= ModuleHeader::render([
-    'title' => 'IPFilter & Blocklists',
-    'subtitle' => 'Static ipfilter.dat/.p2p/.p2b/CIDR lists + native behavioral peer banning',
+    'title' => 'Torrents Settings',
+    'subtitle' => 'Static ipfilter.dat/.p2p/.p2b/CIDR blocklists + native behavioral peer banning',
     'icon' => 'shield',
     'flush' => true,
     'module' => 'torrents',
     'settings_href' => '/torrents/settings',
-    'actions' => $headerActions,
+    'settings_active' => true,
+    'action_buttons' => $headerButtons,
 ]) ?>
 
-<div class="mx-auto max-w-7xl px-4 pb-10 sm:px-6 space-y-6" id="dinkybt-ipfilter-root" data-csrf="<?= e($csrfToken) ?>">
-    <div class="flex items-center gap-2 border-b border-border-subtle pb-3">
-        <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('network', ['size' => 'sm'])]) ?>
-        <?= Button::render('IPFilter & Bans', ['href' => '/torrents/ipfilter', 'variant' => 'tonal', 'size' => 'sm', 'icon' => Icon::render('shield', ['size' => 'sm'])]) ?>
-        <?= Button::render('Settings', ['href' => '/torrents/settings', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('settings', ['size' => 'sm'])]) ?>
-    </div>
+<div class="mx-auto max-w-5xl px-4 pb-10 sm:px-6 flex flex-col gap-5" id="dinkybt-ipfilter-root" data-csrf="<?= e($csrfToken) ?>">
+    <?= Tabs::render($settingsTabs, 'ipfilter', [
+        'variant' => 'line',
+        'compact' => true,
+    ]) ?>
 
     <div id="dinkybt-ipf-offline" class="<?= $online ? 'hidden' : '' ?>">
         <?= Alert::render([
-            'variant' => 'warning',
+            'variant' => 'error',
             'title' => 'dinkybt daemon offline',
             'description' => $daemonError ?: 'Unable to load live IPFilter status from dinkybt.',
         ]) ?>

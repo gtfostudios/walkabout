@@ -19,7 +19,6 @@ use App\Core\Components\Progress;
 use App\Core\Components\SearchField;
 use App\Core\Components\SegmentedControl;
 use App\Core\Components\Stat;
-use App\Core\Components\StatusDot;
 use App\Core\Components\SwitchControl;
 use App\Core\Components\Textarea;
 use WalkaboutExt\Torrents\TorrentsPresenter;
@@ -69,41 +68,16 @@ if ($canManage) {
         'attributes' => ['data-dialog-trigger' => 'dinkybt-add-drawer'],
     ]);
 }
-if ($canAdmin) {
+if ($canAdmin && !$isGlobalAdmin) {
     $headerButtons[] = Button::render('', [
-        'icon' => Icon::render('shield', ['size' => 'sm']),
+        'icon' => Icon::render('settings', ['size' => 'sm']),
         'size' => 'icon-sm',
         'variant' => 'secondary',
-        'href' => '/torrents/ipfilter',
-        'tooltip' => "IPFilter & Blocklists\nManage blocklist feeds and peer bans",
-    ]);
-    if (!$isGlobalAdmin) {
-        $headerButtons[] = Button::render('', [
-            'icon' => Icon::render('settings', ['size' => 'sm']),
-            'size' => 'icon-sm',
-            'variant' => 'secondary',
-            'href' => '/torrents/settings',
-            'tooltip' => "Daemon Settings\nConfigure WireGuard tunnel and socket",
-        ]);
-    }
-}
-$headerActions = '';
-if ($canManage) {
-    $headerActions .= Button::render('Add Torrent', [
-        'variant' => 'tonal',
-        'size' => 'sm',
-        'icon' => Icon::render('plus', ['size' => 'sm']),
-        'attributes' => ['data-dialog-trigger' => 'dinkybt-add-drawer'],
+        'href' => '/torrents/settings',
+        'tooltip' => "Torrents Settings\nConfigure WireGuard tunnel, speed limits, and IPFilter",
     ]);
 }
-if (count($headerButtons) > 1) {
-    $headerActions .= ButtonGroup::render($headerButtons, ['variant' => 'joined', 'size' => 'sm']);
-} elseif (count($headerButtons) === 1) {
-    $headerActions .= $headerButtons[0];
-}
-if ($headerActions !== '') {
-    $headerActions = '<div class="flex items-center gap-2">' . $headerActions . '</div>';
-}
+$vpnActive = !empty($ps['vpn_active']);
 
 $seqEnableTooltip = "Enable Sequential Download\nDownloads file pieces in order from start to finish so you can start watching or previewing video/audio before the torrent finishes.\n---\nTrade-off: Can be slightly slower on low-seed swarms than normal rarest-first piece order.";
 $seqDisableTooltip = "Sequential Download Active\nDownloading pieces in order from start to finish for streaming or early media preview.\n---\nClick to switch back to standard rarest-first order for maximum swarm speed.";
@@ -122,60 +96,25 @@ $initialStateJson = json_encode(
     'flush' => true,
     'module' => 'torrents',
     'settings_href' => '/torrents/settings',
-    'actions' => $headerActions,
+    'indicator' => [
+        'id' => 'hdr-vpn-indicator',
+        'label' => (string)$ps['vpn_chip_label'],
+        'icon' => $vpnActive ? 'shield-check' : 'shield-alert',
+        'variant' => $vpnActive ? 'success' : 'warning',
+        'tooltip' => (string)$ps['vpn_tooltip'],
+    ],
+    'action_buttons' => $headerButtons,
 ]) ?>
 
 <div class="mx-auto max-w-7xl px-4 pb-10 sm:px-6 space-y-5" id="dinkybt-root" data-csrf="<?= e($csrfToken) ?>" data-refresh-secs="<?= (int)$refreshSecs ?>" data-can-manage="<?= $canManage ? '1' : '0' ?>">
     <div id="dinkybt-offline-wrap" class="<?= $online ? 'hidden' : '' ?>">
         <?= Alert::render([
-            'variant' => 'warning',
+            'variant' => 'error',
             'title' => 'dinkybt daemon offline',
             'description' => ($daemonError !== null && $daemonError !== '')
                 ? $daemonError
-                : 'Start dinkybt.service inside the wg-torrent netns or configure its socket path in Settings.',
+                : 'The dinkybt BitTorrent service is currently unreachable. Start dinkybt.service inside the wg-torrent netns or check its connection in Settings.',
         ]) ?>
-    </div>
-
-    <!-- Live VPN / NAT-PMP / IPFilter status ribbon -->
-    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3 text-sm">
-        <div class="flex flex-wrap items-center gap-2.5">
-            <span class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
-                <span id="rib-status-dot"><?= StatusDot::render($online ? 'online' : 'offline') ?></span>
-                <span id="rib-status-text"><?= $online ? 'dinkybt online' : 'dinkybt offline' ?></span>
-            </span>
-            <?= Chip::render((string)$ps['vpn_chip_label'], [
-                'id' => 'rib-vpn-chip',
-                'variant' => !empty($ps['vpn_active']) ? 'success' : 'warning',
-                'size' => 'sm',
-            ]) ?>
-            <?= Chip::render((string)$ps['natpmp_label'], [
-                'id' => 'rib-natpmp-chip',
-                'variant' => 'neutral',
-                'size' => 'sm',
-            ]) ?>
-            <?= Chip::render((string)$ps['ipf_chip_label'], [
-                'id' => 'rib-ipf-chip',
-                'variant' => 'neutral',
-                'size' => 'sm',
-            ]) ?>
-        </div>
-
-        <div class="flex items-center gap-2">
-            <?php if ($canAdmin): ?>
-                <?= Button::render('IPFilter & Bans', [
-                    'href' => '/torrents/ipfilter',
-                    'variant' => 'secondary',
-                    'size' => 'sm',
-                    'icon' => Icon::render('shield', ['size' => 'sm']),
-                ]) ?>
-                <?= Button::render('Speed Limits', [
-                    'variant' => 'secondary',
-                    'size' => 'sm',
-                    'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
-                    'attributes' => ['data-dialog-trigger' => 'dinkybt-limits-drawer'],
-                ]) ?>
-            <?php endif; ?>
-        </div>
     </div>
 
     <?= Stat::strip([
@@ -594,37 +533,6 @@ $initialStateJson = json_encode(
     ]) ?>
 <?php endif; ?>
 
-<?php if ($canAdmin): ?>
-    <?php
-    $limitsForm = '<form id="dinkybt-limits-form" class="space-y-4">'
-        . Input::render('download_limit_kib', [
-            'id' => 'dinkybt-limit-down',
-            'type' => 'number',
-            'label' => 'Global Download Limit (KiB/s, 0 = unlimited)',
-            'value' => (string)(int)$ps['down_limit_kib'],
-            'min' => '0',
-        ])
-        . Input::render('upload_limit_kib', [
-            'id' => 'dinkybt-limit-up',
-            'type' => 'number',
-            'label' => 'Global Upload Limit (KiB/s, 0 = unlimited)',
-            'value' => (string)(int)$ps['up_limit_kib'],
-            'min' => '0',
-        ])
-        . '<div class="pt-2 flex justify-end">'
-        . Button::render('Save Speed Limits', ['type' => 'submit', 'variant' => 'primary'])
-        . '</div>'
-        . '</form>';
-    ?>
-    <?= Drawer::render([
-        'id' => 'dinkybt-limits-drawer',
-        'side' => 'right',
-        'title' => 'Global Bandwidth Limits',
-        'description' => 'Throttle dinkybt so background transfers never saturate your connection.',
-        'content' => $limitsForm,
-    ]) ?>
-<?php endif; ?>
-
 <?= LoadingOverlay::render([
     'id' => 'dinkybt-torrents-loading',
     'icon' => 'network',
@@ -634,12 +542,11 @@ $initialStateJson = json_encode(
 
 <!-- Walkabout Core component templates cloned by live AJAX reconciliation -->
 <template id="dinkybt-tpl-icon-shield-alert"><?= Icon::render('shield-alert', ['size' => 'xs']) ?></template>
+<template id="dinkybt-tpl-icon-shield-check"><?= Icon::render('shield-check', ['size' => 'xs']) ?></template>
 <template id="dinkybt-tpl-icon-file-text"><?= Icon::render('file-text', ['size' => 'xs']) ?></template>
 <template id="dinkybt-tpl-icon-folder"><?= Icon::render('folder', ['size' => 'xs']) ?></template>
 <template id="dinkybt-tpl-icon-chevron-right"><?= Icon::render('chevron-right', ['size' => 'xs']) ?></template>
 <template id="dinkybt-tpl-icon-chevron-down"><?= Icon::render('chevron-down', ['size' => 'xs']) ?></template>
-<template id="dinkybt-tpl-dot-online"><?= StatusDot::render('online') ?></template>
-<template id="dinkybt-tpl-dot-offline"><?= StatusDot::render('offline') ?></template>
 <template id="dinkybt-tpl-progress-default"><?= Progress::render(0, ['size' => 'sm', 'variant' => 'default']) ?></template>
 <template id="dinkybt-tpl-progress-success"><?= Progress::render(0, ['size' => 'sm', 'variant' => 'success']) ?></template>
 <?php if ($canManage): ?>
@@ -1444,22 +1351,27 @@ $initialStateJson = json_encode(
             if (desc && !isOnline && prepared.error) desc.textContent = String(prepared.error);
         }
 
-        const dotWrap = document.getElementById('rib-status-dot');
-        if (dotWrap) {
-            dotWrap.replaceChildren(cloneTpl(isOnline ? 'dinkybt-tpl-dot-online' : 'dinkybt-tpl-dot-offline'));
+        // Update single compact header VPN indicator chip + structured multi-line tooltip
+        const vpnInd = document.getElementById('hdr-vpn-indicator');
+        if (vpnInd) {
+            const active = Boolean(s.vpn_active);
+            const nextCls = chipClasses(active ? 'success' : 'warning') + ' h-8 px-3';
+            if (vpnInd.className !== nextCls) vpnInd.className = nextCls;
+            const nextTip = String(s.vpn_tooltip || '');
+            if (vpnInd.dataset.tooltip !== nextTip) vpnInd.dataset.tooltip = nextTip;
+            const lbl = String(s.vpn_chip_label || (active ? 'VPN' : 'VPN Off'));
+            const stateKey = (active ? '1' : '0') + '|' + lbl;
+            if (vpnInd.dataset.vpnState !== stateKey) {
+                vpnInd.dataset.vpnState = stateKey;
+                const iconSpan = document.createElement('span');
+                iconSpan.className = 'shrink-0 flex items-center';
+                iconSpan.appendChild(cloneTpl(active ? 'dinkybt-tpl-icon-shield-check' : 'dinkybt-tpl-icon-shield-alert'));
+                const textSpan = document.createElement('span');
+                textSpan.className = 'truncate';
+                textSpan.textContent = lbl;
+                vpnInd.replaceChildren(iconSpan, textSpan);
+            }
         }
-        const statusText = document.getElementById('rib-status-text');
-        if (statusText) statusText.textContent = isOnline ? 'dinkybt online' : 'dinkybt offline';
-
-        const vpnChip = document.getElementById('rib-vpn-chip');
-        if (vpnChip && s.vpn_chip_label) {
-            vpnChip.textContent = s.vpn_chip_label;
-            vpnChip.className = chipClasses(s.vpn_active ? 'success' : 'warning');
-        }
-        const natChip = document.getElementById('rib-natpmp-chip');
-        if (natChip && s.natpmp_label) natChip.textContent = s.natpmp_label;
-        const ipfChip = document.getElementById('rib-ipf-chip');
-        if (ipfChip && s.ipf_chip_label) ipfChip.textContent = s.ipf_chip_label;
 
         updateStatCell('stat-down', s.down_rate_label || '0 B/s', s.down_cap_label || 'Unlimited');
         updateStatCell('stat-up', s.up_rate_label || '0 B/s', s.up_cap_label || 'Unlimited');
@@ -1481,14 +1393,6 @@ $initialStateJson = json_encode(
                     notify('"' + ev.name + '" processed and moved to ' + target + '.', 'success', 3);
                 }
             });
-        }
-
-        const limitsDrawer = document.getElementById('dinkybt-limits-drawer');
-        if (!limitsDrawer || !limitsDrawer.open) {
-            const dlIn = document.getElementById('dinkybt-limit-down');
-            const ulIn = document.getElementById('dinkybt-limit-up');
-            if (dlIn && s.down_limit_kib !== undefined) dlIn.value = String(s.down_limit_kib);
-            if (ulIn && s.up_limit_kib !== undefined) ulIn.value = String(s.up_limit_kib);
         }
 
         const list = Array.isArray(prepared.torrents) ? prepared.torrents : [];
@@ -1806,25 +1710,6 @@ $initialStateJson = json_encode(
                 notify(err && err.message ? err.message : 'Failed to add torrent', 'error');
             } finally {
                 hideLoading();
-            }
-        });
-    }
-
-    const limitsForm = document.getElementById('dinkybt-limits-form');
-    if (limitsForm) {
-        limitsForm.addEventListener('submit', async (ev) => {
-            ev.preventDefault();
-            const fd = new FormData(limitsForm);
-            try {
-                await postJson('/torrents/limits', {
-                    download_limit_kib: Number(fd.get('download_limit_kib') || 0),
-                    upload_limit_kib: Number(fd.get('upload_limit_kib') || 0)
-                });
-                closeDialogById('dinkybt-limits-drawer');
-                await refreshState(selectedHash || undefined);
-                notify('Global speed limits updated.', 'success');
-            } catch (err) {
-                notify(err && err.message ? err.message : 'Failed to save limits', 'error');
             }
         });
     }

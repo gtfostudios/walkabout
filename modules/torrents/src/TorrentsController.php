@@ -111,13 +111,24 @@ final class TorrentsController extends Controller
 
     public function settings(): void
     {
+        $this->renderSettingsTab('connection', 'Torrents Settings');
+    }
+
+    public function settingsLimits(): void
+    {
+        $this->renderSettingsTab('limits', 'Torrents Speed & Security');
+    }
+
+    private function renderSettingsTab(string $activeTab, string $pageTitle): void
+    {
         if (!$this->requirePrivilege(['torrents_admin'])) {
             return;
         }
         $state = $this->service->dashboardState();
         $this->renderView('settings', [
-            'pageTitle' => 'Torrents Settings',
+            'pageTitle' => $pageTitle,
             'fullBleed' => true,
+            'activeTab' => $activeTab,
             'online' => $state['online'],
             'daemonError' => $state['error'],
             'summary' => $state['summary'],

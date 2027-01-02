@@ -2,7 +2,7 @@
   "slug": "torrents",
   "name": "Torrents",
   "description": "Manage dinkybt BitTorrent transfers, ProtonVPN NAT-PMP status, curated IPFilter blocklists, and behavioral peer banning.",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "status": "stable",
   "license": "MIT",
   "enabled": true,

@@ -588,6 +588,8 @@ assertTrue(!str_contains($indexHtml, 'ui-button-group-default'), 'index.phtml do
 assertTrue(!str_contains($indexHtml, '>download-cloud<'), 'index.phtml ModuleHeader icon renders SVG, not raw slug text');
 assertTrue(!str_contains($indexHtml, '>arrow-down<') && !str_contains($indexHtml, '>layers<'), 'index.phtml Stat::strip renders SVG icons, not raw slug text');
 assertTrue(str_contains($indexHtml, 'Socket unreachable test error'), 'index.phtml offline Alert renders description');
+assertTrue(str_contains($indexHtml, 'id="hdr-vpn-indicator"') && str_contains($indexHtml, 'ProtonVPN Tunnel Active'), 'index.phtml renders header VPN indicator chip with structured multi-line tooltip');
+assertTrue(!str_contains($indexHtml, 'dinkybt online'), 'index.phtml removes redundant dinkybt online status ribbon');
 assertTrue(str_contains($indexHtml, 'data-dialog-trigger="dinkybt-add-drawer"'), 'index.phtml Add drawer uses data-dialog-trigger');
 assertTrue(str_contains($indexHtml, 'data-can-manage="1"'), 'index.phtml exposes data-can-manage="1" for managers');
 assertTrue(str_contains($indexHtml, 'id="dinkybt-quick-upload"') && str_contains($indexHtml, 'data-file-upload="true"'), 'index.phtml renders FileUpload dropzone on main workspace');
@@ -628,6 +630,7 @@ assertTrue(str_contains($ipfilterHtml, 'runWithOverlay'), 'ipfilter.phtml wires 
 assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $ipfilterHtml) === 0, 'ipfilter.phtml has no duplicate aria-label attributes');
 
 $settingsHtml = $renderView($moduleRoot . '/views/settings.phtml', [
+    'activeTab' => 'connection',
     'online' => true,
     'daemonError' => null,
     'summary' => ['security' => ['stop_seeding_on_complete' => true, 'auto_hash_check' => true, 'malwarebazaar_configured' => false]],
@@ -635,9 +638,26 @@ $settingsHtml = $renderView($moduleRoot . '/views/settings.phtml', [
     'settings' => [],
     'csrfToken' => 'test-csrf',
 ]);
-assertTrue(str_contains($settingsHtml, 'Tunnel Active'), 'settings.phtml renders VPN header_extra Chip');
-assertTrue(str_contains($settingsHtml, 'Team Cymru MHR Active'), 'settings.phtml renders Threat Intel header_extra Chip');
+assertTrue(str_contains($settingsHtml, 'Tunnel Active'), 'settings.phtml connection tab renders VPN header_extra Chip');
+assertTrue(str_contains($settingsHtml, 'ui-tabs') && str_contains($settingsHtml, '/torrents/settings/limits'), 'settings.phtml renders canonical underlined Tabs navigation');
 assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $settingsHtml) === 0, 'settings.phtml has no duplicate aria-label attributes');
+
+$settingsLimitsHtml = $renderView($moduleRoot . '/views/settings.phtml', [
+    'activeTab' => 'limits',
+    'online' => true,
+    'daemonError' => null,
+    'summary' => [
+        'global_download_limit_bps' => 5242880,
+        'global_upload_limit_bps' => 0,
+        'security' => ['stop_seeding_on_complete' => true, 'auto_hash_check' => true, 'malwarebazaar_configured' => false],
+    ],
+    'vpnStatus' => ['configured' => true, 'netns_active' => true],
+    'settings' => [],
+    'csrfToken' => 'test-csrf',
+]);
+assertTrue(str_contains($settingsLimitsHtml, 'Global Bandwidth Speed Limits') && str_contains($settingsLimitsHtml, 'dinkybt-limits-form'), 'settings.phtml limits tab renders Speed Limits card');
+assertTrue(str_contains($settingsLimitsHtml, 'Team Cymru MHR Active'), 'settings.phtml limits tab renders Threat Intel header_extra Chip');
+assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $settingsLimitsHtml) === 0, 'settings.phtml limits tab has no duplicate aria-label attributes');
 
 Database::disconnect();
 @unlink($dbPath);

@@ -12,12 +12,14 @@ use App\Core\Components\Input;
 use App\Core\Components\LoadingOverlay;
 use App\Core\Components\ModuleHeader;
 use App\Core\Components\SwitchControl;
+use App\Core\Components\Tabs;
 use App\Core\Components\Textarea;
 use WalkaboutExt\Torrents\TorrentsPresenter;
 
 /**
- * dinkybt connection & VPN diagnostics settings (/torrents/settings) — Full AJAX.
+ * Unified Tabbed Torrents Settings (/torrents/settings & /torrents/settings/limits) — Full AJAX.
  *
+ * @var string $activeTab
  * @var bool $online
  * @var ?string $daemonError
  * @var array<string, mixed> $summary
@@ -25,6 +27,9 @@ use WalkaboutExt\Torrents\TorrentsPresenter;
  * @var array<string, string> $settings
  * @var string $csrfToken
  */
+$activeTab = in_array((string)($activeTab ?? 'connection'), ['connection', 'limits'], true)
+    ? (string)$activeTab
+    : 'connection';
 $online = !empty($online);
 $daemonError = is_string($daemonError ?? null) ? $daemonError : null;
 $summary = is_array($summary ?? null) ? $summary : [];
@@ -40,6 +45,7 @@ $presented = TorrentsPresenter::presentSettings(
 $vpn = $presented['vpn'];
 $sec = $presented['security'];
 $diag = $presented['diagnostics'];
+$limits = $presented['limits'];
 $mbConfigured = !empty($sec['malwarebazaar_configured']);
 
 $vpnBadge = Chip::render((string)$vpn['badge_label'], [
@@ -52,11 +58,32 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
     'variant' => 'success',
     'size' => 'sm',
 ]);
+
+$settingsTabs = [
+    [
+        'value' => 'connection',
+        'label' => 'Connection',
+        'href' => '/torrents/settings',
+        'icon' => Icon::render('network', ['size' => 'sm']),
+    ],
+    [
+        'value' => 'limits',
+        'label' => 'Speed & Security',
+        'href' => '/torrents/settings/limits',
+        'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+    ],
+    [
+        'value' => 'ipfilter',
+        'label' => 'IPFilter & Bans',
+        'href' => '/torrents/ipfilter',
+        'icon' => Icon::render('shield', ['size' => 'sm']),
+    ],
+];
 ?>
 
 <?= ModuleHeader::render([
     'title' => 'Torrents Settings',
-    'subtitle' => 'Configure ProtonVPN isolated WireGuard tunnel (wg-torrent) and dinkybt control socket',
+    'subtitle' => 'Configure ProtonVPN tunnel, global bandwidth caps, threat protection, and IPFilter blocklists',
     'icon' => 'settings',
     'flush' => true,
     'module' => 'torrents',
@@ -64,163 +91,196 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
     'settings_active' => true,
 ]) ?>
 
-<div class="mx-auto max-w-4xl px-4 pb-10 sm:px-6 space-y-6" id="dinkybt-settings-root" data-csrf="<?= e($csrfToken) ?>">
-    <div class="flex items-center gap-2 border-b border-border-subtle pb-3">
-        <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('network', ['size' => 'sm'])]) ?>
-        <?= Button::render('IPFilter & Bans', ['href' => '/torrents/ipfilter', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('shield', ['size' => 'sm'])]) ?>
-        <?= Button::render('Settings', ['href' => '/torrents/settings', 'variant' => 'tonal', 'size' => 'sm', 'icon' => Icon::render('settings', ['size' => 'sm'])]) ?>
-    </div>
+<div class="mx-auto max-w-5xl px-4 pb-10 sm:px-6 flex flex-col gap-5" id="dinkybt-settings-root" data-csrf="<?= e($csrfToken) ?>">
+    <?= Tabs::render($settingsTabs, $activeTab, [
+        'variant' => 'line',
+        'compact' => true,
+    ]) ?>
 
     <div id="dinkybt-settings-offline" class="<?= $online ? 'hidden' : '' ?>">
         <?= Alert::render([
-            'variant' => 'warning',
-            'title' => 'dinkybt daemon unreachable',
-            'description' => $daemonError ?: 'Paste a ProtonVPN Plus P2P WireGuard config below to bring up wg-torrent and start dinkybt.',
+            'variant' => 'error',
+            'title' => 'dinkybt daemon offline',
+            'description' => $daemonError ?: 'The dinkybt service is unreachable. Paste a ProtonVPN Plus P2P WireGuard config below or check the bridge connection.',
         ]) ?>
     </div>
 
-    <?= Card::render([
-        'title' => 'ProtonVPN WireGuard Tunnel (wg-torrent)',
-        'header_extra' => $vpnBadge,
-        'content' => '<div class="space-y-4">'
-            . '<p class="text-xs text-text-secondary">Generate a Linux WireGuard config on ProtonVPN Plus for a P2P server with <strong>NAT-PMP (Port Forwarding)</strong> and <strong>NetShield (Malware, Ads &amp; Trackers)</strong> enabled. Paste or upload it here; the private key is stored mode <code>0600 root:root</code> inside <code>/etc/dinkybt/wg-torrent.conf</code> and never displayed again.</p>'
-            . '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm rounded-xl border border-border-subtle bg-surface-sunken p-3">'
-            . '<div><dt class="text-xs text-text-secondary">Endpoint</dt><dd id="set-vpn-endpoint" class="font-mono text-text-primary">' . e((string)$vpn['endpoint']) . '</dd></div>'
-            . '<div><dt class="text-xs text-text-secondary">Tunnel IP</dt><dd id="set-vpn-address" class="font-mono text-text-primary">' . e((string)$vpn['address']) . '</dd></div>'
-            . '<div><dt class="text-xs text-text-secondary">Isolated Tunnel DNS</dt><dd id="set-vpn-dns" class="font-mono text-text-primary">' . e((string)$vpn['dns']) . '</dd></div>'
-            . '<div><dt class="text-xs text-text-secondary">Last Handshake / Daemon</dt><dd id="set-vpn-handshake" class="font-mono text-text-primary">' . e((string)$vpn['handshake_daemon']) . '</dd></div>'
-            . '</dl>'
-            . '<form id="dinkybt-vpn-form" class="space-y-4">'
-            . Textarea::render('wg_config', [
-                'label' => 'Paste WireGuard .conf',
-                'rows' => 7,
-                'placeholder' => "[Interface]\nPrivateKey = ...\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n\n[Peer]\nPublicKey = ...\nAllowedIPs = 0.0.0.0/0\nEndpoint = x.x.x.x:51820",
-            ])
-            . FileUpload::render('wg_file', [
-                'label' => 'Or Upload .conf File',
-                'accept' => '.conf,.txt',
-            ])
-            . '<div class="flex items-center gap-3">'
-            . Button::render('Apply & Restart Tunnel', ['type' => 'submit', 'variant' => 'primary', 'icon' => Icon::render('shield', ['size' => 'sm'])])
-            . '<span id="dinkybt-vpn-status-msg" class="text-xs text-text-secondary"></span>'
-            . '</div>'
-            . '</form>'
-            . '</div>',
-    ]) ?>
-
-    <?= Card::render([
-        'title' => 'Daemon Connection (Local Socket or Remote LAN Bridge)',
-        'content' => '<form id="dinkybt-settings-form" class="space-y-4">'
-            . Input::render('socket_path', [
-                'label' => 'Local Unix Control Socket Path (used when Remote URL is empty)',
-                'value' => (string)($settings['socket_path'] ?? '/run/dinkybt/control.sock'),
-                'required' => true,
-            ])
-            . Input::render('daemon_url', [
-                'label' => 'Remote LAN Bridge / Loopback HTTP URL (optional — e.g. dedicated VPN/NAS host)',
-                'placeholder' => 'http://10.0.0.2:9091',
-                'value' => (string)($settings['daemon_url'] ?? ''),
-            ])
-            . Input::render('daemon_token', [
-                'id' => 'dinkybt-daemon-token',
-                'type' => 'password',
-                'label' => 'Remote Bridge Bearer Token (required for non-loopback LAN bridge)',
-                'placeholder' => !empty($settings['daemon_token_configured']) && $settings['daemon_token_configured'] === '1'
-                    ? 'Configured (leave blank to keep existing token)'
-                    : 'Paste shared token from /etc/dinkybt/bridge.token',
-                'value' => '',
-            ])
-            . Input::render('default_category', [
-                'label' => 'Default Category',
-                'placeholder' => 'e.g. downloads',
-                'value' => (string)($settings['default_category'] ?? ''),
-            ])
-            . Input::render('auto_refresh_secs', [
-                'type' => 'number',
-                'label' => 'UI Refresh Interval (seconds)',
-                'value' => (string)($settings['auto_refresh_secs'] ?? '5'),
-                'min' => '2',
-                'max' => '60',
-            ])
-            . '<div class="border-t border-border-subtle pt-4 space-y-4">'
-            . '<p class="text-xs font-semibold uppercase tracking-wider text-text-secondary">Media Library Staging Integration (optional)</p>'
-            . Input::render('media_ingest_url', [
-                'label' => 'Media Ingest / Converter LAN URL (optional)',
-                'placeholder' => 'http://10.0.0.2:8090',
-                'value' => (string)($settings['media_ingest_url'] ?? ''),
-            ])
-            . Input::render('media_ingest_token', [
-                'id' => 'dinkybt-ingest-token',
-                'type' => 'password',
-                'label' => 'Media Ingest Bearer Token',
-                'placeholder' => !empty($settings['media_ingest_token_configured']) && $settings['media_ingest_token_configured'] === '1'
-                    ? 'Configured (leave blank to keep existing token)'
-                    : 'Optional Bearer token for staging status endpoint',
-                'value' => '',
-            ])
-            . Input::render('media_ingest_label', [
-                'label' => 'Target Media Library Label',
-                'placeholder' => 'Flix',
-                'value' => (string)($settings['media_ingest_label'] ?? 'Flix'),
-            ])
-            . '</div>'
-            . '<div class="pt-2">' . Button::render('Save Settings', ['type' => 'submit', 'variant' => 'primary']) . '</div>'
-            . '</form>',
-    ]) ?>
-
-    <div id="dinkybt-settings-online-wrap" class="space-y-6<?= $online ? '' : ' hidden' ?>">
+    <?php if ($activeTab === 'connection'): ?>
         <?= Card::render([
-            'title' => 'Sharing Rule & Malware Threat Intelligence',
-            'header_extra' => $secBadge,
-            'content' => '<form id="dinkybt-security-form" class="space-y-4">'
-                . '<p class="text-xs text-text-secondary">dinkybt never strips or deletes files from your torrents. Known malware/C2 peer IPs are blocked at the network layer, deceptive file disguises trigger warnings, and completed executables/archives are automatically checked by SHA-256 hash only (zero file uploads) over the VPN tunnel.</p>'
-                . SwitchControl::render('stop_seeding_on_complete', [
-                    'label' => 'Stop seeding automatically on completion',
-                    'description' => 'Immediately pauses each torrent, disconnects all peers, and sends a Stopped event to trackers the moment a download reaches 100%.',
-                    'checked' => !empty($sec['stop_seeding_on_complete']),
+            'title' => 'ProtonVPN WireGuard Tunnel (wg-torrent)',
+            'header_extra' => $vpnBadge,
+            'content' => '<div class="space-y-4">'
+                . '<p class="text-xs text-text-secondary">Generate a Linux WireGuard config on ProtonVPN Plus for a P2P server with <strong>NAT-PMP (Port Forwarding)</strong> and <strong>NetShield (Malware, Ads &amp; Trackers)</strong> enabled. Paste or upload it here; the private key is stored mode <code>0600 root:root</code> inside <code>/etc/dinkybt/wg-torrent.conf</code> and never displayed again.</p>'
+                . '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm rounded-xl border border-border-subtle bg-surface-sunken p-3">'
+                . '<div><dt class="text-xs text-text-secondary">Endpoint</dt><dd id="set-vpn-endpoint" class="font-mono text-text-primary">' . e((string)$vpn['endpoint']) . '</dd></div>'
+                . '<div><dt class="text-xs text-text-secondary">Tunnel IP</dt><dd id="set-vpn-address" class="font-mono text-text-primary">' . e((string)$vpn['address']) . '</dd></div>'
+                . '<div><dt class="text-xs text-text-secondary">Isolated Tunnel DNS</dt><dd id="set-vpn-dns" class="font-mono text-text-primary">' . e((string)$vpn['dns']) . '</dd></div>'
+                . '<div><dt class="text-xs text-text-secondary">Last Handshake / Daemon</dt><dd id="set-vpn-handshake" class="font-mono text-text-primary">' . e((string)$vpn['handshake_daemon']) . '</dd></div>'
+                . '</dl>'
+                . '<form id="dinkybt-vpn-form" class="space-y-4">'
+                . Textarea::render('wg_config', [
+                    'label' => 'Paste WireGuard .conf',
+                    'rows' => 7,
+                    'placeholder' => "[Interface]\nPrivateKey = ...\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n\n[Peer]\nPublicKey = ...\nAllowedIPs = 0.0.0.0/0\nEndpoint = x.x.x.x:51820",
                 ])
-                . SwitchControl::render('auto_hash_check', [
-                    'label' => 'Automatic post-download SHA-256 hash check',
-                    'description' => 'Checks completed executables, scripts, and archives automatically against Team Cymru MHR (always on, no key required) plus MalwareBazaar when an Auth-Key is set below.',
-                    'checked' => !empty($sec['auto_hash_check']),
+                . FileUpload::render('wg_file', [
+                    'label' => 'Or Upload .conf File',
+                    'accept' => '.conf,.txt',
                 ])
-                . SwitchControl::render('auto_pause_on_high_threat', [
-                    'label' => 'Auto-pause torrent on High malware risk',
-                    'description' => 'Off by default (warn-only). When enabled, pauses High-risk torrents so you can inspect and choose Trust & Resume or Remove.',
-                    'checked' => !empty($sec['auto_pause_on_high_threat']),
+                . '<div class="flex items-center gap-3">'
+                . Button::render('Apply & Restart Tunnel', ['type' => 'submit', 'variant' => 'primary', 'icon' => Icon::render('shield', ['size' => 'sm'])])
+                . '<span id="dinkybt-vpn-status-msg" class="text-xs text-text-secondary"></span>'
+                . '</div>'
+                . '</form>'
+                . '</div>',
+        ]) ?>
+
+        <?= Card::render([
+            'title' => 'Daemon Connection & Media Library Staging',
+            'content' => '<form id="dinkybt-settings-form" class="space-y-4">'
+                . Input::render('socket_path', [
+                    'label' => 'Local Unix Control Socket Path (used when Remote URL is empty)',
+                    'value' => (string)($settings['socket_path'] ?? '/run/dinkybt/control.sock'),
+                    'required' => true,
                 ])
-                . Input::render('malwarebazaar_auth_key', [
-                    'id' => 'dinkybt-mb-auth-key',
+                . Input::render('daemon_url', [
+                    'label' => 'Remote LAN Bridge / Loopback HTTP URL (optional — e.g. dedicated VPN/NAS host)',
+                    'placeholder' => 'http://10.0.0.2:9091',
+                    'value' => (string)($settings['daemon_url'] ?? ''),
+                ])
+                . Input::render('daemon_token', [
+                    'id' => 'dinkybt-daemon-token',
                     'type' => 'password',
-                    'label' => 'MalwareBazaar Auth-Key (optional — free at auth.abuse.ch)',
-                    'placeholder' => $mbConfigured ? 'Configured (leave blank to keep existing key)' : 'Paste free abuse.ch Auth-Key for malware family names',
+                    'label' => 'Remote Bridge Bearer Token (required for non-loopback LAN bridge)',
+                    'placeholder' => !empty($settings['daemon_token_configured']) && $settings['daemon_token_configured'] === '1'
+                        ? 'Configured (leave blank to keep existing token)'
+                        : 'Paste shared token from /etc/dinkybt/bridge.token',
                     'value' => '',
                 ])
-                . '<div class="flex flex-wrap items-center gap-3 pt-1">'
-                . Button::render('Save Threat Policy', ['type' => 'submit', 'variant' => 'primary', 'icon' => Icon::render('shield', ['size' => 'sm'])])
-                . Button::render('Clear Auth-Key', [
-                    'type' => 'button',
-                    'variant' => 'ghost',
-                    'class' => $mbConfigured ? '' : 'hidden',
-                    'attributes' => ['id' => 'dinkybt-clear-mb-key'],
+                . Input::render('default_category', [
+                    'label' => 'Default Category',
+                    'placeholder' => 'e.g. downloads',
+                    'value' => (string)($settings['default_category'] ?? ''),
                 ])
-                . '<span id="dinkybt-sec-status-msg" class="text-xs text-text-secondary"></span>'
+                . Input::render('auto_refresh_secs', [
+                    'type' => 'number',
+                    'label' => 'UI Refresh Interval (seconds)',
+                    'value' => (string)($settings['auto_refresh_secs'] ?? '5'),
+                    'min' => '2',
+                    'max' => '60',
+                ])
+                . '<div class="border-t border-border-subtle pt-4 space-y-4">'
+                . '<p class="text-xs font-semibold uppercase tracking-wider text-text-secondary">Media Library Staging Integration (optional)</p>'
+                . Input::render('media_ingest_url', [
+                    'label' => 'Media Ingest / Converter LAN URL (optional)',
+                    'placeholder' => 'http://10.0.0.2:8090',
+                    'value' => (string)($settings['media_ingest_url'] ?? ''),
+                ])
+                . Input::render('media_ingest_token', [
+                    'id' => 'dinkybt-ingest-token',
+                    'type' => 'password',
+                    'label' => 'Media Ingest Bearer Token',
+                    'placeholder' => !empty($settings['media_ingest_token_configured']) && $settings['media_ingest_token_configured'] === '1'
+                        ? 'Configured (leave blank to keep existing token)'
+                        : 'Optional Bearer token for staging status endpoint',
+                    'value' => '',
+                ])
+                . Input::render('media_ingest_label', [
+                    'label' => 'Target Media Library Label',
+                    'placeholder' => 'Flix',
+                    'value' => (string)($settings['media_ingest_label'] ?? 'Flix'),
+                ])
                 . '</div>'
+                . '<div class="pt-2">' . Button::render('Save Settings', ['type' => 'submit', 'variant' => 'primary']) . '</div>'
                 . '</form>',
         ]) ?>
 
-        <?= Card::render([
-            'title' => 'Live VPN & NAT-PMP Diagnostics',
-            'content' => '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">'
-                . '<div><dt class="text-xs text-text-secondary">Peer ID</dt><dd id="set-diag-peer-id" class="font-mono text-text-primary">' . e((string)$diag['peer_id']) . '</dd></div>'
-                . '<div><dt class="text-xs text-text-secondary">Bound Interface</dt><dd id="set-diag-iface" class="font-mono text-text-primary">' . e((string)$diag['bind_interface']) . '</dd></div>'
-                . '<div><dt class="text-xs text-text-secondary">Listen Port</dt><dd id="set-diag-port" class="font-mono text-text-primary">' . e((string)$diag['listen_port']) . '</dd></div>'
-                . '<div><dt class="text-xs text-text-secondary">NAT-PMP External IP</dt><dd id="set-diag-nat-ip" class="font-mono text-text-primary">' . e((string)$diag['natpmp_ip']) . '</dd></div>'
-                . '<div><dt class="text-xs text-text-secondary">NAT-PMP TCP / UDP Port</dt><dd id="set-diag-nat-ports" class="font-mono text-text-primary">' . e((string)$diag['natpmp_ports']) . '</dd></div>'
-                . '<div><dt class="text-xs text-text-secondary">NAT-PMP Error</dt><dd id="set-diag-nat-err" class="text-text-primary">' . e((string)$diag['natpmp_error']) . '</dd></div>'
-                . '</dl>',
-        ]) ?>
-    </div>
+        <div id="dinkybt-settings-online-wrap" class="<?= $online ? '' : 'hidden' ?>">
+            <?= Card::render([
+                'title' => 'Live VPN & NAT-PMP Diagnostics',
+                'content' => '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">'
+                    . '<div><dt class="text-xs text-text-secondary">Peer ID</dt><dd id="set-diag-peer-id" class="font-mono text-text-primary">' . e((string)$diag['peer_id']) . '</dd></div>'
+                    . '<div><dt class="text-xs text-text-secondary">Bound Interface</dt><dd id="set-diag-iface" class="font-mono text-text-primary">' . e((string)$diag['bind_interface']) . '</dd></div>'
+                    . '<div><dt class="text-xs text-text-secondary">Listen Port</dt><dd id="set-diag-port" class="font-mono text-text-primary">' . e((string)$diag['listen_port']) . '</dd></div>'
+                    . '<div><dt class="text-xs text-text-secondary">NAT-PMP External IP</dt><dd id="set-diag-nat-ip" class="font-mono text-text-primary">' . e((string)$diag['natpmp_ip']) . '</dd></div>'
+                    . '<div><dt class="text-xs text-text-secondary">NAT-PMP TCP / UDP Port</dt><dd id="set-diag-nat-ports" class="font-mono text-text-primary">' . e((string)$diag['natpmp_ports']) . '</dd></div>'
+                    . '<div><dt class="text-xs text-text-secondary">NAT-PMP Error</dt><dd id="set-diag-nat-err" class="text-text-primary">' . e((string)$diag['natpmp_error']) . '</dd></div>'
+                    . '</dl>',
+            ]) ?>
+        </div>
+    <?php else: ?>
+        <div id="dinkybt-settings-online-wrap" class="space-y-6<?= $online ? '' : ' hidden' ?>">
+            <?= Card::render([
+                'title' => 'Global Bandwidth Speed Limits',
+                'header_extra' => Chip::render(
+                    'Down: ' . (string)$limits['download_cap_label'] . ' · Up: ' . (string)$limits['upload_cap_label'],
+                    ['id' => 'set-limits-badge', 'variant' => 'neutral', 'size' => 'sm']
+                ),
+                'content' => '<form id="dinkybt-limits-form" class="space-y-4">'
+                    . '<p class="text-xs text-text-secondary">Throttle dinkybt globally so background transfers never saturate your connection. Set either cap to <code>0</code> for unlimited speed.</p>'
+                    . '<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">'
+                    . Input::render('download_limit_kib', [
+                        'id' => 'dinkybt-limit-down',
+                        'type' => 'number',
+                        'label' => 'Global Download Limit (KiB/s, 0 = unlimited)',
+                        'value' => (string)(int)$limits['download_limit_kib'],
+                        'min' => '0',
+                    ])
+                    . Input::render('upload_limit_kib', [
+                        'id' => 'dinkybt-limit-up',
+                        'type' => 'number',
+                        'label' => 'Global Upload Limit (KiB/s, 0 = unlimited)',
+                        'value' => (string)(int)$limits['upload_limit_kib'],
+                        'min' => '0',
+                    ])
+                    . '</div>'
+                    . '<div class="pt-1">'
+                    . Button::render('Save Speed Limits', ['type' => 'submit', 'variant' => 'primary', 'icon' => Icon::render('sliders-horizontal', ['size' => 'sm'])])
+                    . '</div>'
+                    . '</form>',
+            ]) ?>
+
+            <?= Card::render([
+                'title' => 'Sharing Rule & Malware Threat Intelligence',
+                'header_extra' => $secBadge,
+                'content' => '<form id="dinkybt-security-form" class="space-y-4">'
+                    . '<p class="text-xs text-text-secondary">dinkybt never strips or deletes files from your torrents. Known malware/C2 peer IPs are blocked at the network layer, deceptive file disguises trigger warnings, and completed executables/archives are automatically checked by SHA-256 hash only (zero file uploads) over the VPN tunnel.</p>'
+                    . SwitchControl::render('stop_seeding_on_complete', [
+                        'label' => 'Stop seeding automatically on completion',
+                        'description' => 'Immediately pauses each torrent, disconnects all peers, and sends a Stopped event to trackers the moment a download reaches 100%.',
+                        'checked' => !empty($sec['stop_seeding_on_complete']),
+                    ])
+                    . SwitchControl::render('auto_hash_check', [
+                        'label' => 'Automatic post-download SHA-256 hash check',
+                        'description' => 'Checks completed executables, scripts, and archives automatically against Team Cymru MHR (always on, no key required) plus MalwareBazaar when an Auth-Key is set below.',
+                        'checked' => !empty($sec['auto_hash_check']),
+                    ])
+                    . SwitchControl::render('auto_pause_on_high_threat', [
+                        'label' => 'Auto-pause torrent on High malware risk',
+                        'description' => 'Off by default (warn-only). When enabled, pauses High-risk torrents so you can inspect and choose Trust & Resume or Remove.',
+                        'checked' => !empty($sec['auto_pause_on_high_threat']),
+                    ])
+                    . Input::render('malwarebazaar_auth_key', [
+                        'id' => 'dinkybt-mb-auth-key',
+                        'type' => 'password',
+                        'label' => 'MalwareBazaar Auth-Key (optional — free at auth.abuse.ch)',
+                        'placeholder' => $mbConfigured ? 'Configured (leave blank to keep existing key)' : 'Paste free abuse.ch Auth-Key for malware family names',
+                        'value' => '',
+                    ])
+                    . '<div class="flex flex-wrap items-center gap-3 pt-1">'
+                    . Button::render('Save Threat Policy', ['type' => 'submit', 'variant' => 'primary', 'icon' => Icon::render('shield', ['size' => 'sm'])])
+                    . Button::render('Clear Auth-Key', [
+                        'type' => 'button',
+                        'variant' => 'ghost',
+                        'class' => $mbConfigured ? '' : 'hidden',
+                        'attributes' => ['id' => 'dinkybt-clear-mb-key'],
+                    ])
+                    . '<span id="dinkybt-sec-status-msg" class="text-xs text-text-secondary"></span>'
+                    . '</div>'
+                    . '</form>',
+            ]) ?>
+        </div>
+    <?php endif; ?>
 </div>
 
 <?= LoadingOverlay::render([
@@ -236,6 +296,7 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
     const form = document.getElementById('dinkybt-settings-form');
     const vpnForm = document.getElementById('dinkybt-vpn-form');
     const vpnMsg = document.getElementById('dinkybt-vpn-status-msg');
+    const limitsForm = document.getElementById('dinkybt-limits-form');
     const secForm = document.getElementById('dinkybt-security-form');
     const secMsg = document.getElementById('dinkybt-sec-status-msg');
     const clearMbBtn = document.getElementById('dinkybt-clear-mb-key');
@@ -305,6 +366,16 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
         setText('set-vpn-dns', vpn.dns);
         setText('set-vpn-handshake', vpn.handshake_daemon);
 
+        const lim = data.limits || {};
+        const limBadge = document.getElementById('set-limits-badge');
+        if (limBadge && lim.download_cap_label && lim.upload_cap_label) {
+            limBadge.textContent = 'Down: ' + lim.download_cap_label + ' · Up: ' + lim.upload_cap_label;
+        }
+        const dlIn = document.getElementById('dinkybt-limit-down');
+        const ulIn = document.getElementById('dinkybt-limit-up');
+        if (dlIn && lim.download_limit_kib !== undefined) dlIn.value = String(lim.download_limit_kib);
+        if (ulIn && lim.upload_limit_kib !== undefined) ulIn.value = String(lim.upload_limit_kib);
+
         const sec = data.security || {};
         const secBadge = document.getElementById('set-sec-badge');
         if (secBadge && sec.badge_label) secBadge.textContent = sec.badge_label;
@@ -350,6 +421,35 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
         if (!res.ok) return;
         const data = await res.json();
         applySettingsState(data);
+    }
+
+    if (limitsForm) {
+        limitsForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(limitsForm);
+            try {
+                const res = await fetch('/torrents/limits', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': csrf,
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        download_limit_kib: Number(fd.get('download_limit_kib') || 0),
+                        upload_limit_kib: Number(fd.get('upload_limit_kib') || 0)
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || data.ok === false) {
+                    throw new Error(data.error || 'Failed to save speed limits');
+                }
+                await refreshSettingsState();
+                notify('Global speed limits updated.', 'success');
+            } catch (err) {
+                notify(err && err.message ? err.message : 'Failed to save speed limits', 'error');
+            }
+        });
     }
 
     if (secForm) {

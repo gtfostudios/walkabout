@@ -256,7 +256,14 @@ final class TorrentsPresenter
                 'peers_label' => $peersConnected . ' peers connected',
                 'bind_interface' => $bindIface !== '' ? $bindIface : 'unbound',
                 'vpn_active' => $vpnActive,
-                'vpn_chip_label' => 'VPN: ' . ($bindIface !== '' ? $bindIface : 'unbound'),
+                'vpn_chip_label' => $vpnActive ? 'VPN' : 'VPN Off',
+                'vpn_tooltip' => $vpnActive
+                    ? ("ProtonVPN Tunnel Active\nInterface: " . $bindIface
+                        . "\n" . ($natpmpPort !== null
+                            ? ('NAT-PMP: :' . (int)$natpmpPort . ($natpmpIp !== '' ? ' (' . $natpmpIp . ')' : ''))
+                            : 'NAT-PMP: idle')
+                        . "\n---\nIPFilter: " . number_format($ipfRanges) . ' ranges · ' . number_format($ipfBans) . ' active bans')
+                    : ("VPN Tunnel Inactive\nInterface: unbound\n---\nConfigure WireGuard in Torrents Settings to route swarm traffic over ProtonVPN."),
                 'natpmp_label' => $natpmpPort !== null
                     ? ('NAT-PMP :' . (int)$natpmpPort . ($natpmpIp !== '' ? ' (' . $natpmpIp . ')' : ''))
                     : 'NAT-PMP idle',
@@ -371,10 +378,18 @@ final class TorrentsPresenter
         $daemonState = (string)($vpnStatus['daemon_state'] ?? 'unknown');
 
         $mbConfigured = !empty($security['malwarebazaar_configured']);
+        $downLimitBps = (int)($summary['global_download_limit_bps'] ?? 0);
+        $upLimitBps = (int)($summary['global_upload_limit_bps'] ?? 0);
 
         return [
             'online' => $online,
             'error' => $error,
+            'limits' => [
+                'download_limit_kib' => (int)floor($downLimitBps / 1024),
+                'upload_limit_kib' => (int)floor($upLimitBps / 1024),
+                'download_cap_label' => $downLimitBps > 0 ? self::formatRate($downLimitBps) : 'Unlimited',
+                'upload_cap_label' => $upLimitBps > 0 ? self::formatRate($upLimitBps) : 'Unlimited',
+            ],
             'vpn' => [
                 'configured' => $vpnConfigured,
                 'netns_active' => $vpnActive,
