@@ -17,17 +17,23 @@ final class TorrentsService
     /** @var (\Closure(string, ?string): array{code: int, stdout: string, stderr: string})|null */
     private ?\Closure $wgHelperRunner;
 
+    /** @var (\Closure(string, string): ?array<string, mixed>)|null */
+    private ?\Closure $stagingFetcher;
+
     /**
      * @param (\Closure(string, ?string): array{code: int, stdout: string, stderr: string})|null $wgHelperRunner
+     * @param (\Closure(string, string): ?array<string, mixed>)|null $stagingFetcher
      */
     public function __construct(
         ?TorrentsRepository $repo = null,
         ?DinkyBtClient $client = null,
-        ?\Closure $wgHelperRunner = null
+        ?\Closure $wgHelperRunner = null,
+        ?\Closure $stagingFetcher = null
     ) {
         $this->repo = $repo ?? new TorrentsRepository();
         $this->clientOverride = $client;
         $this->wgHelperRunner = $wgHelperRunner;
+        $this->stagingFetcher = $stagingFetcher;
     }
 
     public function repository(): TorrentsRepository
@@ -54,6 +60,9 @@ final class TorrentsService
             'socket_path' => $stored['socket_path'] ?? DinkyBtClient::DEFAULT_SOCKET_PATH,
             'daemon_url' => $stored['daemon_url'] ?? '',
             'daemon_token_configured' => trim((string)($stored['daemon_token'] ?? '')) !== '' ? '1' : '0',
+            'media_ingest_url' => $stored['media_ingest_url'] ?? '',
+            'media_ingest_token_configured' => trim((string)($stored['media_ingest_token'] ?? '')) !== '' ? '1' : '0',
+            'media_ingest_label' => ($stored['media_ingest_label'] ?? '') !== '' ? $stored['media_ingest_label'] : 'Flix',
             'default_category' => $stored['default_category'] ?? '',
             'auto_refresh_secs' => $stored['auto_refresh_secs'] ?? '5',
         ];
@@ -96,11 +105,44 @@ final class TorrentsService
         $defaultCategory = self::sanitizeCategory((string)($input['default_category'] ?? ''));
         $refresh = max(2, min(60, (int)($input['auto_refresh_secs'] ?? 5)));
 
+        $mediaIngestUrl = array_key_exists('media_ingest_url', $input)
+            ? trim((string)$input['media_ingest_url'])
+            : trim($this->repo->getSetting('media_ingest_url', ''));
+        if ($mediaIngestUrl !== '') {
+            $mp = parse_url($mediaIngestUrl);
+            $ms = strtolower((string)($mp['scheme'] ?? ''));
+            $mh = strtolower(trim((string)($mp['host'] ?? ''), '[]'));
+            if (!in_array($ms, ['http', 'https'], true) || $mh === '') {
+                throw new InvalidArgumentException('Media ingest URL must be a valid http(s):// loopback or private LAN address.');
+            }
+            $mLoop = in_array($mh, ['127.0.0.1', 'localhost', '::1'], true);
+            if (!$mLoop && !self::isPrivateLanHost($mh)) {
+                throw new InvalidArgumentException('Media ingest URL is restricted to loopback or private RFC1918 LAN addresses.');
+            }
+            $mediaIngestUrl = rtrim($mediaIngestUrl, '/');
+        }
+        $clearIngestToken = self::toBool($input['clear_media_ingest_token'] ?? false);
+        $incomingIngestToken = trim((string)($input['media_ingest_token'] ?? ''));
+        if ($incomingIngestToken !== '' && (strlen($incomingIngestToken) > 256 || preg_match('/[\x00-\x1f\x7f]/', $incomingIngestToken) === 1)) {
+            throw new InvalidArgumentException('Media ingest token contains invalid characters.');
+        }
+        $mediaIngestLabel = array_key_exists('media_ingest_label', $input)
+            ? trim((string)$input['media_ingest_label'])
+            : trim($this->repo->getSetting('media_ingest_label', 'Flix'));
+        if ($mediaIngestLabel === '' || strlen($mediaIngestLabel) > 32) {
+            $mediaIngestLabel = 'Flix';
+        }
+
         $this->repo->setSetting('socket_path', $socketPath);
         $this->repo->setSetting('daemon_url', $daemonUrl);
         if ($clearToken || $incomingToken !== '') {
             $this->repo->setSetting('daemon_token', $effectiveToken);
         }
+        $this->repo->setSetting('media_ingest_url', $mediaIngestUrl);
+        if ($clearIngestToken || $incomingIngestToken !== '') {
+            $this->repo->setSetting('media_ingest_token', $clearIngestToken ? '' : $incomingIngestToken);
+        }
+        $this->repo->setSetting('media_ingest_label', $mediaIngestLabel);
         $this->repo->setSetting('default_category', $defaultCategory);
         $this->repo->setSetting('auto_refresh_secs', (string)$refresh);
     }
@@ -284,18 +326,27 @@ final class TorrentsService
         return ['code' => $code, 'stdout' => $stdout, 'stderr' => $stderr];
     }
 
-    /** @return array{online: bool, error: ?string, summary: array<string, mixed>, torrents: list<array<string, mixed>>} */
+    /** @return array{online: bool, error: ?string, summary: array<string, mixed>, torrents: list<array<string, mixed>>, processed_events: list<array<string, mixed>>} */
     public function dashboardState(): array
     {
         try {
             $client = $this->client();
             $summary = $client->summary();
             $torrents = $client->listTorrents();
+            $processedEvents = [];
+            $stagingSnapshot = $this->fetchStagingSnapshot();
+            if ($stagingSnapshot !== null && !empty($torrents)) {
+                [$torrents, $processedEvents] = $this->reconcileStagingLifecycle($client, $torrents, $stagingSnapshot);
+                if (!empty($processedEvents) && isset($summary['torrents_total'])) {
+                    $summary['torrents_total'] = count($torrents);
+                }
+            }
             return [
                 'online' => true,
                 'error' => null,
                 'summary' => $summary,
                 'torrents' => $torrents,
+                'processed_events' => $processedEvents,
             ];
         } catch (\Throwable $e) {
             return [
@@ -303,8 +354,315 @@ final class TorrentsService
                 'error' => $e->getMessage(),
                 'summary' => [],
                 'torrents' => [],
+                'processed_events' => [],
             ];
         }
+    }
+
+    /**
+     * Queries the optional local/LAN media staging service (`/api/ingest/status`) with a tight timeout
+     * so `/torrents` never stalls if the media ingest daemon is offline or unconfigured.
+     *
+     * @return ?array<string, mixed>
+     */
+    private function fetchStagingSnapshot(): ?array
+    {
+        $url = trim($this->repo->getSetting('media_ingest_url', ''));
+        $token = trim($this->repo->getSetting('media_ingest_token', ''));
+
+        if ($this->stagingFetcher !== null) {
+            return ($this->stagingFetcher)($url, $token);
+        }
+        if ($url === '' || !function_exists('curl_init')) {
+            return null;
+        }
+        $endpoint = rtrim($url, '/') . '/api/ingest/status';
+        $ch = curl_init($endpoint);
+        if ($ch === false) {
+            return null;
+        }
+        $headers = ['Accept: application/json'];
+        if ($token !== '') {
+            $headers[] = 'Authorization: Bearer ' . $token;
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_CONNECTTIMEOUT_MS => 700,
+            CURLOPT_TIMEOUT_MS => 1500,
+        ]);
+        $raw = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        if (!is_string($raw) || $code < 200 || $code >= 300) {
+            return null;
+        }
+        try {
+            $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /**
+     * Annotates completed media torrents with live staging/conversion status and auto-removes
+     * torrents whose files have finished moving & converting into the media library.
+     *
+     * @param list<array<string, mixed>> $torrents
+     * @param array<string, mixed> $staging
+     * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>}
+     */
+    private function reconcileStagingLifecycle(DinkyBtClient $client, array $torrents, array $staging): array
+    {
+        $targetLabel = trim($this->repo->getSetting('media_ingest_label', 'Flix'));
+        if ($targetLabel === '') {
+            $targetLabel = 'Flix';
+        }
+        $running = !empty($staging['running']);
+        $pending = is_array($staging['pending'] ?? null) ? $staging['pending'] : [];
+        $recent = is_array($staging['recent'] ?? null) ? $staging['recent'] : [];
+        $convActive = is_array($staging['converting_active'] ?? null) ? $staging['converting_active'] : null;
+        $convQueued = is_array($staging['converting_queued'] ?? null) ? $staging['converting_queued'] : [];
+        $convRecent = is_array($staging['converting_recent'] ?? null) ? $staging['converting_recent'] : [];
+
+        $remaining = [];
+        $processed = [];
+
+        foreach ($torrents as $t) {
+            $hash = (string)($t['info_hash'] ?? '');
+            $progress = (float)($t['progress'] ?? 0.0);
+            $completedAt = $t['completed_at_unix'] ?? null;
+            $isCompleted = ($completedAt !== null && (int)$completedAt > 0) || $progress >= 0.999;
+
+            if (!$isCompleted || !self::hasVideoFile($t)) {
+                $remaining[] = $t;
+                continue;
+            }
+
+            $rawName = (string)($t['name'] ?? '');
+            $cleanInfo = MediaNameCleaner::cleanTorrentName($rawName);
+            $displayName = $cleanInfo['display'] !== '' ? $cleanInfo['display'] : $rawName;
+            $keys = self::stagingMatchKeys($t, $displayName);
+
+            // 1. Actively converting
+            if ($convActive !== null && self::matchesAnyKey($keys, [(string)($convActive['title'] ?? ''), (string)($convActive['rel_path'] ?? '')])) {
+                $pct = (int)round((float)($convActive['progress_pct'] ?? 0.0));
+                $t['staging'] = [
+                    'phase' => 'converting',
+                    'label' => 'Converting for ' . $targetLabel . ($pct > 0 ? (' (' . $pct . '%)') : '…'),
+                    'progress' => $pct,
+                    'target' => $targetLabel,
+                ];
+                $remaining[] = $t;
+                continue;
+            }
+
+            // 2. Queued for conversion
+            $inConvertQueue = false;
+            foreach ($convQueued as $job) {
+                if (is_array($job) && self::matchesAnyKey($keys, [(string)($job['title'] ?? ''), (string)($job['rel_path'] ?? '')])) {
+                    $inConvertQueue = true;
+                    break;
+                }
+            }
+            if ($inConvertQueue) {
+                $t['staging'] = [
+                    'phase' => 'queued',
+                    'label' => 'Queued for ' . $targetLabel,
+                    'target' => $targetLabel,
+                ];
+                $remaining[] = $t;
+                continue;
+            }
+
+            // 3. Sitting in complete_dir waiting for quiescence or actively moving
+            $inPending = false;
+            foreach ($pending as $p) {
+                if (is_array($p) && self::matchesAnyKey($keys, [(string)($p['name'] ?? '')])) {
+                    $inPending = true;
+                    break;
+                }
+            }
+            if ($inPending) {
+                $t['staging'] = [
+                    'phase' => $running ? 'moving' : 'staging',
+                    'label' => $running ? ('Moving to ' . $targetLabel . '…') : ('Staging for ' . $targetLabel . '…'),
+                    'target' => $targetLabel,
+                ];
+                $remaining[] = $t;
+                continue;
+            }
+
+            // 4. Confirmed ingested into target library — check if conversion is also done
+            $matchedIngest = null;
+            foreach ($recent as $rec) {
+                if (!is_array($rec) || strtolower((string)($rec['status'] ?? '')) !== 'ingested') {
+                    continue;
+                }
+                if (self::matchesAnyKey($keys, [
+                    (string)($rec['title'] ?? ''),
+                    (string)($rec['source_dir'] ?? ''),
+                    (string)($rec['source_name'] ?? ''),
+                    (string)($rec['rel_path'] ?? ''),
+                ])) {
+                    $matchedIngest = $rec;
+                    break;
+                }
+            }
+
+            if ($matchedIngest !== null) {
+                $needsConv = !empty($matchedIngest['conversion_queued']);
+                $convFinished = !$needsConv;
+                $convFailed = false;
+                if ($needsConv) {
+                    $recRel = (string)($matchedIngest['rel_path'] ?? '');
+                    $recTitle = (string)($matchedIngest['title'] ?? '');
+                    foreach ($convRecent as $cj) {
+                        if (!is_array($cj)) {
+                            continue;
+                        }
+                        if (self::matchesAnyKey($keys, [(string)($cj['title'] ?? ''), (string)($cj['rel_path'] ?? '')])
+                            || ($recRel !== '' && (string)($cj['rel_path'] ?? '') === $recRel)
+                            || ($recTitle !== '' && self::normalizeMatchKey((string)($cj['title'] ?? '')) === self::normalizeMatchKey($recTitle))
+                        ) {
+                            $st = strtolower((string)($cj['status'] ?? ''));
+                            if ($st === 'completed') {
+                                $convFinished = true;
+                            } elseif ($st === 'failed' || $st === 'cancelled') {
+                                $convFailed = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                if ($convFinished && $hash !== '') {
+                    try {
+                        // Files have already been moved & converted into the media library; drop entry only.
+                        $client->removeTorrent($hash, false);
+                        $processed[] = [
+                            'hash' => $hash,
+                            'name' => $displayName,
+                            'library' => (string)($matchedIngest['library'] ?? ''),
+                            'target' => $targetLabel,
+                        ];
+                        continue;
+                    } catch (\Throwable) {
+                        // Fall through and keep visible if removal failed transiently.
+                    }
+                } elseif ($convFailed) {
+                    $t['staging'] = [
+                        'phase' => 'error',
+                        'label' => $targetLabel . ' convert failed',
+                        'target' => $targetLabel,
+                    ];
+                } else {
+                    $t['staging'] = [
+                        'phase' => 'converting',
+                        'label' => 'Processing for ' . $targetLabel . '…',
+                        'target' => $targetLabel,
+                    ];
+                }
+            }
+
+            $remaining[] = $t;
+        }
+
+        return [$remaining, $processed];
+    }
+
+    /** @param array<string, mixed> $t */
+    private static function hasVideoFile(array $t): bool
+    {
+        $files = is_array($t['files'] ?? null) ? $t['files'] : [];
+        if (empty($files)) {
+            $name = strtolower((string)($t['name'] ?? ''));
+            return preg_match('/\.(?:mp4|mkv|m4v|mov|avi|webm)$/', $name) === 1;
+        }
+        foreach ($files as $f) {
+            if (!is_array($f)) {
+                continue;
+            }
+            $prio = array_key_exists('priority', $f) ? (int)$f['priority'] : 1;
+            if ($prio === 0) {
+                continue;
+            }
+            $path = strtolower((string)($f['path'] ?? ''));
+            if (preg_match('/\.(?:mp4|mkv|m4v|mov|avi|webm)$/', $path) === 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @param array<string, mixed> $t
+     * @return list<string>
+     */
+    private static function stagingMatchKeys(array $t, string $displayName): array
+    {
+        $raw = [];
+        $raw[] = $displayName;
+        $raw[] = (string)($t['name'] ?? '');
+        $savePath = (string)($t['save_path'] ?? '');
+        if ($savePath !== '') {
+            $raw[] = basename(str_replace('\\', '/', $savePath));
+        }
+        $files = is_array($t['files'] ?? null) ? $t['files'] : [];
+        foreach ($files as $f) {
+            if (!is_array($f)) {
+                continue;
+            }
+            $path = (string)($f['path'] ?? '');
+            if (preg_match('/\.(?:mp4|mkv|m4v|mov|avi|webm)$/i', $path) === 1) {
+                $base = basename(str_replace('\\', '/', $path));
+                $raw[] = $base;
+                $raw[] = (string)preg_replace('/\.[^.]+$/', '', $base);
+            }
+        }
+        $keys = [];
+        foreach ($raw as $cand) {
+            $norm = self::normalizeMatchKey($cand);
+            if ($norm !== '' && strlen($norm) >= 4) {
+                $keys[$norm] = true;
+            }
+        }
+        return array_keys($keys);
+    }
+
+    /**
+     * @param list<string> $torrentKeys
+     * @param list<string> $candidates
+     */
+    private static function matchesAnyKey(array $torrentKeys, array $candidates): bool
+    {
+        if (empty($torrentKeys)) {
+            return false;
+        }
+        foreach ($candidates as $cand) {
+            $base = basename(str_replace('\\', '/', $cand));
+            $stem = (string)preg_replace('/\.[^.]+$/', '', $base);
+            foreach ([$cand, $base, $stem] as $variant) {
+                $norm = self::normalizeMatchKey($variant);
+                if ($norm === '' || strlen($norm) < 4) {
+                    continue;
+                }
+                foreach ($torrentKeys as $tk) {
+                    if ($tk === $norm || str_contains($tk, $norm) || str_contains($norm, $tk)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static function normalizeMatchKey(string $raw): string
+    {
+        $clean = MediaNameCleaner::cleanTorrentName($raw)['display'];
+        $s = strtolower($clean !== '' ? $clean : $raw);
+        return (string)preg_replace('/[^a-z0-9]+/', '', $s);
     }
 
     /** @return array{online: bool, error: ?string, ipfilter: array<string, mixed>} */
@@ -427,6 +785,29 @@ final class TorrentsService
             $patch['upload_limit_bps'] = max(0, (int)$input['upload_limit_bps']);
         }
         return $this->client()->updateTorrentOptions($hash, $patch);
+    }
+
+    /**
+     * Updates per-file download priorities (`0` = skip, `1` = normal, `6` = high) for a torrent.
+     *
+     * @param array<int|string, mixed> $priorities
+     * @return array<string, mixed>
+     */
+    public function updateTorrentFiles(string $hash, array $priorities): array
+    {
+        $hash = self::validateInfoHash($hash);
+        if (empty($priorities)) {
+            throw new InvalidArgumentException('Provide at least one file priority entry.');
+        }
+        $normalized = [];
+        foreach ($priorities as $idx => $rawPrio) {
+            if (!is_numeric($idx) || (int)$idx < 0) {
+                throw new InvalidArgumentException('File index must be a non-negative integer.');
+            }
+            $p = (int)$rawPrio;
+            $normalized[(int)$idx] = $p <= 0 ? 0 : ($p >= 6 ? 6 : 1);
+        }
+        return $this->client()->setFilePriorities($hash, $normalized);
     }
 
     /** @return array<string, mixed> */

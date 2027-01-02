@@ -65,7 +65,7 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
 ]) ?>
 
 <div class="mx-auto max-w-4xl px-4 pb-10 sm:px-6 space-y-6" id="dinkybt-settings-root" data-csrf="<?= e($csrfToken) ?>">
-    <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
+    <div class="flex items-center gap-2 border-b border-border-subtle pb-3">
         <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('network', ['size' => 'sm'])]) ?>
         <?= Button::render('IPFilter & Bans', ['href' => '/torrents/ipfilter', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('shield', ['size' => 'sm'])]) ?>
         <?= Button::render('Settings', ['href' => '/torrents/settings', 'variant' => 'tonal', 'size' => 'sm', 'icon' => Icon::render('settings', ['size' => 'sm'])]) ?>
@@ -83,12 +83,12 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
         'title' => 'ProtonVPN WireGuard Tunnel (wg-torrent)',
         'header_extra' => $vpnBadge,
         'content' => '<div class="space-y-4">'
-            . '<p class="text-xs text-[var(--text-secondary)]">Generate a Linux WireGuard config on ProtonVPN Plus for a P2P server with <strong>NAT-PMP (Port Forwarding)</strong> and <strong>NetShield (Malware, Ads &amp; Trackers)</strong> enabled. Paste or upload it here; the private key is stored mode <code>0600 root:root</code> inside <code>/etc/dinkybt/wg-torrent.conf</code> and never displayed again.</p>'
-            . '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3">'
-            . '<div><dt class="text-xs text-[var(--text-secondary)]">Endpoint</dt><dd id="set-vpn-endpoint" class="font-mono text-[var(--text-primary)]">' . e((string)$vpn['endpoint']) . '</dd></div>'
-            . '<div><dt class="text-xs text-[var(--text-secondary)]">Tunnel IP</dt><dd id="set-vpn-address" class="font-mono text-[var(--text-primary)]">' . e((string)$vpn['address']) . '</dd></div>'
-            . '<div><dt class="text-xs text-[var(--text-secondary)]">Isolated Tunnel DNS</dt><dd id="set-vpn-dns" class="font-mono text-[var(--text-primary)]">' . e((string)$vpn['dns']) . '</dd></div>'
-            . '<div><dt class="text-xs text-[var(--text-secondary)]">Last Handshake / Daemon</dt><dd id="set-vpn-handshake" class="font-mono text-[var(--text-primary)]">' . e((string)$vpn['handshake_daemon']) . '</dd></div>'
+            . '<p class="text-xs text-text-secondary">Generate a Linux WireGuard config on ProtonVPN Plus for a P2P server with <strong>NAT-PMP (Port Forwarding)</strong> and <strong>NetShield (Malware, Ads &amp; Trackers)</strong> enabled. Paste or upload it here; the private key is stored mode <code>0600 root:root</code> inside <code>/etc/dinkybt/wg-torrent.conf</code> and never displayed again.</p>'
+            . '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm rounded-xl border border-border-subtle bg-surface-sunken p-3">'
+            . '<div><dt class="text-xs text-text-secondary">Endpoint</dt><dd id="set-vpn-endpoint" class="font-mono text-text-primary">' . e((string)$vpn['endpoint']) . '</dd></div>'
+            . '<div><dt class="text-xs text-text-secondary">Tunnel IP</dt><dd id="set-vpn-address" class="font-mono text-text-primary">' . e((string)$vpn['address']) . '</dd></div>'
+            . '<div><dt class="text-xs text-text-secondary">Isolated Tunnel DNS</dt><dd id="set-vpn-dns" class="font-mono text-text-primary">' . e((string)$vpn['dns']) . '</dd></div>'
+            . '<div><dt class="text-xs text-text-secondary">Last Handshake / Daemon</dt><dd id="set-vpn-handshake" class="font-mono text-text-primary">' . e((string)$vpn['handshake_daemon']) . '</dd></div>'
             . '</dl>'
             . '<form id="dinkybt-vpn-form" class="space-y-4">'
             . Textarea::render('wg_config', [
@@ -102,7 +102,7 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
             ])
             . '<div class="flex items-center gap-3">'
             . Button::render('Apply & Restart Tunnel', ['type' => 'submit', 'variant' => 'primary', 'icon' => Icon::render('shield', ['size' => 'sm'])])
-            . '<span id="dinkybt-vpn-status-msg" class="text-xs text-[var(--text-secondary)]"></span>'
+            . '<span id="dinkybt-vpn-status-msg" class="text-xs text-text-secondary"></span>'
             . '</div>'
             . '</form>'
             . '</div>',
@@ -142,6 +142,28 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
                 'min' => '2',
                 'max' => '60',
             ])
+            . '<div class="border-t border-border-subtle pt-4 space-y-4">'
+            . '<p class="text-xs font-semibold uppercase tracking-wider text-text-secondary">Media Library Staging Integration (optional)</p>'
+            . Input::render('media_ingest_url', [
+                'label' => 'Media Ingest / Converter LAN URL (optional)',
+                'placeholder' => 'http://10.0.0.2:8090',
+                'value' => (string)($settings['media_ingest_url'] ?? ''),
+            ])
+            . Input::render('media_ingest_token', [
+                'id' => 'dinkybt-ingest-token',
+                'type' => 'password',
+                'label' => 'Media Ingest Bearer Token',
+                'placeholder' => !empty($settings['media_ingest_token_configured']) && $settings['media_ingest_token_configured'] === '1'
+                    ? 'Configured (leave blank to keep existing token)'
+                    : 'Optional Bearer token for staging status endpoint',
+                'value' => '',
+            ])
+            . Input::render('media_ingest_label', [
+                'label' => 'Target Media Library Label',
+                'placeholder' => 'Flix',
+                'value' => (string)($settings['media_ingest_label'] ?? 'Flix'),
+            ])
+            . '</div>'
             . '<div class="pt-2">' . Button::render('Save Settings', ['type' => 'submit', 'variant' => 'primary']) . '</div>'
             . '</form>',
     ]) ?>
@@ -151,7 +173,7 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
             'title' => 'Sharing Rule & Malware Threat Intelligence',
             'header_extra' => $secBadge,
             'content' => '<form id="dinkybt-security-form" class="space-y-4">'
-                . '<p class="text-xs text-[var(--text-secondary)]">dinkybt never strips or deletes files from your torrents. Known malware/C2 peer IPs are blocked at the network layer, deceptive file disguises trigger warnings, and completed executables/archives are automatically checked by SHA-256 hash only (zero file uploads) over the VPN tunnel.</p>'
+                . '<p class="text-xs text-text-secondary">dinkybt never strips or deletes files from your torrents. Known malware/C2 peer IPs are blocked at the network layer, deceptive file disguises trigger warnings, and completed executables/archives are automatically checked by SHA-256 hash only (zero file uploads) over the VPN tunnel.</p>'
                 . SwitchControl::render('stop_seeding_on_complete', [
                     'label' => 'Stop seeding automatically on completion',
                     'description' => 'Immediately pauses each torrent, disconnects all peers, and sends a Stopped event to trackers the moment a download reaches 100%.',
@@ -182,7 +204,7 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
                     'class' => $mbConfigured ? '' : 'hidden',
                     'attributes' => ['id' => 'dinkybt-clear-mb-key'],
                 ])
-                . '<span id="dinkybt-sec-status-msg" class="text-xs text-[var(--text-secondary)]"></span>'
+                . '<span id="dinkybt-sec-status-msg" class="text-xs text-text-secondary"></span>'
                 . '</div>'
                 . '</form>',
         ]) ?>
@@ -190,12 +212,12 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
         <?= Card::render([
             'title' => 'Live VPN & NAT-PMP Diagnostics',
             'content' => '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">Peer ID</dt><dd id="set-diag-peer-id" class="font-mono text-[var(--text-primary)]">' . e((string)$diag['peer_id']) . '</dd></div>'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">Bound Interface</dt><dd id="set-diag-iface" class="font-mono text-[var(--text-primary)]">' . e((string)$diag['bind_interface']) . '</dd></div>'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">Listen Port</dt><dd id="set-diag-port" class="font-mono text-[var(--text-primary)]">' . e((string)$diag['listen_port']) . '</dd></div>'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP External IP</dt><dd id="set-diag-nat-ip" class="font-mono text-[var(--text-primary)]">' . e((string)$diag['natpmp_ip']) . '</dd></div>'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP TCP / UDP Port</dt><dd id="set-diag-nat-ports" class="font-mono text-[var(--text-primary)]">' . e((string)$diag['natpmp_ports']) . '</dd></div>'
-                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP Error</dt><dd id="set-diag-nat-err" class="text-[var(--text-primary)]">' . e((string)$diag['natpmp_error']) . '</dd></div>'
+                . '<div><dt class="text-xs text-text-secondary">Peer ID</dt><dd id="set-diag-peer-id" class="font-mono text-text-primary">' . e((string)$diag['peer_id']) . '</dd></div>'
+                . '<div><dt class="text-xs text-text-secondary">Bound Interface</dt><dd id="set-diag-iface" class="font-mono text-text-primary">' . e((string)$diag['bind_interface']) . '</dd></div>'
+                . '<div><dt class="text-xs text-text-secondary">Listen Port</dt><dd id="set-diag-port" class="font-mono text-text-primary">' . e((string)$diag['listen_port']) . '</dd></div>'
+                . '<div><dt class="text-xs text-text-secondary">NAT-PMP External IP</dt><dd id="set-diag-nat-ip" class="font-mono text-text-primary">' . e((string)$diag['natpmp_ip']) . '</dd></div>'
+                . '<div><dt class="text-xs text-text-secondary">NAT-PMP TCP / UDP Port</dt><dd id="set-diag-nat-ports" class="font-mono text-text-primary">' . e((string)$diag['natpmp_ports']) . '</dd></div>'
+                . '<div><dt class="text-xs text-text-secondary">NAT-PMP Error</dt><dd id="set-diag-nat-err" class="text-text-primary">' . e((string)$diag['natpmp_error']) . '</dd></div>'
                 . '</dl>',
         ]) ?>
     </div>
@@ -310,6 +332,13 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
             tokenInput.placeholder = cfg.daemon_token_configured === '1'
                 ? 'Configured (leave blank to keep existing token)'
                 : 'Paste shared token from /etc/dinkybt/bridge.token';
+        }
+        const ingestTokenInput = document.getElementById('dinkybt-ingest-token');
+        if (ingestTokenInput) {
+            ingestTokenInput.value = '';
+            ingestTokenInput.placeholder = cfg.media_ingest_token_configured === '1'
+                ? 'Configured (leave blank to keep existing token)'
+                : 'Optional Bearer token for staging status endpoint';
         }
     }
 
@@ -440,6 +469,9 @@ $secBadge = Chip::render((string)$sec['badge_label'], [
                         socket_path: fd.get('socket_path'),
                         daemon_url: fd.get('daemon_url'),
                         daemon_token: fd.get('daemon_token'),
+                        media_ingest_url: fd.get('media_ingest_url'),
+                        media_ingest_token: fd.get('media_ingest_token'),
+                        media_ingest_label: fd.get('media_ingest_label'),
                         default_category: fd.get('default_category'),
                         auto_refresh_secs: Number(fd.get('auto_refresh_secs') || 5)
                     })

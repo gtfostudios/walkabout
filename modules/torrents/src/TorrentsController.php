@@ -208,6 +208,17 @@ final class TorrentsController extends Controller
         $this->runJsonAction(fn () => ['ok' => true, 'torrent' => $this->service->updateTorrentOptions($hash, $body)]);
     }
 
+    public function updateTorrentFiles(array|string $params = []): void
+    {
+        if (!$this->requirePrivilege(['torrents_manage', 'torrents_admin'], true) || !$this->requireCsrf()) {
+            return;
+        }
+        $hash = $this->extractRouteParam($params, 'hash');
+        $body = $this->readBody();
+        $priorities = is_array($body['priorities'] ?? null) ? $body['priorities'] : [];
+        $this->runJsonAction(fn () => ['ok' => true, 'torrent' => $this->service->updateTorrentFiles($hash, $priorities)]);
+    }
+
     public function trustTorrent(array|string $params = []): void
     {
         if (!$this->requirePrivilege(['torrents_manage', 'torrents_admin'], true) || !$this->requireCsrf()) {

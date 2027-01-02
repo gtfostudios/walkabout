@@ -44,6 +44,7 @@ final class TorrentsPresenter
         $error = is_string($state['error'] ?? null) ? $state['error'] : null;
         $summary = is_array($state['summary'] ?? null) ? $state['summary'] : [];
         $torrents = is_array($state['torrents'] ?? null) ? $state['torrents'] : [];
+        $processedEvents = is_array($state['processed_events'] ?? null) ? array_values($state['processed_events']) : [];
 
         $downRate = (int)($summary['global_download_rate_bps'] ?? 0);
         $upRate = (int)($summary['global_upload_rate_bps'] ?? 0);
@@ -69,6 +70,8 @@ final class TorrentsPresenter
         $refreshSecs = max(2, min(60, (int)($settings['auto_refresh_secs'] ?? 5)));
 
         $preparedTorrents = [];
+        $counts = ['all' => 0, 'downloading' => 0, 'paused' => 0, 'seeding' => 0];
+
         foreach ($torrents as $t) {
             if (!is_array($t)) {
                 continue;
@@ -94,6 +97,10 @@ final class TorrentsPresenter
             $isSeq = !empty($t['sequential']);
             $isPrivate = !empty($t['private']);
             $category = (string)($t['category'] ?? '');
+            $addedAt = (int)($t['added_at_unix'] ?? 0);
+            $completedAt = isset($t['completed_at_unix']) && $t['completed_at_unix'] !== null ? (int)$t['completed_at_unix'] : null;
+            $isCompleted = ($completedAt !== null && $completedAt > 0) || ($hasMeta && $progressPct >= 99.95);
+            $staging = is_array($t['staging'] ?? null) ? $t['staging'] : null;
             $threat = is_array($t['threat'] ?? null) ? $t['threat'] : [];
             $threatLevel = strtolower((string)($threat['level'] ?? 'none'));
             $threatDismissed = !empty($threat['dismissed']);
@@ -102,12 +109,18 @@ final class TorrentsPresenter
             $hashScanStatus = strtolower((string)($threat['hash_scan_status'] ?? 'idle'));
             $hashFilesChecked = (int)($threat['hash_files_checked'] ?? 0);
             $showThreatWarning = !$threatDismissed && in_array($threatLevel, ['low', 'medium', 'high'], true);
+
             $filterBucket = match ($stateLower) {
                 'downloading', 'metadata', 'checking', 'moving' => 'downloading',
                 'seeding' => 'seeding',
                 'paused' => 'paused',
                 default => 'all',
             };
+            $counts['all']++;
+            if (isset($counts[$filterBucket])) {
+                $counts[$filterBucket]++;
+            }
+
             $stateVariant = match ($stateLower) {
                 'seeding' => 'success',
                 'downloading', 'metadata', 'checking' => 'info',
@@ -117,18 +130,41 @@ final class TorrentsPresenter
             };
 
             $cleanFiles = [];
-            foreach ($rawFiles as $rf) {
+            $selectedCount = 0;
+            $wantedSum = 0;
+            foreach ($rawFiles as $idx => $rf) {
+                $fileIdx = array_key_exists('index', $rf) ? (int)$rf['index'] : $idx;
                 $origPath = (string)($rf['path'] ?? '');
                 $flen = (int)($rf['length'] ?? 0);
                 $fprog = round(((float)($rf['progress'] ?? 0.0)) * 100.0, 1);
+                $prio = array_key_exists('priority', $rf) ? (int)$rf['priority'] : 1;
+                $wanted = $prio > 0;
+                if ($wanted) {
+                    $selectedCount++;
+                    $wantedSum += $flen;
+                }
                 $displayFile = MediaNameCleaner::cleanMediaFilename($origPath, $cleaned['cleaned'] ? $cleaned['display'] : null);
                 $cleanFiles[] = [
+                    'index' => $fileIdx,
                     'display' => $displayFile !== '' ? $displayFile : $origPath,
                     'path' => $origPath,
                     'length' => $flen,
                     'size_label' => self::formatBytes($flen),
                     'progress' => $fprog,
+                    'priority' => $prio,
+                    'wanted' => $wanted,
                 ];
+            }
+            $wantedSize = array_key_exists('wanted_size', $t) ? (int)$t['wanted_size'] : ($wantedSum > 0 ? $wantedSum : $sizeBytes);
+
+            // Sort bucket: 0 = actively downloading/checking/metadata, 1 = paused incomplete, 2 = completed/seeding, 3 = staging for media library
+            $sortBucket = 1;
+            if ($staging !== null) {
+                $sortBucket = 3;
+            } elseif ($isCompleted || $stateLower === 'seeding') {
+                $sortBucket = 2;
+            } elseif (in_array($stateLower, ['downloading', 'metadata', 'checking', 'moving'], true)) {
+                $sortBucket = 0;
             }
 
             $preparedTorrents[] = [
@@ -141,11 +177,17 @@ final class TorrentsPresenter
                 'state_lower' => $stateLower,
                 'state_variant' => $stateVariant,
                 'filter_bucket' => $filterBucket,
+                'sort_bucket' => $sortBucket,
+                'is_completed' => $isCompleted,
+                'staging' => $staging,
                 'progress' => $progressPct,
                 'size_bytes' => $sizeBytes,
                 'size_label' => self::formatBytes($sizeBytes),
+                'wanted_size' => $wantedSize,
+                'wanted_size_label' => self::formatBytes($wantedSize),
                 'pieces_total' => $piecesTotal,
                 'file_count' => $fileCount,
+                'selected_file_count' => $selectedCount,
                 'files' => $cleanFiles,
                 'has_metadata' => $hasMeta,
                 'down_bps' => $tDown,
@@ -158,6 +200,8 @@ final class TorrentsPresenter
                 'sequential' => $isSeq,
                 'private' => $isPrivate,
                 'category' => $category,
+                'added_at_unix' => $addedAt,
+                'completed_at_unix' => $completedAt,
                 'threat_level' => $threatLevel,
                 'show_threat' => $showThreatWarning,
                 'threat_reasons' => $threatReasons,
@@ -167,10 +211,35 @@ final class TorrentsPresenter
             ];
         }
 
+        // Active downloads at top, paused incomplete in middle, completed & staging at bottom.
+        usort($preparedTorrents, static function (array $a, array $b): int {
+            $cmp = $a['sort_bucket'] <=> $b['sort_bucket'];
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+            if ($a['sort_bucket'] === 0) {
+                $rateCmp = $b['down_bps'] <=> $a['down_bps'];
+                if ($rateCmp !== 0) {
+                    return $rateCmp;
+                }
+                $progCmp = $b['progress'] <=> $a['progress'];
+                if ($progCmp !== 0) {
+                    return $progCmp;
+                }
+            }
+            $timeCmp = $b['added_at_unix'] <=> $a['added_at_unix'];
+            if ($timeCmp !== 0) {
+                return $timeCmp;
+            }
+            return strcmp((string)$a['display_name'], (string)$b['display_name']);
+        });
+
         return [
             'online' => $online,
             'error' => $error,
             'refresh_secs' => $refreshSecs,
+            'counts' => $counts,
+            'processed_events' => $processedEvents,
             'summary' => [
                 'down_rate_bps' => $downRate,
                 'down_rate_label' => self::formatRate($downRate),

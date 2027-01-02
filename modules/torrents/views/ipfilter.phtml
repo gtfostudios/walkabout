@@ -77,7 +77,7 @@ $headerActions = count($headerButtons) > 1
 ]) ?>
 
 <div class="mx-auto max-w-7xl px-4 pb-10 sm:px-6 space-y-6" id="dinkybt-ipfilter-root" data-csrf="<?= e($csrfToken) ?>">
-    <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
+    <div class="flex items-center gap-2 border-b border-border-subtle pb-3">
         <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('network', ['size' => 'sm'])]) ?>
         <?= Button::render('IPFilter & Bans', ['href' => '/torrents/ipfilter', 'variant' => 'tonal', 'size' => 'sm', 'icon' => Icon::render('shield', ['size' => 'sm'])]) ?>
         <?= Button::render('Settings', ['href' => '/torrents/settings', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('settings', ['size' => 'sm'])]) ?>
@@ -101,7 +101,7 @@ $headerActions = count($headerButtons) > 1
     <!-- Curated & Custom Blocklist Feeds -->
     <section class="space-y-3">
         <div class="flex items-center justify-between">
-            <h2 class="text-base font-semibold text-[var(--text-primary)]">Blocklist Feeds</h2>
+            <h2 class="text-base font-semibold text-text-primary">Blocklist Feeds</h2>
             <?= Button::render('Refresh Lists Now', [
                 'variant' => 'tonal',
                 'size' => 'sm',
@@ -110,7 +110,7 @@ $headerActions = count($headerButtons) > 1
             ]) ?>
         </div>
 
-        <div id="dinkybt-feeds-list" class="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+        <div id="dinkybt-feeds-list" class="divide-y divide-border-subtle border-y border-border-subtle">
             <?php foreach ($feeds as $feed): ?>
                 <?php
                 $fid = (string)$feed['id'];
@@ -125,7 +125,7 @@ $headerActions = count($headerButtons) > 1
                 <div class="py-3.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <div class="min-w-0 space-y-1">
                         <div class="flex flex-wrap items-center gap-2">
-                            <span class="font-medium text-[var(--text-primary)]"><?= e($fname) ?></span>
+                            <span class="font-medium text-text-primary"><?= e($fname) ?></span>
                             <?= Chip::render($fenabled ? 'Enabled' : 'Disabled', ['variant' => $fenabled ? 'success' : 'neutral', 'size' => 'sm']) ?>
                             <?php if ($fpreset): ?>
                                 <?= Chip::render('Curated Preset', ['variant' => 'info', 'size' => 'sm']) ?>
@@ -134,12 +134,12 @@ $headerActions = count($headerButtons) > 1
                                 <?= Chip::render((string)$feed['rules_label'], ['variant' => 'neutral', 'size' => 'sm']) ?>
                             <?php endif; ?>
                         </div>
-                        <p class="text-xs text-[var(--text-secondary)] truncate"><?= e($furl) ?></p>
+                        <p class="text-xs text-text-secondary truncate"><?= e($furl) ?></p>
                         <?php if ($fwarn !== ''): ?>
-                            <p class="text-xs text-[var(--status-warning)]"><?= e($fwarn) ?></p>
+                            <p class="text-xs text-status-warning"><?= e($fwarn) ?></p>
                         <?php endif; ?>
                         <?php if ($ferr !== ''): ?>
-                            <p class="text-xs text-[var(--status-danger)]">Last error: <?= e($ferr) ?></p>
+                            <p class="text-xs text-status-danger">Last error: <?= e($ferr) ?></p>
                         <?php endif; ?>
                     </div>
                     <div class="flex items-center gap-2 shrink-0">
@@ -201,7 +201,7 @@ $headerActions = count($headerButtons) > 1
     <!-- Active Behavioral & Manual Bans -->
     <section class="space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-base font-semibold text-[var(--text-primary)]">Active Behavioral & Manual Peer Bans</h2>
+            <h2 class="text-base font-semibold text-text-primary">Active Behavioral & Manual Peer Bans</h2>
         </div>
 
         <?= Card::render([
@@ -222,15 +222,15 @@ $headerActions = count($headerButtons) > 1
             ]) ?>
         </div>
 
-        <div id="dinkybt-bans-list" class="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]<?= empty($bans) ? ' hidden' : '' ?>">
+        <div id="dinkybt-bans-list" class="divide-y divide-border-subtle border-y border-border-subtle<?= empty($bans) ? ' hidden' : '' ?>">
             <?php foreach ($bans as $ban): ?>
                 <div class="py-3 flex items-center justify-between gap-3">
                     <div class="min-w-0">
                         <div class="flex items-center gap-2">
-                            <code class="text-sm text-[var(--text-primary)]"><?= e((string)$ban['ip_or_cidr']) ?></code>
+                            <code class="text-sm text-text-primary"><?= e((string)$ban['ip_or_cidr']) ?></code>
                             <?= Chip::render((string)$ban['rule_name'], ['variant' => 'error', 'size' => 'sm']) ?>
                         </div>
-                        <p class="text-xs text-[var(--text-secondary)] mt-0.5"><?= e((string)$ban['reason']) ?></p>
+                        <p class="text-xs text-text-secondary mt-0.5"><?= e((string)$ban['reason']) ?></p>
                     </div>
                     <?= Button::render('Unban', [
                         'variant' => 'ghost',
@@ -244,7 +244,7 @@ $headerActions = count($headerButtons) > 1
 </div>
 
 <?php
-$delFeedBody = '<p class="text-sm text-[var(--text-secondary)]">Remove custom blocklist feed <strong id="dinkybt-del-feed-name" class="text-[var(--text-primary)]">this feed</strong> and rebuild IPFilter tables?</p>';
+$delFeedBody = '<p class="text-sm text-text-secondary">Remove custom blocklist feed <strong id="dinkybt-del-feed-name" class="text-text-primary">this feed</strong> and rebuild IPFilter tables?</p>';
 $delFeedFooter = Button::render('Cancel', [
         'type' => 'button',
         'variant' => 'ghost',
@@ -405,7 +405,7 @@ $delFeedFooter = Button::render('Cancel', [
                 const top = document.createElement('div');
                 top.className = 'flex flex-wrap items-center gap-2';
                 const nameEl = document.createElement('span');
-                nameEl.className = 'font-medium text-[var(--text-primary)]';
+                nameEl.className = 'font-medium text-text-primary';
                 nameEl.textContent = feed.name || feed.id || '';
                 top.appendChild(nameEl);
                 top.appendChild(makeChip(feed.enabled ? 'Enabled' : 'Disabled', feed.enabled ? 'success' : 'neutral'));
@@ -414,19 +414,19 @@ $delFeedFooter = Button::render('Cancel', [
                 info.appendChild(top);
 
                 const urlEl = document.createElement('p');
-                urlEl.className = 'text-xs text-[var(--text-secondary)] truncate';
+                urlEl.className = 'text-xs text-text-secondary truncate';
                 urlEl.textContent = feed.url || '';
                 info.appendChild(urlEl);
 
                 if (feed.warning) {
                     const warnEl = document.createElement('p');
-                    warnEl.className = 'text-xs text-[var(--status-warning)]';
+                    warnEl.className = 'text-xs text-status-warning';
                     warnEl.textContent = feed.warning;
                     info.appendChild(warnEl);
                 }
                 if (feed.last_error) {
                     const errEl = document.createElement('p');
-                    errEl.className = 'text-xs text-[var(--status-danger)]';
+                    errEl.className = 'text-xs text-status-danger';
                     errEl.textContent = 'Last error: ' + feed.last_error;
                     info.appendChild(errEl);
                 }
@@ -476,13 +476,13 @@ $delFeedFooter = Button::render('Cancel', [
                 const head = document.createElement('div');
                 head.className = 'flex items-center gap-2';
                 const code = document.createElement('code');
-                code.className = 'text-sm text-[var(--text-primary)]';
+                code.className = 'text-sm text-text-primary';
                 code.textContent = ban.ip_or_cidr || '';
                 head.appendChild(code);
                 head.appendChild(makeChip(ban.rule_name || 'manual', 'error'));
                 left.appendChild(head);
                 const reasonEl = document.createElement('p');
-                reasonEl.className = 'text-xs text-[var(--text-secondary)] mt-0.5';
+                reasonEl.className = 'text-xs text-text-secondary mt-0.5';
                 reasonEl.textContent = ban.reason || '';
                 left.appendChild(reasonEl);
 

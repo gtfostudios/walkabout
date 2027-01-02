@@ -371,6 +371,86 @@ $paramController->removeTorrent(['hash' => $hash40]);
 assertSame(200, $lastStatus, 'removeTorrent accepts Router $params array');
 assertSame('/v1/torrents/' . $hash40 . '/remove', $calls[count($calls) - 1][1], 'removeTorrent calls daemon endpoint');
 
+$feedBody = ['priorities' => ['0' => 1, '2' => 0]];
+$paramController->updateTorrentFiles(['hash' => $hash40]);
+assertSame(200, $lastStatus, 'updateTorrentFiles accepts Router $params array');
+assertSame('/v1/torrents/' . $hash40 . '/files', $calls[count($calls) - 1][1], 'updateTorrentFiles calls daemon /files endpoint');
+
+// Flix staging lifecycle: active conversion shows status; confirmed ingested+converted auto-removes and emits processed_events
+$removedHashes = [];
+$stagingClient = new DinkyBtClient('/run/dinkybt/control.sock', '', 5, function (string $method, string $path, ?array $payload) use (&$removedHashes): array {
+    if ($method === 'GET' && $path === '/v1/summary') {
+        return ['status' => 200, 'body' => ['bind_interface' => 'wg-torrent', 'torrents_total' => 2]];
+    }
+    if ($method === 'GET' && $path === '/v1/torrents') {
+        return [
+            'status' => 200,
+            'body' => [
+                'torrents' => [
+                    [
+                        'info_hash' => str_repeat('c', 40),
+                        'name' => 'Hadestown The Musical (2026) [1080p] [WEBRip] [YTS.GG]',
+                        'state' => 'Paused',
+                        'progress' => 1.0,
+                        'completed_at_unix' => 1700000100,
+                        'files' => [['index' => 0, 'path' => 'Hadestown.mp4', 'length' => 1000000, 'progress' => 1.0, 'priority' => 1]],
+                    ],
+                    [
+                        'info_hash' => str_repeat('d', 40),
+                        'name' => 'Onwards And Sideways (2026) [1080p] [YTS.GG]',
+                        'state' => 'Paused',
+                        'progress' => 1.0,
+                        'completed_at_unix' => 1700000200,
+                        'files' => [['index' => 0, 'path' => 'Onwards.mp4', 'length' => 2000000, 'progress' => 1.0, 'priority' => 1]],
+                    ],
+                ],
+            ],
+        ];
+    }
+    if ($method === 'POST' && str_ends_with($path, '/remove')) {
+        $removedHashes[] = [$path, $payload['delete_files'] ?? null];
+        return ['status' => 200, 'body' => ['ok' => true]];
+    }
+    return ['status' => 200, 'body' => ['ok' => true]];
+});
+$stagingSvc = new TorrentsService($repo, $stagingClient, null, static fn (): array => [
+    'enabled' => true,
+    'running' => false,
+    'pending' => [],
+    'recent' => [
+        ['title' => 'Hadestown The Musical (2026)', 'source_dir' => 'Hadestown The Musical (2026)', 'source_name' => 'Hadestown.mp4', 'library' => 'musicals', 'rel_path' => 'Musicals/Hadestown The Musical (2026).mp4', 'conversion_queued' => false, 'status' => 'ingested'],
+    ],
+    'converting_active' => [
+        'title' => 'Onwards And Sideways (2026)',
+        'rel_path' => 'Movies/Onwards And Sideways (2026).mp4',
+        'progress_pct' => 42.4,
+    ],
+    'converting_queued' => [],
+    'converting_recent' => [],
+]);
+$stagedDash = $stagingSvc->dashboardState();
+assertSame(1, count($stagedDash['processed_events']), 'ingested torrent emits processed_events');
+assertSame('Hadestown The Musical (2026)', $stagedDash['processed_events'][0]['name'], 'processed event uses cleaned display name');
+assertSame(1, count($removedHashes), 'ingested torrent auto-removed from dinkybt');
+assertSame(false, $removedHashes[0][1], 'auto-remove preserves files (delete_files=false)');
+assertSame(1, count($stagedDash['torrents']), 'converting torrent remains visible while converting');
+assertSame('Converting for Flix (42%)', $stagedDash['torrents'][0]['staging']['label'] ?? null, 'converting torrent displays live Flix progress');
+
+// Sorting: active downloading at top, paused incomplete middle, completed/staging at bottom
+$presentedSorted = \WalkaboutExt\Torrents\TorrentsPresenter::presentDashboard([
+    'online' => true,
+    'error' => null,
+    'summary' => [],
+    'torrents' => [
+        ['info_hash' => str_repeat('1', 40), 'name' => 'Done Movie (2026)', 'state' => 'Paused', 'progress' => 1.0, 'completed_at_unix' => 100, 'has_metadata' => true],
+        ['info_hash' => str_repeat('2', 40), 'name' => 'Paused Movie (2026)', 'state' => 'Paused', 'progress' => 0.2, 'has_metadata' => true],
+        ['info_hash' => str_repeat('3', 40), 'name' => 'Active Movie (2026)', 'state' => 'Downloading', 'progress' => 0.5, 'download_rate_bps' => 500000, 'has_metadata' => true],
+    ],
+]);
+assertSame(str_repeat('3', 40), $presentedSorted['torrents'][0]['hash'], 'downloading torrent sorted first');
+assertSame(str_repeat('2', 40), $presentedSorted['torrents'][1]['hash'], 'paused incomplete torrent sorted middle');
+assertSame(str_repeat('1', 40), $presentedSorted['torrents'][2]['hash'], 'completed torrent sorted last');
+
 // AJAX JSON state endpoints (/torrents/api/state, /torrents/api/ipfilter, /torrents/api/settings)
 $paramController->apiState();
 assertSame(200, $lastStatus, 'apiState returns 200');
@@ -452,6 +532,7 @@ foreach ($viewFiles as $vf) {
     assertTrue(!str_contains($src, 'window.location.reload('), basename($vf) . ' performs full AJAX updates with zero page reloads');
     assertTrue(!str_contains($src, 'window.confirm('), basename($vf) . ' uses Walkabout Dialog instead of blocking window.confirm');
     assertTrue(preg_match('/(?<![a-zA-Z0-9_-])alert\s*\(/', $src) === 0, basename($vf) . ' uses showToast instead of blocking alert()');
+    assertTrue(!str_contains($src, 'var(--border-subtle)') && !str_contains($src, 'var(--text-secondary)'), basename($vf) . ' uses valid Walkabout semantic token classes instead of undefined var(--border-subtle)/var(--text-secondary)');
 }
 
 $renderView = static function (string $file, array $vars): string {
@@ -513,7 +594,10 @@ assertTrue(str_contains($indexHtml, 'id="dinkybt-quick-upload"') && str_contains
 assertTrue(str_contains($indexHtml, 'id="dinkybt-torrents-loading"') && str_contains($indexHtml, 'backdrop-blur-md'), 'index.phtml renders centered glass LoadingOverlay');
 assertTrue(str_contains($indexHtml, 'extractMagnetFromUrl'), 'index.phtml extracts info-hash from torrent download URLs on Ctrl+V');
 assertTrue(str_contains($indexHtml, 'id="dinkybt-inspector"') && str_contains($indexHtml, 'ui-list-segmented'), 'index.phtml renders Option 2 master-detail split workspace with M3E segmented list and inspector');
-assertTrue(str_contains($indexHtml, 'ubuntu.iso') && str_contains($indexHtml, 'Files (2)'), 'index.phtml renders torrent files list inside Inspector');
+assertTrue(str_contains($indexHtml, 'id="ins-close-btn"') && str_contains($indexHtml, 'id="dinkybt-right-dropzone"'), 'index.phtml renders dismissible Inspector with full-height dropzone');
+assertTrue(str_contains($indexHtml, 'data-role="play-btn"') && str_contains($indexHtml, 'data-role="pause-btn"'), 'index.phtml renders Play/Pause 2-button icon toggle');
+assertTrue(str_contains($indexHtml, 'placeholder="Search"') && !str_contains($indexHtml, 'Search queue...'), 'index.phtml SearchField placeholder says Search');
+assertTrue(str_contains($indexHtml, 'ev.detail.value'), 'index.phtml listens to SegmentedControl CustomEvent detail.value');
 assertTrue(str_contains($indexHtml, 'Enable Sequential Download') && str_contains($indexHtml, 'rarest-first'), 'index.phtml renders descriptive multi-line Sequential Download tooltip');
 assertTrue(str_contains($indexHtml, "document.addEventListener('paste'") && str_contains($indexHtml, 'paused: true'), 'index.phtml wires global Ctrl+V paste handler adding torrents paused');
 assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $indexHtml) === 0, 'index.phtml has no duplicate aria-label attributes');

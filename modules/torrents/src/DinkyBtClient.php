@@ -109,6 +109,21 @@ final class DinkyBtClient
         return $this->request('POST', '/v1/torrents/' . rawurlencode($hash) . '/options', $options);
     }
 
+    /**
+     * @param array<int, int> $priorities
+     * @return array<string, mixed>
+     */
+    public function setFilePriorities(string $hash, array $priorities): array
+    {
+        $map = [];
+        foreach ($priorities as $idx => $prio) {
+            $map[(string)(int)$idx] = (int)$prio;
+        }
+        return $this->request('POST', '/v1/torrents/' . rawurlencode($hash) . '/files', [
+            'priorities' => (object)$map,
+        ]);
+    }
+
     /** @return array<string, mixed> */
     public function trustTorrent(string $hash, bool $resume = false): array
     {
