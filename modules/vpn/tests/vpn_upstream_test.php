@@ -708,7 +708,8 @@ assertThrows(
 $presets = UpstreamProviderCatalog::SERVICE_PRESETS;
 $expectedPresetSlugs = [
     'bbc-iplayer', 'netflix', 'youtube', 'reddit', 'x-twitter', 'openai',
-    'claude', 'spotify', 'twitch', 'disney-plus', 'prime-video', 'privacy-check',
+    'claude', 'spotify', 'twitch', 'disney-plus', 'prime-video',
+    'au-free-tv', 'stan-au', 'kayo-binge-au', 'privacy-check',
 ];
 foreach ($expectedPresetSlugs as $presetSlug) {
     $preset = $presets[$presetSlug] ?? null;
@@ -720,6 +721,40 @@ foreach ($expectedPresetSlugs as $presetSlug) {
         assertTrue(is_array($preset['cidrs'] ?? null), "Preset '{$presetSlug}' has cidrs list");
     }
 }
+
+// Verify Full Public Internet exit preset (valid CIDRs, excludes LAN & VPN subnets)
+$fullExitPreset = $presets['all-public-internet'] ?? null;
+assertTrue(is_array($fullExitPreset), "SERVICE_PRESETS contains 'all-public-internet'");
+$fullExitCidrs = UpstreamProviderCatalog::parseCidrsList((array)($fullExitPreset['cidrs'] ?? []));
+assertTrue(count($fullExitCidrs) >= 50, 'all-public-internet contains full public IPv4/IPv6 CIDR set');
+$ipv4InCidr = static function (string $ip, string $cidr): bool {
+    if (str_contains($cidr, ':')) {
+        return false;
+    }
+    [$net, $prefix] = explode('/', $cidr, 2);
+    $ipLong = ip2long($ip);
+    $netLong = ip2long($net);
+    $mask = $prefix === '0' ? 0 : (~((1 << (32 - (int)$prefix)) - 1));
+    return ($ipLong & $mask) === ($netLong & $mask);
+};
+foreach (['192.168.86.5', '10.66.66.1', '10.66.67.2', '172.16.5.1', '127.0.0.1'] as $privateIp) {
+    $matchedPrivate = false;
+    foreach ($fullExitCidrs as $c) {
+        if ($ipv4InCidr($privateIp, $c)) {
+            $matchedPrivate = true;
+            break;
+        }
+    }
+    assertTrue(!$matchedPrivate, "all-public-internet excludes private/LAN IP {$privateIp}");
+}
+$matchedPublic = false;
+foreach ($fullExitCidrs as $c) {
+    if ($ipv4InCidr('1.1.1.1', $c)) {
+        $matchedPublic = true;
+        break;
+    }
+}
+assertTrue($matchedPublic, 'all-public-internet includes public IP 1.1.1.1');
 $privacyDomains = $presets['privacy-check']['domains'] ?? [];
 assertTrue(in_array('ipleak.net', $privacyDomains, true), 'privacy-check preset includes ipleak.net');
 assertTrue(in_array('ifconfig.me', $privacyDomains, true), 'privacy-check preset includes ifconfig.me');
