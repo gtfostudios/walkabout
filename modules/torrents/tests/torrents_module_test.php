@@ -456,6 +456,8 @@ $ipfilterHtml = $renderView($moduleRoot . '/views/ipfilter.phtml', [
 assertTrue(!str_contains($ipfilterHtml, 'ui-button-group-default'), 'ipfilter.phtml uses ui-button-group-sm');
 assertTrue(!str_contains($ipfilterHtml, '>list-filter<') && !str_contains($ipfilterHtml, '>ban<'), 'ipfilter.phtml Stat::strip renders SVG icons');
 assertTrue(str_contains($ipfilterHtml, 'IPFilter offline test error'), 'ipfilter.phtml offline Alert renders description');
+assertTrue(str_contains($ipfilterHtml, 'id="dinkybt-ipfilter-loading"') && str_contains($ipfilterHtml, 'backdrop-blur-md'), 'ipfilter.phtml renders centered glass LoadingOverlay');
+assertTrue(str_contains($ipfilterHtml, 'runWithOverlay'), 'ipfilter.phtml wires LoadingOverlay to feed toggle and refresh actions');
 assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $ipfilterHtml) === 0, 'ipfilter.phtml has no duplicate aria-label attributes');
 
 $settingsHtml = $renderView($moduleRoot . '/views/settings.phtml', [

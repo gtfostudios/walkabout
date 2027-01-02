@@ -11,6 +11,7 @@ use App\Core\Components\Chip;
 use App\Core\Components\EmptyState;
 use App\Core\Components\Icon;
 use App\Core\Components\Input;
+use App\Core\Components\LoadingOverlay;
 use App\Core\Components\ModuleHeader;
 use App\Core\Components\Stat;
 use App\Core\Components\SwitchControl;
@@ -150,6 +151,7 @@ $headerActions = count($headerButtons) > 1
                             'size' => 'sm',
                             'attributes' => [
                                 'data-feed-toggle' => $fid,
+                                'data-feed-name' => $fname,
                                 'data-next' => $fenabled ? '0' : '1',
                             ],
                         ]) ?>
@@ -247,11 +249,92 @@ $headerActions = count($headerButtons) > 1
     </section>
 </div>
 
+<?= LoadingOverlay::render([
+    'id' => 'dinkybt-ipfilter-loading',
+    'icon' => 'shield',
+    'title' => 'Updating Blocklists...',
+    'description' => 'Fetching and compiling IPFilter ranges in dinkybt...',
+    'statuses' => [
+        'Fetching blocklist feed...',
+        'Decompressing & parsing IP ranges...',
+        'Compiling IPFilter lookup table...',
+        'Applying rules to active peers...',
+    ],
+]) ?>
+
 <script nonce="<?= e(csp_nonce()) ?>">
 (function () {
     const root = document.getElementById('dinkybt-ipfilter-root');
     if (!root) return;
     const csrf = root.dataset.csrf || '';
+    const overlayEl = document.getElementById('dinkybt-ipfilter-loading');
+    const overlayCard = overlayEl ? overlayEl.querySelector('[data-loading-card]') : null;
+    const overlayTitle = overlayEl ? overlayEl.querySelector('.loading-title') : null;
+    const overlayDesc = overlayEl ? overlayEl.querySelector('.loading-desc') : null;
+    let statusTimer = null;
+    let busy = false;
+
+    function notifyError(message) {
+        if (typeof window.showToast === 'function') {
+            window.showToast(message, 'error');
+        } else {
+            alert(message);
+        }
+    }
+
+    function showLoading(title, description, statuses) {
+        if (!overlayEl) return;
+        if (statusTimer) {
+            clearInterval(statusTimer);
+            statusTimer = null;
+        }
+        if (overlayTitle) overlayTitle.textContent = title || 'Updating Blocklists...';
+        const steps = Array.isArray(statuses) && statuses.length > 0 ? statuses : null;
+        if (overlayDesc) {
+            overlayDesc.textContent = description || (steps ? steps[0] : 'Please wait a moment...');
+        }
+        if (steps && steps.length > 1 && overlayDesc) {
+            let idx = 0;
+            statusTimer = setInterval(() => {
+                idx = (idx + 1) % steps.length;
+                overlayDesc.textContent = steps[idx];
+            }, 2200);
+        }
+        overlayEl.classList.remove('opacity-0', 'pointer-events-none');
+        overlayEl.classList.add('opacity-100', 'pointer-events-auto');
+        if (overlayCard) {
+            overlayCard.classList.remove('scale-95');
+            overlayCard.classList.add('scale-100');
+        }
+    }
+
+    function hideLoading() {
+        if (statusTimer) {
+            clearInterval(statusTimer);
+            statusTimer = null;
+        }
+        if (!overlayEl) return;
+        overlayEl.classList.add('opacity-0', 'pointer-events-none');
+        overlayEl.classList.remove('opacity-100', 'pointer-events-auto');
+        if (overlayCard) {
+            overlayCard.classList.add('scale-95');
+            overlayCard.classList.remove('scale-100');
+        }
+    }
+
+    async function runWithOverlay(title, description, statuses, task) {
+        if (busy) return;
+        busy = true;
+        showLoading(title, description, statuses);
+        try {
+            await task();
+            window.location.reload();
+        } catch (err) {
+            busy = false;
+            hideLoading();
+            notifyError(err && err.message ? err.message : 'Request failed');
+        }
+    }
 
     async function postJson(url, payload) {
         const res = await fetch(url, {
@@ -270,68 +353,97 @@ $headerActions = count($headerButtons) > 1
         return data;
     }
 
-    const triggerRefresh = async () => {
-        try {
-            await postJson('/torrents/ipfilter/refresh', {});
-            window.location.reload();
-        } catch (err) {
-            alert(err.message);
-        }
+    const triggerRefresh = () => {
+        runWithOverlay(
+            'Refreshing Blocklists...',
+            'Downloading all enabled IPFilter feeds...',
+            [
+                'Downloading enabled IPFilter feeds...',
+                'Decompressing & parsing IP ranges...',
+                'Compiling IPFilter lookup table...',
+                'Applying updated rules to active peers...',
+            ],
+            () => postJson('/torrents/ipfilter/refresh', {})
+        );
     };
     const headerRefresh = document.getElementById('dinkybt-refresh-feeds');
     if (headerRefresh) headerRefresh.addEventListener('click', triggerRefresh);
     document.querySelectorAll('[data-ipf-refresh]').forEach((b) => b.addEventListener('click', triggerRefresh));
 
     document.querySelectorAll('[data-feed-toggle]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-            try {
-                await postJson('/torrents/ipfilter/feeds/' + encodeURIComponent(btn.dataset.feedToggle) + '/toggle', {
-                    enabled: btn.dataset.next === '1'
-                });
-                window.location.reload();
-            } catch (err) { alert(err.message); }
+        btn.addEventListener('click', () => {
+            const enabling = btn.dataset.next === '1';
+            const feedName = btn.dataset.feedName || 'blocklist';
+            runWithOverlay(
+                (enabling ? 'Enabling ' : 'Disabling ') + feedName + '...',
+                enabling
+                    ? 'Downloading and compiling blocklist ranges in dinkybt...'
+                    : 'Rebuilding IPFilter tables without this blocklist...',
+                enabling
+                    ? [
+                        'Downloading blocklist feed...',
+                        'Decompressing & parsing IP ranges...',
+                        'Compiling IPFilter lookup table...',
+                        'Applying rules to active peers...',
+                    ]
+                    : null,
+                () => postJson('/torrents/ipfilter/feeds/' + encodeURIComponent(btn.dataset.feedToggle) + '/toggle', {
+                    enabled: enabling
+                })
+            );
         });
     });
 
     document.querySelectorAll('[data-feed-delete]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
+        btn.addEventListener('click', () => {
             if (!window.confirm('Remove this custom blocklist feed?')) return;
-            try {
-                await postJson('/torrents/ipfilter/feeds/' + encodeURIComponent(btn.dataset.feedDelete) + '/delete', {});
-                window.location.reload();
-            } catch (err) { alert(err.message); }
+            runWithOverlay(
+                'Removing Blocklist Feed...',
+                'Rebuilding IPFilter tables in dinkybt...',
+                null,
+                () => postJson('/torrents/ipfilter/feeds/' + encodeURIComponent(btn.dataset.feedDelete) + '/delete', {})
+            );
         });
     });
 
     const addFeedForm = document.getElementById('dinkybt-add-feed-form');
     if (addFeedForm) {
-        addFeedForm.addEventListener('submit', async (ev) => {
+        addFeedForm.addEventListener('submit', (ev) => {
             ev.preventDefault();
             const fd = new FormData(addFeedForm);
-            try {
-                await postJson('/torrents/ipfilter/feeds', {
+            const name = String(fd.get('name') || 'custom feed');
+            runWithOverlay(
+                'Adding ' + name + '...',
+                'Saving feed and fetching IPFilter ranges...',
+                [
+                    'Saving feed configuration...',
+                    'Downloading blocklist feed...',
+                    'Compiling IPFilter lookup table...',
+                ],
+                () => postJson('/torrents/ipfilter/feeds', {
                     name: fd.get('name'),
                     url: fd.get('url'),
                     refresh_hours: Number(fd.get('refresh_hours') || 24),
                     enabled: true
-                });
-                window.location.reload();
-            } catch (err) { alert(err.message); }
+                })
+            );
         });
     }
 
     const settingsForm = document.getElementById('dinkybt-ipf-settings-form');
     if (settingsForm) {
-        settingsForm.addEventListener('submit', async (ev) => {
+        settingsForm.addEventListener('submit', (ev) => {
             ev.preventDefault();
             const fd = new FormData(settingsForm);
-            try {
-                await postJson('/torrents/ipfilter/settings', {
+            runWithOverlay(
+                'Saving Filter Policy...',
+                'Applying tracker and CIDR allowlist settings...',
+                null,
+                () => postJson('/torrents/ipfilter/settings', {
                     apply_to_trackers: fd.get('apply_to_trackers') !== null,
                     allowlist_cidrs: String(fd.get('allowlist_cidrs') || '')
-                });
-                window.location.reload();
-            } catch (err) { alert(err.message); }
+                })
+            );
         });
     }
 
@@ -347,7 +459,7 @@ $headerActions = count($headerButtons) > 1
                     duration_hours: Number(fd.get('duration_hours') || 168)
                 });
                 window.location.reload();
-            } catch (err) { alert(err.message); }
+            } catch (err) { notifyError(err && err.message ? err.message : 'Request failed'); }
         });
     }
 
@@ -356,7 +468,7 @@ $headerActions = count($headerButtons) > 1
             try {
                 await postJson('/torrents/ipfilter/unban', { ip_or_cidr: btn.dataset.unbanTarget });
                 window.location.reload();
-            } catch (err) { alert(err.message); }
+            } catch (err) { notifyError(err && err.message ? err.message : 'Request failed'); }
         });
     });
 })();
