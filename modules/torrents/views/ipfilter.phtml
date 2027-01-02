@@ -2,11 +2,12 @@
 
 declare(strict_types=1);
 
+use App\Core\Auth;
 use App\Core\Components\Alert;
-use App\Core\Components\Badge;
 use App\Core\Components\Button;
 use App\Core\Components\ButtonGroup;
 use App\Core\Components\Card;
+use App\Core\Components\Chip;
 use App\Core\Components\EmptyState;
 use App\Core\Components\Icon;
 use App\Core\Components\Input;
@@ -43,6 +44,28 @@ $totalHits = (int)($ipfHitsMap['peer_incoming'] ?? 0)
     + (int)($ipfHitsMap['tracker'] ?? 0)
     + (int)($ipfHitsMap['web_seed'] ?? 0);
 $activeBans = (int)($stats['dynamic_ban_count'] ?? 0);
+$isGlobalAdmin = class_exists(Auth::class) && Auth::isAdmin();
+$headerButtons = [
+    Button::render('', [
+        'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
+        'size' => 'icon-sm',
+        'variant' => 'secondary',
+        'tooltip' => "Refresh Blocklists\nFetch and reload all enabled IPFilter feeds",
+        'attributes' => ['id' => 'dinkybt-refresh-feeds'],
+    ]),
+];
+if (!$isGlobalAdmin) {
+    $headerButtons[] = Button::render('', [
+        'icon' => Icon::render('settings', ['size' => 'sm']),
+        'size' => 'icon-sm',
+        'variant' => 'secondary',
+        'href' => '/torrents/settings',
+        'tooltip' => "Daemon Settings\nConfigure WireGuard tunnel and socket",
+    ]);
+}
+$headerActions = count($headerButtons) > 1
+    ? ButtonGroup::render($headerButtons, ['variant' => 'joined', 'size' => 'sm'])
+    : $headerButtons[0];
 ?>
 
 <?= ModuleHeader::render([
@@ -50,28 +73,14 @@ $activeBans = (int)($stats['dynamic_ban_count'] ?? 0);
     'subtitle' => 'Static ipfilter.dat/.p2p/.p2b/CIDR lists + native behavioral peer banning',
     'icon' => 'shield',
     'flush' => true,
-    'actions' => ButtonGroup::render([
-        Button::render('', [
-            'icon' => Icon::render('refresh-cw', ['size' => 'sm']),
-            'size' => 'icon-sm',
-            'variant' => 'tonal',
-            'tooltip' => 'Refresh Enabled Blocklists Now',
-            'attributes' => ['id' => 'dinkybt-refresh-feeds', 'aria-label' => 'Refresh blocklists'],
-        ]),
-        Button::render('', [
-            'icon' => Icon::render('settings', ['size' => 'sm']),
-            'size' => 'icon-sm',
-            'variant' => 'ghost',
-            'href' => '/torrents/settings',
-            'tooltip' => 'Daemon Settings',
-            'attributes' => ['aria-label' => 'Daemon Settings'],
-        ]),
-    ]),
+    'module' => 'torrents',
+    'settings_href' => '/torrents/settings',
+    'actions' => $headerActions,
 ]) ?>
 
 <div class="mx-auto max-w-7xl px-4 pb-10 sm:px-6 space-y-6" id="dinkybt-ipfilter-root" data-csrf="<?= e($csrfToken) ?>">
     <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
-        <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('download-cloud', ['size' => 'sm'])]) ?>
+        <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('network', ['size' => 'sm'])]) ?>
         <?= Button::render('IPFilter & Bans', ['href' => '/torrents/ipfilter', 'variant' => 'tonal', 'size' => 'sm', 'icon' => Icon::render('shield', ['size' => 'sm'])]) ?>
         <?= Button::render('Settings', ['href' => '/torrents/settings', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('settings', ['size' => 'sm'])]) ?>
     </div>
@@ -80,15 +89,15 @@ $activeBans = (int)($stats['dynamic_ban_count'] ?? 0);
         <?= Alert::render([
             'variant' => 'warning',
             'title' => 'dinkybt daemon offline',
-            'message' => $daemonError ?: 'Unable to load live IPFilter status from dinkybt.',
+            'description' => $daemonError ?: 'Unable to load live IPFilter status from dinkybt.',
         ]) ?>
     <?php endif; ?>
 
     <?= Stat::strip([
-        ['label' => 'IPv4 Ranges', 'value' => number_format($v4Ranges), 'icon' => 'list-filter'],
-        ['label' => 'IPv6 Ranges', 'value' => number_format($v6Ranges), 'icon' => 'globe'],
-        ['label' => 'Behavioral Bans', 'value' => number_format($activeBans), 'icon' => 'ban'],
-        ['label' => 'Total Blocked Hits', 'value' => number_format($totalHits), 'icon' => 'shield-check'],
+        ['label' => 'IPv4 Ranges', 'value' => number_format($v4Ranges), 'icon' => Icon::render('layers', ['size' => 'xs'])],
+        ['label' => 'IPv6 Ranges', 'value' => number_format($v6Ranges), 'icon' => Icon::render('globe', ['size' => 'xs'])],
+        ['label' => 'Behavioral Bans', 'value' => number_format($activeBans), 'icon' => Icon::render('shield-alert', ['size' => 'xs'])],
+        ['label' => 'Total Blocked Hits', 'value' => number_format($totalHits), 'icon' => Icon::render('shield-check', ['size' => 'xs'])],
     ], ['align' => 'center']) ?>
 
     <!-- Curated & Custom Blocklist Feeds -->
@@ -119,12 +128,12 @@ $activeBans = (int)($stats['dynamic_ban_count'] ?? 0);
                     <div class="min-w-0 space-y-1">
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="font-medium text-[var(--text-primary)]"><?= e($fname) ?></span>
-                            <?= Badge::render($fenabled ? 'Enabled' : 'Disabled', ['variant' => $fenabled ? 'success' : 'neutral']) ?>
+                            <?= Chip::render($fenabled ? 'Enabled' : 'Disabled', ['variant' => $fenabled ? 'success' : 'neutral', 'size' => 'sm']) ?>
                             <?php if ($fpreset): ?>
-                                <?= Badge::render('Curated Preset', ['variant' => 'info']) ?>
+                                <?= Chip::render('Curated Preset', ['variant' => 'info', 'size' => 'sm']) ?>
                             <?php endif; ?>
                             <?php if ($frules > 0): ?>
-                                <?= Badge::render(number_format($frules) . ' rules', ['variant' => 'neutral']) ?>
+                                <?= Chip::render(number_format($frules) . ' rules', ['variant' => 'neutral', 'size' => 'sm']) ?>
                             <?php endif; ?>
                         </div>
                         <p class="text-xs text-[var(--text-secondary)] truncate"><?= e($furl) ?></p>
@@ -145,12 +154,9 @@ $activeBans = (int)($stats['dynamic_ban_count'] ?? 0);
                             ],
                         ]) ?>
                         <?php if (!$fpreset): ?>
-                            <?= Button::render('', [
-                                'icon' => Icon::render('trash-2', ['size' => 'sm']),
-                                'size' => 'icon-sm',
-                                'variant' => 'ghost',
+                            <?= Button::delete([
                                 'tooltip' => 'Delete Custom Feed',
-                                'attributes' => ['data-feed-delete' => $fid, 'aria-label' => 'Delete feed'],
+                                'attributes' => ['data-feed-delete' => $fid],
                             ]) ?>
                         <?php endif; ?>
                     </div>
@@ -203,13 +209,13 @@ $activeBans = (int)($stats['dynamic_ban_count'] ?? 0);
                 . Input::render('ip', ['label' => 'IP Address', 'placeholder' => '203.0.113.9', 'required' => true])
                 . Input::render('reason', ['label' => 'Reason', 'placeholder' => 'Suspicious peer'])
                 . Input::render('duration_hours', ['type' => 'number', 'label' => 'Duration (hours)', 'value' => '168', 'min' => '1'])
-                . '<div>' . Button::render('Ban IP', ['type' => 'submit', 'variant' => 'danger', 'size' => 'sm', 'icon' => Icon::render('ban', ['size' => 'sm'])]) . '</div>'
+                . '<div>' . Button::render('Ban IP', ['type' => 'submit', 'variant' => 'secondary', 'dangerHover' => true, 'size' => 'sm', 'icon' => Icon::render('shield-alert', ['size' => 'sm'])]) . '</div>'
                 . '</form>',
         ]) ?>
 
         <?php if (empty($bans)): ?>
             <?= EmptyState::render([
-                'icon' => 'shield-check',
+                'icon' => Icon::render('shield-check', ['size' => 'lg', 'class' => 'text-accent']),
                 'title' => 'No active dynamic bans',
                 'description' => 'Progress Cheat Blocker, Anti-Vampire, Multi-Dialing, and Idle DoS rules will log offenders here automatically.',
             ]) ?>
@@ -225,7 +231,7 @@ $activeBans = (int)($stats['dynamic_ban_count'] ?? 0);
                         <div class="min-w-0">
                             <div class="flex items-center gap-2">
                                 <code class="text-sm text-[var(--text-primary)]"><?= e($target) ?></code>
-                                <?= Badge::render($rule, ['variant' => 'danger']) ?>
+                                <?= Chip::render($rule, ['variant' => 'error', 'size' => 'sm']) ?>
                             </div>
                             <p class="text-xs text-[var(--text-secondary)] mt-0.5"><?= e($reason) ?></p>
                         </div>

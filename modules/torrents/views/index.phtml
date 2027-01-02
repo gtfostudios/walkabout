@@ -2,10 +2,11 @@
 
 declare(strict_types=1);
 
+use App\Core\Auth;
 use App\Core\Components\Alert;
-use App\Core\Components\Badge;
 use App\Core\Components\Button;
 use App\Core\Components\ButtonGroup;
+use App\Core\Components\Chip;
 use App\Core\Components\Drawer;
 use App\Core\Components\EmptyState;
 use App\Core\Components\Icon;
@@ -67,44 +68,48 @@ $fmtRate = static function (int $bps): string {
     return format_bytes($bps) . '/s';
 };
 
+$isGlobalAdmin = class_exists(Auth::class) && Auth::isAdmin();
 $headerButtons = [];
 if ($canManage) {
     $headerButtons[] = Button::render('', [
         'icon' => Icon::render('plus', ['size' => 'sm']),
         'size' => 'icon-sm',
-        'variant' => 'tonal',
-        'tooltip' => 'Add Torrent or Magnet',
-        'attributes' => ['data-drawer-open' => 'dinkybt-add-drawer', 'aria-label' => 'Add Torrent or Magnet'],
+        'variant' => 'secondary',
+        'tooltip' => "Add Torrent or Magnet\nQueue a magnet URI or .torrent file",
+        'attributes' => ['data-dialog-trigger' => 'dinkybt-add-drawer'],
     ]);
 }
 if ($canAdmin) {
     $headerButtons[] = Button::render('', [
         'icon' => Icon::render('shield', ['size' => 'sm']),
         'size' => 'icon-sm',
-        'variant' => 'ghost',
+        'variant' => 'secondary',
         'href' => '/torrents/ipfilter',
-        'tooltip' => 'IPFilter & Blocklists',
-        'attributes' => ['aria-label' => 'IPFilter & Blocklists'],
+        'tooltip' => "IPFilter & Blocklists\nManage blocklist feeds and peer bans",
     ]);
-    $headerButtons[] = Button::render('', [
-        'icon' => Icon::render('settings', ['size' => 'sm']),
-        'size' => 'icon-sm',
-        'variant' => 'ghost',
-        'href' => '/torrents/settings',
-        'tooltip' => 'Daemon Settings',
-        'attributes' => ['aria-label' => 'Daemon Settings'],
-    ]);
+    // Global admins get Access + Settings auto-injected by ModuleHeader; keep Settings reachable for module-only admins.
+    if (!$isGlobalAdmin) {
+        $headerButtons[] = Button::render('', [
+            'icon' => Icon::render('settings', ['size' => 'sm']),
+            'size' => 'icon-sm',
+            'variant' => 'secondary',
+            'href' => '/torrents/settings',
+            'tooltip' => "Daemon Settings\nConfigure WireGuard tunnel and socket",
+        ]);
+    }
 }
 $headerActions = count($headerButtons) > 1
-    ? ButtonGroup::render($headerButtons)
+    ? ButtonGroup::render($headerButtons, ['variant' => 'joined', 'size' => 'sm'])
     : ($headerButtons[0] ?? '');
 ?>
 
 <?= ModuleHeader::render([
     'title' => 'Torrents',
     'subtitle' => 'dinkybt headless BitTorrent engine',
-    'icon' => 'download-cloud',
+    'icon' => 'network',
     'flush' => true,
+    'module' => 'torrents',
+    'settings_href' => '/torrents/settings',
     'actions' => $headerActions,
 ]) ?>
 
@@ -113,7 +118,7 @@ $headerActions = count($headerButtons) > 1
         <?= Alert::render([
             'variant' => 'warning',
             'title' => 'dinkybt daemon offline',
-            'message' => ($daemonError !== null && $daemonError !== '')
+            'description' => ($daemonError !== null && $daemonError !== '')
                 ? $daemonError
                 : 'Start dinkybt.service inside the wg-torrent netns or configure its socket path in Settings.',
         ]) ?>
@@ -126,17 +131,19 @@ $headerActions = count($headerButtons) > 1
                 <?= StatusDot::render($online ? 'online' : 'offline') ?>
                 <span><?= $online ? 'dinkybt online' : 'dinkybt offline' ?></span>
             </span>
-            <?= Badge::render('VPN: ' . ($bindIface !== '' ? $bindIface : 'unbound'), [
+            <?= Chip::render('VPN: ' . ($bindIface !== '' ? $bindIface : 'unbound'), [
                 'variant' => ($bindIface !== '' && $bindIface !== 'unbound') ? 'success' : 'warning',
+                'size' => 'sm',
             ]) ?>
-            <?= Badge::render(
+            <?= Chip::render(
                 $natpmpPort !== null
                     ? ('NAT-PMP :' . (int)$natpmpPort . ($natpmpIp !== '' ? ' (' . $natpmpIp . ')' : ''))
                     : 'NAT-PMP idle',
-                ['variant' => $natpmpPort !== null ? 'info' : 'neutral']
+                ['variant' => $natpmpPort !== null ? 'info' : 'neutral', 'size' => 'sm']
             ) ?>
-            <?= Badge::render('IPFilter: ' . number_format($ipfRanges) . ' ranges · ' . number_format($ipfBans) . ' bans', [
+            <?= Chip::render('IPFilter: ' . number_format($ipfRanges) . ' ranges · ' . number_format($ipfBans) . ' bans', [
                 'variant' => $ipfRanges > 0 ? 'info' : 'neutral',
+                'size' => 'sm',
             ]) ?>
         </div>
 
@@ -151,8 +158,8 @@ $headerActions = count($headerButtons) > 1
                 <?= Button::render('Speed Limits', [
                     'variant' => 'ghost',
                     'size' => 'sm',
-                    'icon' => Icon::render('gauge', ['size' => 'sm']),
-                    'attributes' => ['data-drawer-open' => 'dinkybt-limits-drawer'],
+                    'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
+                    'attributes' => ['data-dialog-trigger' => 'dinkybt-limits-drawer'],
                 ]) ?>
             <?php endif; ?>
             <?php if ($canManage): ?>
@@ -160,17 +167,17 @@ $headerActions = count($headerButtons) > 1
                     'variant' => 'tonal',
                     'size' => 'sm',
                     'icon' => Icon::render('plus', ['size' => 'sm']),
-                    'attributes' => ['data-drawer-open' => 'dinkybt-add-drawer'],
+                    'attributes' => ['data-dialog-trigger' => 'dinkybt-add-drawer'],
                 ]) ?>
             <?php endif; ?>
         </div>
     </div>
 
     <?= Stat::strip([
-        ['label' => 'Download', 'value' => $fmtRate($downRate), 'icon' => 'arrow-down', 'description' => $downLimitBps > 0 ? ('Cap ' . $fmtRate($downLimitBps)) : 'Unlimited'],
-        ['label' => 'Upload', 'value' => $fmtRate($upRate), 'icon' => 'arrow-up', 'description' => $upLimitBps > 0 ? ('Cap ' . $fmtRate($upLimitBps)) : 'Unlimited'],
-        ['label' => 'Torrents', 'value' => (string)$torrentsTotal, 'icon' => 'layers', 'description' => $peersConnected . ' peers connected'],
-        ['label' => 'Blocked Peers', 'value' => number_format($ipfHits), 'icon' => 'shield-alert', 'description' => number_format($ipfBans) . ' active behavioral bans'],
+        ['label' => 'Download', 'value' => $fmtRate($downRate), 'icon' => Icon::render('activity', ['size' => 'xs']), 'description' => $downLimitBps > 0 ? ('Cap ' . $fmtRate($downLimitBps)) : 'Unlimited'],
+        ['label' => 'Upload', 'value' => $fmtRate($upRate), 'icon' => Icon::render('radio', ['size' => 'xs']), 'description' => $upLimitBps > 0 ? ('Cap ' . $fmtRate($upLimitBps)) : 'Unlimited'],
+        ['label' => 'Torrents', 'value' => (string)$torrentsTotal, 'icon' => Icon::render('layers', ['size' => 'xs']), 'description' => $peersConnected . ' peers connected'],
+        ['label' => 'Blocked Peers', 'value' => number_format($ipfHits), 'icon' => Icon::render('shield-alert', ['size' => 'xs']), 'description' => number_format($ipfBans) . ' active behavioral bans'],
     ], ['align' => 'center']) ?>
 
     <div id="dinkybt-flash" class="hidden"></div>
@@ -178,13 +185,13 @@ $headerActions = count($headerButtons) > 1
     <!-- Torrent list -->
     <?php if (empty($torrents)): ?>
         <?= EmptyState::render([
-            'icon' => 'download-cloud',
+            'icon' => Icon::render('network', ['size' => 'lg', 'class' => 'text-accent']),
             'title' => 'No torrents queued',
             'description' => 'Add a magnet URI or upload a .torrent file to start transferring over ProtonVPN.',
-            'action' => $canManage ? Button::render('Add Torrent / Magnet', [
+            'actions' => $canManage ? Button::render('Add Torrent / Magnet', [
                 'variant' => 'tonal',
                 'icon' => Icon::render('plus', ['size' => 'sm']),
-                'attributes' => ['data-drawer-open' => 'dinkybt-add-drawer'],
+                'attributes' => ['data-dialog-trigger' => 'dinkybt-add-drawer'],
             ]) : '',
         ]) ?>
     <?php else: ?>
@@ -213,7 +220,7 @@ $headerActions = count($headerButtons) > 1
                 $hashFilesChecked = (int)($threat['hash_files_checked'] ?? 0);
                 $showThreatWarning = !$threatDismissed && in_array($threatLevel, ['low', 'medium', 'high'], true);
                 $threatBadgeVariant = match ($threatLevel) {
-                    'high' => 'danger',
+                    'high' => 'error',
                     'medium' => 'warning',
                     'low' => 'info',
                     default => 'neutral',
@@ -222,7 +229,7 @@ $headerActions = count($headerButtons) > 1
                     'seeding' => 'success',
                     'downloading', 'metadata', 'checking' => 'info',
                     'paused' => 'neutral',
-                    'error' => 'danger',
+                    'error' => 'error',
                     default => 'warning',
                 };
                 ?>
@@ -230,25 +237,25 @@ $headerActions = count($headerButtons) > 1
                     <div class="min-w-0 flex-1 space-y-2">
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="font-medium text-[var(--text-primary)] truncate"><?= e($name) ?></span>
-                            <?= Badge::render($state, ['variant' => $stateVariant]) ?>
+                            <?= Chip::render($state, ['variant' => $stateVariant, 'size' => 'sm']) ?>
                             <?php if ($isPrivate): ?>
-                                <?= Badge::render('Private', ['variant' => 'warning']) ?>
+                                <?= Chip::render('Private', ['variant' => 'warning', 'size' => 'sm']) ?>
                             <?php endif; ?>
                             <?php if ($isSeq): ?>
-                                <?= Badge::render('Sequential', ['variant' => 'info']) ?>
+                                <?= Chip::render('Sequential', ['variant' => 'info', 'size' => 'sm']) ?>
                             <?php endif; ?>
                             <?php if ($category !== ''): ?>
-                                <?= Badge::render($category, ['variant' => 'neutral']) ?>
+                                <?= Chip::render($category, ['variant' => 'neutral', 'size' => 'sm']) ?>
                             <?php endif; ?>
                             <?php if ($showThreatWarning): ?>
-                                <?= Badge::render(
+                                <?= Chip::render(
                                     $threatLevel === 'high' ? 'High Threat Intel' : ($threatLevel === 'medium' ? 'Suspicious Intel' : 'Low Intel'),
-                                    ['variant' => $threatBadgeVariant]
+                                    ['variant' => $threatBadgeVariant, 'size' => 'sm']
                                 ) ?>
                             <?php elseif ($hashScanStatus === 'clean' && $hashFilesChecked > 0): ?>
-                                <?= Badge::render('Hashes Clean (' . $hashFilesChecked . ')', ['variant' => 'success']) ?>
+                                <?= Chip::render('Hashes Clean (' . $hashFilesChecked . ')', ['variant' => 'success', 'size' => 'sm']) ?>
                             <?php elseif ($hashScanStatus === 'pending'): ?>
-                                <?= Badge::render('Checking Hashes…', ['variant' => 'info']) ?>
+                                <?= Chip::render('Checking Hashes…', ['variant' => 'info', 'size' => 'sm']) ?>
                             <?php endif; ?>
                         </div>
 
@@ -280,9 +287,8 @@ $headerActions = count($headerButtons) > 1
                         <?php endif; ?>
 
                         <?= Progress::render($progressPct, [
-                            'max' => 100,
                             'size' => 'sm',
-                            'variant' => $stateVariant === 'success' ? 'success' : 'primary',
+                            'variant' => $stateVariant === 'success' ? 'success' : 'default',
                         ]) ?>
 
                         <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)] tabular-nums">
@@ -300,41 +306,34 @@ $headerActions = count($headerButtons) > 1
                     <?php if ($canManage): ?>
                         <div class="flex items-center gap-2 shrink-0">
                             <?= ButtonGroup::render([
-                                Button::render('', [
-                                    'icon' => Icon::render($isPaused ? 'play' : 'pause', ['size' => 'sm']),
-                                    'size' => 'icon-sm',
-                                    'variant' => 'ghost',
-                                    'tooltip' => $isPaused ? 'Resume' : 'Pause',
+                                Button::render($isPaused ? 'Resume' : 'Pause', [
+                                    'size' => 'sm',
+                                    'variant' => 'secondary',
+                                    'tooltip' => $isPaused ? 'Resume torrent' : 'Pause torrent',
                                     'attributes' => [
                                         'data-bt-action' => $isPaused ? 'resume' : 'pause',
                                         'data-hash' => $hash,
-                                        'aria-label' => $isPaused ? 'Resume torrent' : 'Pause torrent',
                                     ],
                                 ]),
                                 Button::render('', [
-                                    'icon' => Icon::render('list-ordered', ['size' => 'sm']),
+                                    'icon' => Icon::render('sliders-horizontal', ['size' => 'sm']),
                                     'size' => 'icon-sm',
-                                    'variant' => $isSeq ? 'tonal' : 'ghost',
+                                    'variant' => $isSeq ? 'tonal' : 'secondary',
                                     'tooltip' => $isSeq ? 'Disable Sequential' : 'Enable Sequential',
                                     'attributes' => [
                                         'data-bt-action' => 'sequential',
                                         'data-hash' => $hash,
                                         'data-next' => $isSeq ? '0' : '1',
-                                        'aria-label' => 'Toggle sequential download',
                                     ],
                                 ]),
-                                Button::render('', [
-                                    'icon' => Icon::render('trash-2', ['size' => 'sm']),
-                                    'size' => 'icon-sm',
-                                    'variant' => 'ghost',
+                                Button::delete([
                                     'tooltip' => 'Remove Torrent',
                                     'attributes' => [
                                         'data-bt-action' => 'remove',
                                         'data-hash' => $hash,
-                                        'aria-label' => 'Remove torrent',
                                     ],
                                 ]),
-                            ]) ?>
+                            ], ['variant' => 'joined', 'size' => 'sm']) ?>
                         </div>
                     <?php endif; ?>
                 </div>
@@ -382,6 +381,7 @@ $headerActions = count($headerButtons) > 1
     ?>
     <?= Drawer::render([
         'id' => 'dinkybt-add-drawer',
+        'side' => 'right',
         'title' => 'Add Torrent or Magnet',
         'description' => 'Queue a download inside dinkybt.',
         'content' => $addForm,
@@ -410,6 +410,7 @@ $headerActions = count($headerButtons) > 1
     ?>
     <?= Drawer::render([
         'id' => 'dinkybt-limits-drawer',
+        'side' => 'right',
         'title' => 'Global Bandwidth Limits',
         'description' => 'Throttle dinkybt so background transfers never saturate your connection.',
         'content' => $limitsForm,

@@ -295,6 +295,113 @@ assertTrue(!empty($appliedVpn['netns_active']), 'valid WireGuard config applies 
 assertTrue(!array_key_exists('private_key', $appliedVpn), 'PrivateKey never echoed in response');
 assertTrue(is_string($capturedStdin) && str_contains($capturedStdin, '[Peer]'), 'helper receives config over stdin');
 
+// 6. View rendering, icon existence, ButtonGroup hygiene, and component contracts
+if (is_file($coreAppDir . '/Core/helpers.php')) {
+    require_once $coreAppDir . '/Core/helpers.php';
+}
+
+$manifestJson = json_decode((string)file_get_contents($moduleRoot . '/manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+assertTrue(is_array($manifestJson), 'manifest.json parses as JSON');
+$navIcon = (string)($manifestJson['nav']['icon'] ?? '');
+assertTrue($navIcon !== '' && \App\Core\Components\Icon::exists($navIcon), "manifest nav icon '{$navIcon}' exists in Core Lucide set");
+assertSame('/torrents/settings', (string)($manifestJson['settings_route'] ?? ''), 'manifest declares settings_route');
+
+// Verify every Icon::render('<slug>') literal in views resolves to a bundled Core SVG.
+$viewFiles = glob($moduleRoot . '/views/*.phtml') ?: [];
+assertTrue(count($viewFiles) === 3, 'all 3 torrents views discovered');
+foreach ($viewFiles as $vf) {
+    $src = (string)file_get_contents($vf);
+    preg_match_all("/Icon::render\\(\\s*'([a-z0-9_-]+)'/i", $src, $matches);
+    foreach (array_unique($matches[1]) as $slug) {
+        assertTrue(\App\Core\Components\Icon::exists($slug), basename($vf) . " Icon::render('{$slug}') exists in Core");
+    }
+    assertTrue(!str_contains($src, 'data-drawer-open'), basename($vf) . ' uses data-dialog-trigger instead of data-drawer-open');
+}
+
+$renderView = static function (string $file, array $vars): string {
+    extract($vars, EXTR_SKIP);
+    ob_start();
+    include $file;
+    return (string)ob_get_clean();
+};
+
+$indexHtml = $renderView($moduleRoot . '/views/index.phtml', [
+    'online' => false,
+    'daemonError' => 'Socket unreachable test error',
+    'summary' => [
+        'global_download_rate_bps' => 1048576,
+        'global_upload_rate_bps' => 524288,
+        'peers_connected' => 4,
+        'torrents_total' => 1,
+        'bind_interface' => 'wg-torrent',
+        'natpmp_lease' => ['tcp_port' => 54321, 'external_ip' => '198.51.100.2'],
+        'ipfilter' => ['static_v4_ranges' => 120, 'static_v6_ranges' => 0, 'dynamic_ban_count' => 2, 'hit_counts' => ['peer_incoming' => 5]],
+    ],
+    'torrents' => [
+        [
+            'info_hash' => str_repeat('a', 40),
+            'name' => 'Ubuntu ISO',
+            'state' => 'Downloading',
+            'progress' => 0.42,
+            'total_size' => 2147483648,
+            'download_rate_bps' => 1048576,
+            'upload_rate_bps' => 65536,
+            'ratio' => 0.15,
+            'peers_connected' => 4,
+            'sequential' => false,
+            'private' => false,
+            'category' => 'linux',
+        ],
+    ],
+    'settings' => ['auto_refresh_secs' => '5'],
+    'canManage' => true,
+    'canAdmin' => true,
+    'csrfToken' => 'test-csrf',
+]);
+
+assertTrue(str_contains($indexHtml, 'ui-button-group-sm'), 'index.phtml uses ui-button-group-sm for icon-sm groups');
+assertTrue(!str_contains($indexHtml, 'ui-button-group-default'), 'index.phtml does not stretch icon-sm buttons with ui-button-group-default');
+assertTrue(!str_contains($indexHtml, '>download-cloud<'), 'index.phtml ModuleHeader icon renders SVG, not raw slug text');
+assertTrue(!str_contains($indexHtml, '>arrow-down<') && !str_contains($indexHtml, '>layers<'), 'index.phtml Stat::strip renders SVG icons, not raw slug text');
+assertTrue(str_contains($indexHtml, 'Socket unreachable test error'), 'index.phtml offline Alert renders description');
+assertTrue(str_contains($indexHtml, 'data-dialog-trigger="dinkybt-add-drawer"'), 'index.phtml Add drawer uses data-dialog-trigger');
+assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $indexHtml) === 0, 'index.phtml has no duplicate aria-label attributes');
+
+$emptyIndexHtml = $renderView($moduleRoot . '/views/index.phtml', [
+    'online' => true,
+    'daemonError' => null,
+    'summary' => [],
+    'torrents' => [],
+    'settings' => [],
+    'canManage' => true,
+    'canAdmin' => true,
+    'csrfToken' => 'test-csrf',
+]);
+assertTrue(str_contains($emptyIndexHtml, 'Add Torrent / Magnet'), 'empty index.phtml renders EmptyState CTA button');
+
+$ipfilterHtml = $renderView($moduleRoot . '/views/ipfilter.phtml', [
+    'online' => false,
+    'daemonError' => 'IPFilter offline test error',
+    'ipfilter' => ['stats' => ['static_v4_ranges' => 10, 'static_v6_ranges' => 2, 'dynamic_ban_count' => 1, 'hit_counts' => ['peer_incoming' => 3], 'recent_bans' => []], 'feeds' => [], 'allowlist_cidrs' => []],
+    'csrfToken' => 'test-csrf',
+]);
+assertTrue(!str_contains($ipfilterHtml, 'ui-button-group-default'), 'ipfilter.phtml uses ui-button-group-sm');
+assertTrue(!str_contains($ipfilterHtml, '>list-filter<') && !str_contains($ipfilterHtml, '>ban<'), 'ipfilter.phtml Stat::strip renders SVG icons');
+assertTrue(str_contains($ipfilterHtml, 'IPFilter offline test error'), 'ipfilter.phtml offline Alert renders description');
+assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $ipfilterHtml) === 0, 'ipfilter.phtml has no duplicate aria-label attributes');
+
+$settingsHtml = $renderView($moduleRoot . '/views/settings.phtml', [
+    'online' => true,
+    'daemonError' => null,
+    'summary' => ['security' => ['stop_seeding_on_complete' => true, 'auto_hash_check' => true, 'malwarebazaar_configured' => false]],
+    'vpnStatus' => ['configured' => true, 'netns_active' => true, 'endpoint' => '198.51.100.10:51820', 'address' => '10.2.0.2/32', 'dns' => '10.2.0.1', 'daemon_state' => 'active'],
+    'settings' => [],
+    'csrfToken' => 'test-csrf',
+]);
+assertTrue(str_contains($settingsHtml, 'Tunnel Active'), 'settings.phtml renders VPN header_extra Chip');
+assertTrue(str_contains($settingsHtml, 'Team Cymru MHR Active'), 'settings.phtml renders Threat Intel header_extra Chip');
+assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $settingsHtml) === 0, 'settings.phtml has no duplicate aria-label attributes');
+
 Database::disconnect();
 @unlink($dbPath);
 @rmdir($tmpDir . '/storage');

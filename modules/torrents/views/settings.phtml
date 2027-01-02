@@ -3,9 +3,9 @@
 declare(strict_types=1);
 
 use App\Core\Components\Alert;
-use App\Core\Components\Badge;
 use App\Core\Components\Button;
 use App\Core\Components\Card;
+use App\Core\Components\Chip;
 use App\Core\Components\FileUpload;
 use App\Core\Components\Icon;
 use App\Core\Components\Input;
@@ -39,10 +39,10 @@ $mbConfigured = !empty($security['malwarebazaar_configured']);
 $vpnConfigured = !empty($vpnStatus['configured']);
 $vpnActive = !empty($vpnStatus['netns_active']);
 $vpnBadge = $vpnActive
-    ? Badge::render('Tunnel Active', ['variant' => 'success'])
+    ? Chip::render('Tunnel Active', ['variant' => 'success', 'size' => 'sm'])
     : ($vpnConfigured
-        ? Badge::render('Configured (Stopped)', ['variant' => 'warning'])
-        : Badge::render('Not Configured', ['variant' => 'neutral']));
+        ? Chip::render('Configured (Stopped)', ['variant' => 'warning', 'size' => 'sm'])
+        : Chip::render('Not Configured', ['variant' => 'neutral', 'size' => 'sm']));
 $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['handshake_age_secs'])
     ? ($vpnStatus['handshake_age_secs'] . 's ago')
     : 'none';
@@ -53,11 +53,14 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
     'subtitle' => 'Configure ProtonVPN isolated WireGuard tunnel (wg-torrent) and dinkybt control socket',
     'icon' => 'settings',
     'flush' => true,
+    'module' => 'torrents',
+    'settings_href' => '/torrents/settings',
+    'settings_active' => true,
 ]) ?>
 
 <div class="mx-auto max-w-4xl px-4 pb-10 sm:px-6 space-y-6" id="dinkybt-settings-root" data-csrf="<?= e($csrfToken) ?>">
     <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
-        <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('download-cloud', ['size' => 'sm'])]) ?>
+        <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('network', ['size' => 'sm'])]) ?>
         <?= Button::render('IPFilter & Bans', ['href' => '/torrents/ipfilter', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('shield', ['size' => 'sm'])]) ?>
         <?= Button::render('Settings', ['href' => '/torrents/settings', 'variant' => 'tonal', 'size' => 'sm', 'icon' => Icon::render('settings', ['size' => 'sm'])]) ?>
     </div>
@@ -66,13 +69,13 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
         <?= Alert::render([
             'variant' => 'warning',
             'title' => 'dinkybt daemon unreachable',
-            'message' => $daemonError ?: 'Paste a ProtonVPN Plus P2P WireGuard config below to bring up wg-torrent and start dinkybt.',
+            'description' => $daemonError ?: 'Paste a ProtonVPN Plus P2P WireGuard config below to bring up wg-torrent and start dinkybt.',
         ]) ?>
     <?php endif; ?>
 
     <?= Card::render([
         'title' => 'ProtonVPN WireGuard Tunnel (wg-torrent)',
-        'headerAction' => $vpnBadge,
+        'header_extra' => $vpnBadge,
         'content' => '<div class="space-y-4">'
             . '<p class="text-xs text-[var(--text-secondary)]">Generate a Linux WireGuard config on ProtonVPN Plus for a P2P server with <strong>NAT-PMP (Port Forwarding)</strong> and <strong>NetShield (Malware, Ads &amp; Trackers)</strong> enabled. Paste or upload it here; the private key is stored mode <code>0600 root:root</code> inside <code>/etc/dinkybt/wg-torrent.conf</code> and never displayed again.</p>'
             . '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3">'
@@ -139,9 +142,9 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
     <?php if ($online): ?>
         <?= Card::render([
             'title' => 'Sharing Rule & Malware Threat Intelligence',
-            'headerAction' => Badge::render(
+            'header_extra' => Chip::render(
                 $mbConfigured ? 'Cymru MHR + MalwareBazaar' : 'Team Cymru MHR Active',
-                ['variant' => 'success']
+                ['variant' => 'success', 'size' => 'sm']
             ),
             'content' => '<form id="dinkybt-security-form" class="space-y-4">'
                 . '<p class="text-xs text-[var(--text-secondary)]">dinkybt never strips or deletes files from your torrents. Known malware/C2 peer IPs are blocked at the network layer, deceptive file disguises trigger warnings, and completed executables/archives are automatically checked by SHA-256 hash only (zero file uploads) over the VPN tunnel.</p>'

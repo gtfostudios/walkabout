@@ -21,9 +21,10 @@
   "bootstrap": "bootstrap.php",
   "routes": "routes.php",
   "migrations_dir": "migrations",
+  "settings_route": "/torrents/settings",
   "nav": {
     "label": "Torrents",
-    "icon": "download-cloud",
+    "icon": "network",
     "url": "/torrents",
     "order": 48,
     "privileges": ["torrents_view", "torrents_manage", "torrents_admin"]
