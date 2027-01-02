@@ -621,12 +621,9 @@ $tabItems = [
           'type' => 'button',
           'variant' => 'ghost',
           'size' => 'sm',
-      ]) . Button::render('Save Changes', [
+      ]) . Button::save([
           'id' => 'friend-privacy-save',
-          'type' => 'submit',
-          'variant' => 'primary',
           'size' => 'sm',
-          'icon' => Icon::render('check', ['size' => 'xs']),
           'attributes' => 'form="friend-privacy-form"',
       ]);
       ?>

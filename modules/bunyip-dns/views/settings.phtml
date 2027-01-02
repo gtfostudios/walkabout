@@ -369,12 +369,9 @@ $clientPayload = [
                     : ($enabledNodesCount === 0 ? "No Enabled Nodes\nEnable a Bunyip DNS node first" : "Sync VPN Peers\nPush current WireGuard peers to enabled Bunyip DNS nodes now"),
                 'attributes' => 'form="bunyip-sync-vpn-form"',
             ])
-            . Button::render('Save Settings', [
-                'type' => 'submit',
-                'variant' => 'primary',
+            . Button::save([
                 'size' => 'sm',
                 'pill' => true,
-                'icon' => Icon::render('check', ['size' => 'xs']),
             ])
             . '</div>',
     ]) ?>

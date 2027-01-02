@@ -1673,12 +1673,9 @@ $clientState = [
             'size' => 'sm',
             'pill' => true,
             'attributes' => 'data-dialog-close="true"',
-        ]) . Button::render('Save Rule', [
-            'type' => 'submit',
-            'variant' => 'primary',
+        ]) . Button::save([
             'size' => 'sm',
             'pill' => true,
-            'icon' => Icon::render('check', ['size' => 'xs']),
             'attributes' => 'form="bunyip-rule-form"',
         ]),
     ]);

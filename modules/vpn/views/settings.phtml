@@ -671,12 +671,9 @@ $clientPayload = [
             ],
         ],
         'footer' => '<span>Changes apply to newly provisioned and rotated peers immediately.</span>'
-            . Button::render('Save Settings', [
-                'type' => 'submit',
-                'variant' => 'primary',
+            . Button::save([
                 'size' => 'sm',
                 'pill' => true,
-                'icon' => Icon::render('check', ['size' => 'xs']),
             ]),
     ]) ?>
   </form>
@@ -1036,7 +1033,7 @@ $clientPayload = [
       ])
       . '</div>'
       . ($secondaryConfInputsHtml !== ''
-          ? '<div id="vpn-up-secondary-wg-wrap" class="hidden flex flex-col gap-3 p-3 rounded-2xl border border-border-subtle bg-surface-sunken">'
+          ? '<div id="vpn-up-secondary-wg-wrap" class="hidden flex flex-col gap-3 p-3 rounded-3xl border border-border-subtle bg-surface-sunken">'
               . '<p class="text-xs text-text-muted">Paste a separate WireGuard key/config from your provider for each secondary gateway. Gateways without a separate key are skipped safely so handshakes never bounce.</p>'
               . $secondaryConfInputsHtml
               . '</div>'

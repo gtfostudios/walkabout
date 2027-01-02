@@ -1205,12 +1205,9 @@ if ($isAdmin) {
             'size' => 'sm',
             'attributes' => 'data-dialog-close="true"',
         ])
-        . Button::render('Save Settings', [
+        . Button::save([
             'id' => 'chat-settings-submit-btn',
-            'type' => 'submit',
-            'variant' => 'primary',
             'size' => 'sm',
-            'icon' => Icon::render('check', ['size' => 'xs']),
             'attributes' => 'form="chat-settings-form"',
         ]);
 
