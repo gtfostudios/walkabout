@@ -123,7 +123,7 @@ $headerActions = count($headerButtons) > 1
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3 text-sm">
         <div class="flex flex-wrap items-center gap-3">
             <span class="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                <?= StatusDot::render(['status' => $online ? 'success' : 'danger']) ?>
+                <?= StatusDot::render($online ? 'online' : 'offline') ?>
                 <span><?= $online ? 'dinkybt online' : 'dinkybt offline' ?></span>
             </span>
             <?= Badge::render('VPN: ' . ($bindIface !== '' ? $bindIface : 'unbound'), [
@@ -183,7 +183,7 @@ $headerActions = count($headerButtons) > 1
             'description' => 'Add a magnet URI or upload a .torrent file to start transferring over ProtonVPN.',
             'action' => $canManage ? Button::render('Add Torrent / Magnet', [
                 'variant' => 'tonal',
-                'icon' => 'plus',
+                'icon' => Icon::render('plus', ['size' => 'sm']),
                 'attributes' => ['data-drawer-open' => 'dinkybt-add-drawer'],
             ]) : '',
         ]) ?>
