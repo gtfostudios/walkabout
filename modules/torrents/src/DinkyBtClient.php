@@ -219,10 +219,6 @@ final class DinkyBtClient
         }
 
         $useUnix = $this->baseUrl === '';
-        if ($useUnix && self::isPathAllowedByOpenBasedir($this->socketPath) && !file_exists($this->socketPath)) {
-            throw new RuntimeException('dinkybt daemon socket not found at ' . $this->socketPath);
-        }
-
         $url = $useUnix ? ('http://localhost' . $path) : ($this->baseUrl . $path);
         $ch = curl_init($url);
         if ($ch === false) {

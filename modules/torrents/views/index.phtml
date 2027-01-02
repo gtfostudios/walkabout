@@ -70,7 +70,7 @@ $fmtRate = static function (int $bps): string {
 $headerButtons = [];
 if ($canManage) {
     $headerButtons[] = Button::render('', [
-        'icon' => 'plus',
+        'icon' => Icon::render('plus', ['size' => 'sm']),
         'size' => 'icon-sm',
         'variant' => 'tonal',
         'tooltip' => 'Add Torrent or Magnet',
@@ -79,7 +79,7 @@ if ($canManage) {
 }
 if ($canAdmin) {
     $headerButtons[] = Button::render('', [
-        'icon' => 'shield',
+        'icon' => Icon::render('shield', ['size' => 'sm']),
         'size' => 'icon-sm',
         'variant' => 'ghost',
         'href' => '/torrents/ipfilter',
@@ -87,7 +87,7 @@ if ($canAdmin) {
         'attributes' => ['aria-label' => 'IPFilter & Blocklists'],
     ]);
     $headerButtons[] = Button::render('', [
-        'icon' => 'settings',
+        'icon' => Icon::render('settings', ['size' => 'sm']),
         'size' => 'icon-sm',
         'variant' => 'ghost',
         'href' => '/torrents/settings',
@@ -146,12 +146,12 @@ $headerActions = count($headerButtons) > 1
                     'href' => '/torrents/ipfilter',
                     'variant' => 'ghost',
                     'size' => 'sm',
-                    'icon' => 'shield',
+                    'icon' => Icon::render('shield', ['size' => 'sm']),
                 ]) ?>
                 <?= Button::render('Speed Limits', [
                     'variant' => 'ghost',
                     'size' => 'sm',
-                    'icon' => 'gauge',
+                    'icon' => Icon::render('gauge', ['size' => 'sm']),
                     'attributes' => ['data-drawer-open' => 'dinkybt-limits-drawer'],
                 ]) ?>
             <?php endif; ?>
@@ -159,7 +159,7 @@ $headerActions = count($headerButtons) > 1
                 <?= Button::render('Add Torrent', [
                     'variant' => 'tonal',
                     'size' => 'sm',
-                    'icon' => 'plus',
+                    'icon' => Icon::render('plus', ['size' => 'sm']),
                     'attributes' => ['data-drawer-open' => 'dinkybt-add-drawer'],
                 ]) ?>
             <?php endif; ?>
@@ -262,7 +262,7 @@ $headerActions = count($headerButtons) > 1
                                         <?= Button::render($isPaused ? 'Trust & Resume' : 'Trust / Dismiss', [
                                             'size' => 'sm',
                                             'variant' => 'ghost',
-                                            'icon' => 'check',
+                                            'icon' => Icon::render('check', ['size' => 'sm']),
                                             'attributes' => [
                                                 'data-bt-action' => 'trust',
                                                 'data-hash' => $hash,
@@ -301,7 +301,7 @@ $headerActions = count($headerButtons) > 1
                         <div class="flex items-center gap-2 shrink-0">
                             <?= ButtonGroup::render([
                                 Button::render('', [
-                                    'icon' => $isPaused ? 'play' : 'pause',
+                                    'icon' => Icon::render($isPaused ? 'play' : 'pause', ['size' => 'sm']),
                                     'size' => 'icon-sm',
                                     'variant' => 'ghost',
                                     'tooltip' => $isPaused ? 'Resume' : 'Pause',
@@ -312,7 +312,7 @@ $headerActions = count($headerButtons) > 1
                                     ],
                                 ]),
                                 Button::render('', [
-                                    'icon' => 'list-ordered',
+                                    'icon' => Icon::render('list-ordered', ['size' => 'sm']),
                                     'size' => 'icon-sm',
                                     'variant' => $isSeq ? 'tonal' : 'ghost',
                                     'tooltip' => $isSeq ? 'Disable Sequential' : 'Enable Sequential',
@@ -324,7 +324,7 @@ $headerActions = count($headerButtons) > 1
                                     ],
                                 ]),
                                 Button::render('', [
-                                    'icon' => 'trash-2',
+                                    'icon' => Icon::render('trash-2', ['size' => 'sm']),
                                     'size' => 'icon-sm',
                                     'variant' => 'ghost',
                                     'tooltip' => 'Remove Torrent',
@@ -376,7 +376,7 @@ $headerActions = count($headerButtons) > 1
             'label' => 'Add paused',
         ])
         . '<div class="pt-2 flex justify-end gap-2">'
-        . Button::render('Add Torrent', ['type' => 'submit', 'variant' => 'primary', 'icon' => 'plus'])
+        . Button::render('Add Torrent', ['type' => 'submit', 'variant' => 'primary', 'icon' => Icon::render('plus', ['size' => 'sm'])])
         . '</div>'
         . '</form>';
     ?>

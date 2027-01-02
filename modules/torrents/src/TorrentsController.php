@@ -451,6 +451,12 @@ final class TorrentsController extends Controller
             ($this->jsonResponder)($status, $payload);
             return;
         }
-        Json::send($payload, $status);
+        if ($status >= 400 && isset($payload['error'])) {
+            $extra = $payload;
+            unset($extra['ok'], $extra['error']);
+            $this->respondJsonError((string)$payload['error'], $status, $extra);
+            return;
+        }
+        $this->respondJsonOk($payload, $status);
     }
 }

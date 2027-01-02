@@ -9,6 +9,7 @@ use InvalidArgumentException;
 final class TorrentsService
 {
     public const WG_HELPER_PATH = '/usr/libexec/dinkybt/apply-wg-config';
+    public const WG_HELPER_SOCKET = '/run/dinkybt/wg-helper.sock';
 
     private TorrentsRepository $repo;
     private ?DinkyBtClient $clientOverride;
@@ -170,13 +171,12 @@ final class TorrentsService
         }
 
         $res = $this->runWgHelper('--apply', $normalized . "\n");
-        if ($res['code'] !== 0) {
-            $err = trim($res['stderr']) !== '' ? trim($res['stderr']) : 'Failed to apply WireGuard tunnel configuration.';
-            throw new \RuntimeException($err);
-        }
         $decoded = json_decode($res['stdout'], true);
-        if (!is_array($decoded)) {
-            throw new \RuntimeException('Unexpected response from dinkybt WireGuard helper.');
+        if ($res['code'] !== 0 || !is_array($decoded) || empty($decoded['ok'])) {
+            $err = (is_array($decoded) && !empty($decoded['error']))
+                ? (string)$decoded['error']
+                : (trim($res['stderr']) !== '' ? trim($res['stderr']) : 'Failed to apply WireGuard tunnel configuration.');
+            throw new \RuntimeException($err);
         }
         $decoded['available'] = true;
         return $decoded;
@@ -189,6 +189,22 @@ final class TorrentsService
             return ($this->wgHelperRunner)($arg, $stdin);
         }
 
+        // 1. Prefer the systemd socket-activated Unix socket (works cleanly under hardened PHP-FPM
+        //    with NoNewPrivileges=true / RestrictNamespaces=true without requiring SUID sudo).
+        $errno = 0;
+        $errstr = '';
+        $sock = @stream_socket_client('unix://' . self::WG_HELPER_SOCKET, $errno, $errstr, 3.0);
+        if (is_resource($sock)) {
+            stream_set_timeout($sock, 25);
+            $header = ($arg === '--status') ? "STATUS\n" : "APPLY\n";
+            fwrite($sock, $header . ($stdin ?? ''));
+            @stream_socket_shutdown($sock, STREAM_SHUT_WR);
+            $out = (string)stream_get_contents($sock);
+            fclose($sock);
+            return ['code' => 0, 'stdout' => $out, 'stderr' => ''];
+        }
+
+        // 2. Fallback for CLI/non-hardened environments where sudoers is permitted.
         $cmd = ['sudo', '-n', self::WG_HELPER_PATH, $arg];
         $descriptors = [
             0 => ['pipe', 'r'],
@@ -197,7 +213,7 @@ final class TorrentsService
         ];
         $proc = @proc_open($cmd, $descriptors, $pipes);
         if (!is_resource($proc)) {
-            return ['code' => 1, 'stdout' => '', 'stderr' => 'Unable to launch WireGuard helper.'];
+            return ['code' => 1, 'stdout' => '', 'stderr' => 'Unable to reach dinkybt WireGuard helper socket or sudo helper.'];
         }
         if ($stdin !== null) {
             fwrite($pipes[0], $stdin);

@@ -7,6 +7,7 @@ use App\Core\Components\Badge;
 use App\Core\Components\Button;
 use App\Core\Components\Card;
 use App\Core\Components\FileUpload;
+use App\Core\Components\Icon;
 use App\Core\Components\Input;
 use App\Core\Components\ModuleHeader;
 use App\Core\Components\SwitchControl;
@@ -56,9 +57,9 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
 
 <div class="mx-auto max-w-4xl px-4 pb-10 sm:px-6 space-y-6" id="dinkybt-settings-root" data-csrf="<?= e($csrfToken) ?>">
     <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
-        <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => 'download-cloud']) ?>
-        <?= Button::render('IPFilter & Bans', ['href' => '/torrents/ipfilter', 'variant' => 'ghost', 'size' => 'sm', 'icon' => 'shield']) ?>
-        <?= Button::render('Settings', ['href' => '/torrents/settings', 'variant' => 'tonal', 'size' => 'sm', 'icon' => 'settings']) ?>
+        <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('download-cloud', ['size' => 'sm'])]) ?>
+        <?= Button::render('IPFilter & Bans', ['href' => '/torrents/ipfilter', 'variant' => 'ghost', 'size' => 'sm', 'icon' => Icon::render('shield', ['size' => 'sm'])]) ?>
+        <?= Button::render('Settings', ['href' => '/torrents/settings', 'variant' => 'tonal', 'size' => 'sm', 'icon' => Icon::render('settings', ['size' => 'sm'])]) ?>
     </div>
 
     <?php if (!$online): ?>
@@ -91,7 +92,7 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
                 'accept' => '.conf,.txt',
             ])
             . '<div class="flex items-center gap-3">'
-            . Button::render('Apply & Restart Tunnel', ['type' => 'submit', 'variant' => 'primary', 'icon' => 'shield'])
+            . Button::render('Apply & Restart Tunnel', ['type' => 'submit', 'variant' => 'primary', 'icon' => Icon::render('shield', ['size' => 'sm'])])
             . '<span id="dinkybt-vpn-status-msg" class="text-xs text-[var(--text-secondary)]"></span>'
             . '</div>'
             . '</form>'
@@ -158,7 +159,7 @@ $handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['ha
                     'value' => '',
                 ])
                 . '<div class="flex flex-wrap items-center gap-3 pt-1">'
-                . Button::render('Save Threat Policy', ['type' => 'submit', 'variant' => 'primary', 'icon' => 'shield'])
+                . Button::render('Save Threat Policy', ['type' => 'submit', 'variant' => 'primary', 'icon' => Icon::render('shield', ['size' => 'sm'])])
                 . ($mbConfigured ? Button::render('Clear Auth-Key', ['type' => 'button', 'variant' => 'ghost', 'attributes' => ['id' => 'dinkybt-clear-mb-key']]) : '')
                 . '<span id="dinkybt-sec-status-msg" class="text-xs text-[var(--text-secondary)]"></span>'
                 . '</div>'
