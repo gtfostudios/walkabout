@@ -1,0 +1,356 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Core\Components\Alert;
+use App\Core\Components\Badge;
+use App\Core\Components\Button;
+use App\Core\Components\ButtonGroup;
+use App\Core\Components\Card;
+use App\Core\Components\EmptyState;
+use App\Core\Components\Input;
+use App\Core\Components\ModuleHeader;
+use App\Core\Components\Stat;
+use App\Core\Components\SwitchControl;
+use App\Core\Components\Textarea;
+
+/**
+ * IPFilter & Behavioral Peer Banning dashboard (/torrents/ipfilter).
+ *
+ * @var bool $online
+ * @var ?string $daemonError
+ * @var array<string, mixed> $ipfilter
+ * @var string $csrfToken
+ */
+$online = !empty($online);
+$daemonError = is_string($daemonError ?? null) ? $daemonError : null;
+$ipfilter = is_array($ipfilter ?? null) ? $ipfilter : [];
+$csrfToken = (string)($csrfToken ?? csrf_token());
+
+$stats = is_array($ipfilter['stats'] ?? null) ? $ipfilter['stats'] : [];
+$feeds = is_array($ipfilter['feeds'] ?? null) ? $ipfilter['feeds'] : [];
+$allowlist = is_array($ipfilter['allowlist_cidrs'] ?? null) ? $ipfilter['allowlist_cidrs'] : [];
+$bans = is_array($stats['recent_bans'] ?? null) ? $stats['recent_bans'] : [];
+$applyToTrackers = !empty($stats['apply_to_trackers']);
+$v4Ranges = (int)($stats['static_v4_ranges'] ?? 0);
+$v6Ranges = (int)($stats['static_v6_ranges'] ?? 0);
+$ipfHitsMap = is_array($stats['hit_counts'] ?? null) ? $stats['hit_counts'] : [];
+$totalHits = (int)($ipfHitsMap['peer_incoming'] ?? 0)
+    + (int)($ipfHitsMap['peer_outgoing'] ?? 0)
+    + (int)($ipfHitsMap['dht'] ?? 0)
+    + (int)($ipfHitsMap['pex'] ?? 0)
+    + (int)($ipfHitsMap['tracker'] ?? 0)
+    + (int)($ipfHitsMap['web_seed'] ?? 0);
+$activeBans = (int)($stats['dynamic_ban_count'] ?? 0);
+?>
+
+<?= ModuleHeader::render([
+    'title' => 'IPFilter & Blocklists',
+    'subtitle' => 'Static ipfilter.dat/.p2p/.p2b/CIDR lists + native behavioral peer banning',
+    'icon' => 'shield',
+    'flush' => true,
+    'actions' => ButtonGroup::render([
+        Button::render('', [
+            'icon' => 'refresh-cw',
+            'size' => 'icon-sm',
+            'variant' => 'tonal',
+            'tooltip' => 'Refresh Enabled Blocklists Now',
+            'attributes' => ['id' => 'dinkybt-refresh-feeds', 'aria-label' => 'Refresh blocklists'],
+        ]),
+        Button::render('', [
+            'icon' => 'settings',
+            'size' => 'icon-sm',
+            'variant' => 'ghost',
+            'href' => '/torrents/settings',
+            'tooltip' => 'Daemon Settings',
+            'attributes' => ['aria-label' => 'Daemon Settings'],
+        ]),
+    ]),
+]) ?>
+
+<div class="mx-auto max-w-7xl px-4 pb-10 sm:px-6 space-y-6" id="dinkybt-ipfilter-root" data-csrf="<?= e($csrfToken) ?>">
+    <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
+        <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => 'download-cloud']) ?>
+        <?= Button::render('IPFilter & Bans', ['href' => '/torrents/ipfilter', 'variant' => 'tonal', 'size' => 'sm', 'icon' => 'shield']) ?>
+        <?= Button::render('Settings', ['href' => '/torrents/settings', 'variant' => 'ghost', 'size' => 'sm', 'icon' => 'settings']) ?>
+    </div>
+
+    <?php if (!$online): ?>
+        <?= Alert::render([
+            'variant' => 'warning',
+            'title' => 'dinkybt daemon offline',
+            'message' => $daemonError ?: 'Unable to load live IPFilter status from dinkybt.',
+        ]) ?>
+    <?php endif; ?>
+
+    <?= Stat::strip([
+        ['label' => 'IPv4 Ranges', 'value' => number_format($v4Ranges), 'icon' => 'list-filter'],
+        ['label' => 'IPv6 Ranges', 'value' => number_format($v6Ranges), 'icon' => 'globe'],
+        ['label' => 'Behavioral Bans', 'value' => number_format($activeBans), 'icon' => 'ban'],
+        ['label' => 'Total Blocked Hits', 'value' => number_format($totalHits), 'icon' => 'shield-check'],
+    ], ['align' => 'center']) ?>
+
+    <!-- Curated & Custom Blocklist Feeds -->
+    <section class="space-y-3">
+        <div class="flex items-center justify-between">
+            <h2 class="text-base font-semibold text-[var(--text-primary)]">Blocklist Feeds</h2>
+            <?= Button::render('Refresh Lists Now', [
+                'variant' => 'tonal',
+                'size' => 'sm',
+                'icon' => 'refresh-cw',
+                'attributes' => ['data-ipf-refresh' => '1'],
+            ]) ?>
+        </div>
+
+        <div class="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+            <?php foreach ($feeds as $feed): ?>
+                <?php
+                $fid = (string)($feed['id'] ?? '');
+                $fname = (string)($feed['name'] ?? $fid);
+                $furl = (string)($feed['url'] ?? '');
+                $fenabled = !empty($feed['enabled']);
+                $fpreset = !empty($feed['is_preset']);
+                $frules = (int)($feed['rules_loaded'] ?? 0);
+                $fwarn = is_string($feed['warning'] ?? null) ? $feed['warning'] : '';
+                $ferr = is_string($feed['last_error'] ?? null) ? $feed['last_error'] : '';
+                ?>
+                <div class="py-3.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div class="min-w-0 space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="font-medium text-[var(--text-primary)]"><?= e($fname) ?></span>
+                            <?= Badge::render($fenabled ? 'Enabled' : 'Disabled', ['variant' => $fenabled ? 'success' : 'neutral']) ?>
+                            <?php if ($fpreset): ?>
+                                <?= Badge::render('Curated Preset', ['variant' => 'info']) ?>
+                            <?php endif; ?>
+                            <?php if ($frules > 0): ?>
+                                <?= Badge::render(number_format($frules) . ' rules', ['variant' => 'neutral']) ?>
+                            <?php endif; ?>
+                        </div>
+                        <p class="text-xs text-[var(--text-secondary)] truncate"><?= e($furl) ?></p>
+                        <?php if ($fwarn !== ''): ?>
+                            <p class="text-xs text-[var(--status-warning)]"><?= e($fwarn) ?></p>
+                        <?php endif; ?>
+                        <?php if ($ferr !== ''): ?>
+                            <p class="text-xs text-[var(--status-danger)]">Last error: <?= e($ferr) ?></p>
+                        <?php endif; ?>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <?= Button::render($fenabled ? 'Disable' : 'Enable', [
+                            'variant' => $fenabled ? 'ghost' : 'tonal',
+                            'size' => 'sm',
+                            'attributes' => [
+                                'data-feed-toggle' => $fid,
+                                'data-next' => $fenabled ? '0' : '1',
+                            ],
+                        ]) ?>
+                        <?php if (!$fpreset): ?>
+                            <?= Button::render('', [
+                                'icon' => 'trash-2',
+                                'size' => 'icon-sm',
+                                'variant' => 'ghost',
+                                'tooltip' => 'Delete Custom Feed',
+                                'attributes' => ['data-feed-delete' => $fid, 'aria-label' => 'Delete feed'],
+                            ]) ?>
+                        <?php endif; ?>
+                    </div>
+                </div>
+            <?php endforeach; ?>
+        </div>
+    </section>
+
+    <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <!-- Add Custom Blocklist URL -->
+        <?= Card::render([
+            'title' => 'Add Custom Blocklist URL',
+            'content' => '<form id="dinkybt-add-feed-form" class="space-y-3">'
+                . Input::render('name', ['label' => 'Feed Name', 'placeholder' => 'e.g. Custom Anti-P2P List', 'required' => true])
+                . Input::render('url', ['label' => 'URL (.dat, .p2p, .p2b, CIDR, .gz, .zip, .zst)', 'placeholder' => 'https://example.org/ipfilter.dat.gz', 'required' => true])
+                . Input::render('refresh_hours', ['type' => 'number', 'label' => 'Refresh Interval (hours)', 'value' => '24', 'min' => '1', 'max' => '168'])
+                . '<div class="pt-1">' . Button::render('Add Feed', ['type' => 'submit', 'variant' => 'primary', 'size' => 'sm', 'icon' => 'plus']) . '</div>'
+                . '</form>',
+        ]) ?>
+
+        <!-- Policy & Allowlist Overrides -->
+        <?= Card::render([
+            'title' => 'Policy & Allowlist Overrides',
+            'content' => '<form id="dinkybt-ipf-settings-form" class="space-y-3">'
+                . SwitchControl::render('apply_to_trackers', [
+                    'label' => 'Apply IPFilter to Trackers',
+                    'description' => 'Off by default so trackers behind shared CDNs are not inadvertently blocked.',
+                    'checked' => $applyToTrackers,
+                ])
+                . Textarea::render('allowlist_cidrs', [
+                    'label' => 'Allowlist CIDRs (never blocked — seedboxes, trusted peers)',
+                    'rows' => 4,
+                    'placeholder' => "192.168.1.0/24\n203.0.113.42/32",
+                    'value' => implode("\n", array_map('strval', $allowlist)),
+                ])
+                . '<div class="pt-1">' . Button::render('Save Filter Policy', ['type' => 'submit', 'variant' => 'primary', 'size' => 'sm']) . '</div>'
+                . '</form>',
+        ]) ?>
+    </div>
+
+    <!-- Active Behavioral & Manual Bans -->
+    <section class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-base font-semibold text-[var(--text-primary)]">Active Behavioral & Manual Peer Bans</h2>
+        </div>
+
+        <?= Card::render([
+            'title' => 'Ban IP Manually',
+            'content' => '<form id="dinkybt-ban-form" class="grid grid-cols-1 gap-3 sm:grid-cols-4 items-end">'
+                . Input::render('ip', ['label' => 'IP Address', 'placeholder' => '203.0.113.9', 'required' => true])
+                . Input::render('reason', ['label' => 'Reason', 'placeholder' => 'Suspicious peer'])
+                . Input::render('duration_hours', ['type' => 'number', 'label' => 'Duration (hours)', 'value' => '168', 'min' => '1'])
+                . '<div>' . Button::render('Ban IP', ['type' => 'submit', 'variant' => 'danger', 'size' => 'sm', 'icon' => 'ban']) . '</div>'
+                . '</form>',
+        ]) ?>
+
+        <?php if (empty($bans)): ?>
+            <?= EmptyState::render([
+                'icon' => 'shield-check',
+                'title' => 'No active dynamic bans',
+                'description' => 'Progress Cheat Blocker, Anti-Vampire, Multi-Dialing, and Idle DoS rules will log offenders here automatically.',
+            ]) ?>
+        <?php else: ?>
+            <div class="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                <?php foreach ($bans as $ban): ?>
+                    <?php
+                    $target = (string)($ban['ip_or_cidr'] ?? '');
+                    $rule = (string)($ban['rule_name'] ?? 'manual');
+                    $reason = (string)($ban['reason'] ?? '');
+                    ?>
+                    <div class="py-3 flex items-center justify-between gap-3">
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-2">
+                                <code class="text-sm text-[var(--text-primary)]"><?= e($target) ?></code>
+                                <?= Badge::render($rule, ['variant' => 'danger']) ?>
+                            </div>
+                            <p class="text-xs text-[var(--text-secondary)] mt-0.5"><?= e($reason) ?></p>
+                        </div>
+                        <?= Button::render('Unban', [
+                            'variant' => 'ghost',
+                            'size' => 'sm',
+                            'attributes' => ['data-unban-target' => $target],
+                        ]) ?>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        <?php endif; ?>
+    </section>
+</div>
+
+<script nonce="<?= e(csp_nonce()) ?>">
+(function () {
+    const root = document.getElementById('dinkybt-ipfilter-root');
+    if (!root) return;
+    const csrf = root.dataset.csrf || '';
+
+    async function postJson(url, payload) {
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': csrf,
+                'Accept': 'application/json'
+            },
+            body: JSON.stringify(payload || {})
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+            throw new Error(data.error || ('Request failed (' + res.status + ')'));
+        }
+        return data;
+    }
+
+    const triggerRefresh = async () => {
+        try {
+            await postJson('/torrents/ipfilter/refresh', {});
+            window.location.reload();
+        } catch (err) {
+            alert(err.message);
+        }
+    };
+    const headerRefresh = document.getElementById('dinkybt-refresh-feeds');
+    if (headerRefresh) headerRefresh.addEventListener('click', triggerRefresh);
+    document.querySelectorAll('[data-ipf-refresh]').forEach((b) => b.addEventListener('click', triggerRefresh));
+
+    document.querySelectorAll('[data-feed-toggle]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            try {
+                await postJson('/torrents/ipfilter/feeds/' + encodeURIComponent(btn.dataset.feedToggle) + '/toggle', {
+                    enabled: btn.dataset.next === '1'
+                });
+                window.location.reload();
+            } catch (err) { alert(err.message); }
+        });
+    });
+
+    document.querySelectorAll('[data-feed-delete]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            if (!window.confirm('Remove this custom blocklist feed?')) return;
+            try {
+                await postJson('/torrents/ipfilter/feeds/' + encodeURIComponent(btn.dataset.feedDelete) + '/delete', {});
+                window.location.reload();
+            } catch (err) { alert(err.message); }
+        });
+    });
+
+    const addFeedForm = document.getElementById('dinkybt-add-feed-form');
+    if (addFeedForm) {
+        addFeedForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(addFeedForm);
+            try {
+                await postJson('/torrents/ipfilter/feeds', {
+                    name: fd.get('name'),
+                    url: fd.get('url'),
+                    refresh_hours: Number(fd.get('refresh_hours') || 24),
+                    enabled: true
+                });
+                window.location.reload();
+            } catch (err) { alert(err.message); }
+        });
+    }
+
+    const settingsForm = document.getElementById('dinkybt-ipf-settings-form');
+    if (settingsForm) {
+        settingsForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(settingsForm);
+            try {
+                await postJson('/torrents/ipfilter/settings', {
+                    apply_to_trackers: fd.get('apply_to_trackers') !== null,
+                    allowlist_cidrs: String(fd.get('allowlist_cidrs') || '')
+                });
+                window.location.reload();
+            } catch (err) { alert(err.message); }
+        });
+    }
+
+    const banForm = document.getElementById('dinkybt-ban-form');
+    if (banForm) {
+        banForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(banForm);
+            try {
+                await postJson('/torrents/ipfilter/bans', {
+                    ip: fd.get('ip'),
+                    reason: fd.get('reason'),
+                    duration_hours: Number(fd.get('duration_hours') || 168)
+                });
+                window.location.reload();
+            } catch (err) { alert(err.message); }
+        });
+    }
+
+    document.querySelectorAll('[data-unban-target]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            try {
+                await postJson('/torrents/ipfilter/unban', { ip_or_cidr: btn.dataset.unbanTarget });
+                window.location.reload();
+            } catch (err) { alert(err.message); }
+        });
+    });
+})();
+</script>

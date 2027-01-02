@@ -1,0 +1,453 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Core\Components\Alert;
+use App\Core\Components\Badge;
+use App\Core\Components\Button;
+use App\Core\Components\ButtonGroup;
+use App\Core\Components\Drawer;
+use App\Core\Components\EmptyState;
+use App\Core\Components\Icon;
+use App\Core\Components\Input;
+use App\Core\Components\ModuleHeader;
+use App\Core\Components\Progress;
+use App\Core\Components\Stat;
+use App\Core\Components\StatusDot;
+use App\Core\Components\SwitchControl;
+use App\Core\Components\Textarea;
+
+/**
+ * Main dinkybt workspace (/torrents).
+ *
+ * @var bool $online
+ * @var ?string $daemonError
+ * @var array<string, mixed> $summary
+ * @var list<array<string, mixed>> $torrents
+ * @var array<string, string> $settings
+ * @var bool $canManage
+ * @var bool $canAdmin
+ * @var string $csrfToken
+ */
+$online = !empty($online);
+$daemonError = is_string($daemonError ?? null) ? $daemonError : null;
+$summary = is_array($summary ?? null) ? $summary : [];
+$torrents = is_array($torrents ?? null) ? $torrents : [];
+$settings = is_array($settings ?? null) ? $settings : [];
+$canManage = !empty($canManage);
+$canAdmin = !empty($canAdmin);
+$csrfToken = (string)($csrfToken ?? csrf_token());
+
+$downRate = (int)($summary['global_download_rate_bps'] ?? 0);
+$upRate = (int)($summary['global_upload_rate_bps'] ?? 0);
+$downLimitBps = (int)($summary['global_download_limit_bps'] ?? 0);
+$upLimitBps = (int)($summary['global_upload_limit_bps'] ?? 0);
+$peersConnected = (int)($summary['peers_connected'] ?? 0);
+$torrentsTotal = (int)($summary['torrents_total'] ?? count($torrents));
+$bindIface = (string)($summary['bind_interface'] ?? 'unbound');
+$natpmp = is_array($summary['natpmp_lease'] ?? null) ? $summary['natpmp_lease'] : [];
+$natpmpPort = $natpmp['tcp_port'] ?? null;
+$natpmpIp = (string)($natpmp['external_ip'] ?? '');
+$ipf = is_array($summary['ipfilter'] ?? null) ? $summary['ipfilter'] : [];
+$ipfRanges = (int)($ipf['static_v4_ranges'] ?? 0) + (int)($ipf['static_v6_ranges'] ?? 0);
+$ipfHitsMap = is_array($ipf['hit_counts'] ?? null) ? $ipf['hit_counts'] : [];
+$ipfHits = (int)($ipfHitsMap['peer_incoming'] ?? 0)
+    + (int)($ipfHitsMap['peer_outgoing'] ?? 0)
+    + (int)($ipfHitsMap['dht'] ?? 0)
+    + (int)($ipfHitsMap['pex'] ?? 0)
+    + (int)($ipfHitsMap['tracker'] ?? 0)
+    + (int)($ipfHitsMap['web_seed'] ?? 0);
+$ipfBans = (int)($ipf['dynamic_ban_count'] ?? 0);
+$refreshSecs = max(2, min(60, (int)($settings['auto_refresh_secs'] ?? 5)));
+
+$fmtRate = static function (int $bps): string {
+    if ($bps <= 0) {
+        return '0 B/s';
+    }
+    return format_bytes($bps) . '/s';
+};
+
+$headerButtons = [];
+if ($canManage) {
+    $headerButtons[] = Button::render('', [
+        'icon' => 'plus',
+        'size' => 'icon-sm',
+        'variant' => 'tonal',
+        'tooltip' => 'Add Torrent or Magnet',
+        'attributes' => ['data-drawer-open' => 'dinkybt-add-drawer', 'aria-label' => 'Add Torrent or Magnet'],
+    ]);
+}
+if ($canAdmin) {
+    $headerButtons[] = Button::render('', [
+        'icon' => 'shield',
+        'size' => 'icon-sm',
+        'variant' => 'ghost',
+        'href' => '/torrents/ipfilter',
+        'tooltip' => 'IPFilter & Blocklists',
+        'attributes' => ['aria-label' => 'IPFilter & Blocklists'],
+    ]);
+    $headerButtons[] = Button::render('', [
+        'icon' => 'settings',
+        'size' => 'icon-sm',
+        'variant' => 'ghost',
+        'href' => '/torrents/settings',
+        'tooltip' => 'Daemon Settings',
+        'attributes' => ['aria-label' => 'Daemon Settings'],
+    ]);
+}
+$headerActions = count($headerButtons) > 1
+    ? ButtonGroup::render($headerButtons)
+    : ($headerButtons[0] ?? '');
+?>
+
+<?= ModuleHeader::render([
+    'title' => 'Torrents',
+    'subtitle' => 'dinkybt headless BitTorrent engine',
+    'icon' => 'download-cloud',
+    'flush' => true,
+    'actions' => $headerActions,
+]) ?>
+
+<div class="mx-auto max-w-7xl px-4 pb-10 sm:px-6 space-y-5" id="dinkybt-root" data-csrf="<?= e($csrfToken) ?>" data-refresh-secs="<?= (int)$refreshSecs ?>">
+    <?php if (!$online): ?>
+        <?= Alert::render([
+            'variant' => 'warning',
+            'title' => 'dinkybt daemon offline',
+            'message' => ($daemonError !== null && $daemonError !== '')
+                ? $daemonError
+                : 'Start dinkybt.service inside the wg-torrent netns or configure its socket path in Settings.',
+        ]) ?>
+    <?php endif; ?>
+
+    <!-- Live VPN / NAT-PMP / IPFilter status ribbon -->
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3 text-sm">
+        <div class="flex flex-wrap items-center gap-3">
+            <span class="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <?= StatusDot::render(['status' => $online ? 'success' : 'danger']) ?>
+                <span><?= $online ? 'dinkybt online' : 'dinkybt offline' ?></span>
+            </span>
+            <?= Badge::render('VPN: ' . ($bindIface !== '' ? $bindIface : 'unbound'), [
+                'variant' => ($bindIface !== '' && $bindIface !== 'unbound') ? 'success' : 'warning',
+            ]) ?>
+            <?= Badge::render(
+                $natpmpPort !== null
+                    ? ('NAT-PMP :' . (int)$natpmpPort . ($natpmpIp !== '' ? ' (' . $natpmpIp . ')' : ''))
+                    : 'NAT-PMP idle',
+                ['variant' => $natpmpPort !== null ? 'info' : 'neutral']
+            ) ?>
+            <?= Badge::render('IPFilter: ' . number_format($ipfRanges) . ' ranges · ' . number_format($ipfBans) . ' bans', [
+                'variant' => $ipfRanges > 0 ? 'info' : 'neutral',
+            ]) ?>
+        </div>
+
+        <div class="flex items-center gap-2">
+            <?php if ($canAdmin): ?>
+                <?= Button::render('IPFilter & Bans', [
+                    'href' => '/torrents/ipfilter',
+                    'variant' => 'ghost',
+                    'size' => 'sm',
+                    'icon' => 'shield',
+                ]) ?>
+                <?= Button::render('Speed Limits', [
+                    'variant' => 'ghost',
+                    'size' => 'sm',
+                    'icon' => 'gauge',
+                    'attributes' => ['data-drawer-open' => 'dinkybt-limits-drawer'],
+                ]) ?>
+            <?php endif; ?>
+            <?php if ($canManage): ?>
+                <?= Button::render('Add Torrent', [
+                    'variant' => 'tonal',
+                    'size' => 'sm',
+                    'icon' => 'plus',
+                    'attributes' => ['data-drawer-open' => 'dinkybt-add-drawer'],
+                ]) ?>
+            <?php endif; ?>
+        </div>
+    </div>
+
+    <?= Stat::strip([
+        ['label' => 'Download', 'value' => $fmtRate($downRate), 'icon' => 'arrow-down', 'description' => $downLimitBps > 0 ? ('Cap ' . $fmtRate($downLimitBps)) : 'Unlimited'],
+        ['label' => 'Upload', 'value' => $fmtRate($upRate), 'icon' => 'arrow-up', 'description' => $upLimitBps > 0 ? ('Cap ' . $fmtRate($upLimitBps)) : 'Unlimited'],
+        ['label' => 'Torrents', 'value' => (string)$torrentsTotal, 'icon' => 'layers', 'description' => $peersConnected . ' peers connected'],
+        ['label' => 'Blocked Peers', 'value' => number_format($ipfHits), 'icon' => 'shield-alert', 'description' => number_format($ipfBans) . ' active behavioral bans'],
+    ], ['align' => 'center']) ?>
+
+    <div id="dinkybt-flash" class="hidden"></div>
+
+    <!-- Torrent list -->
+    <?php if (empty($torrents)): ?>
+        <?= EmptyState::render([
+            'icon' => 'download-cloud',
+            'title' => 'No torrents queued',
+            'description' => 'Add a magnet URI or upload a .torrent file to start transferring over ProtonVPN.',
+            'action' => $canManage ? Button::render('Add Torrent / Magnet', [
+                'variant' => 'tonal',
+                'icon' => 'plus',
+                'attributes' => ['data-drawer-open' => 'dinkybt-add-drawer'],
+            ]) : '',
+        ]) ?>
+    <?php else: ?>
+        <div class="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]" id="dinkybt-list">
+            <?php foreach ($torrents as $t): ?>
+                <?php
+                $hash = (string)($t['info_hash'] ?? '');
+                $name = (string)($t['name'] ?? $hash);
+                $state = (string)($t['state'] ?? 'Unknown');
+                $progressPct = round(((float)($t['progress'] ?? 0.0)) * 100.0, 1);
+                $sizeBytes = (int)($t['total_size'] ?? 0);
+                $tDown = (int)($t['download_rate_bps'] ?? 0);
+                $tUp = (int)($t['upload_rate_bps'] ?? 0);
+                $ratio = number_format((float)($t['ratio'] ?? 0.0), 2);
+                $peers = (int)($t['peers_connected'] ?? 0);
+                $isPaused = strtolower($state) === 'paused';
+                $isSeq = !empty($t['sequential']);
+                $isPrivate = !empty($t['private']);
+                $category = (string)($t['category'] ?? '');
+                $stateVariant = match (strtolower($state)) {
+                    'seeding' => 'success',
+                    'downloading', 'metadata', 'checking' => 'info',
+                    'paused' => 'neutral',
+                    'error' => 'danger',
+                    default => 'warning',
+                };
+                ?>
+                <div class="py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between" data-torrent-hash="<?= e($hash) ?>">
+                    <div class="min-w-0 flex-1 space-y-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="font-medium text-[var(--text-primary)] truncate"><?= e($name) ?></span>
+                            <?= Badge::render($state, ['variant' => $stateVariant]) ?>
+                            <?php if ($isPrivate): ?>
+                                <?= Badge::render('Private', ['variant' => 'warning']) ?>
+                            <?php endif; ?>
+                            <?php if ($isSeq): ?>
+                                <?= Badge::render('Sequential', ['variant' => 'info']) ?>
+                            <?php endif; ?>
+                            <?php if ($category !== ''): ?>
+                                <?= Badge::render($category, ['variant' => 'neutral']) ?>
+                            <?php endif; ?>
+                        </div>
+
+                        <?= Progress::render($progressPct, [
+                            'max' => 100,
+                            'size' => 'sm',
+                            'variant' => $stateVariant === 'success' ? 'success' : 'primary',
+                        ]) ?>
+
+                        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)] tabular-nums">
+                            <span><?= e((string)$progressPct) ?>% of <?= e(format_bytes($sizeBytes)) ?></span>
+                            <span>Down: <?= e($fmtRate($tDown)) ?></span>
+                            <span>Up: <?= e($fmtRate($tUp)) ?></span>
+                            <span>Ratio: <?= e($ratio) ?></span>
+                            <span>Peers: <?= (int)$peers ?></span>
+                        </div>
+                    </div>
+
+                    <?php if ($canManage): ?>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <?= ButtonGroup::render([
+                                Button::render('', [
+                                    'icon' => $isPaused ? 'play' : 'pause',
+                                    'size' => 'icon-sm',
+                                    'variant' => 'ghost',
+                                    'tooltip' => $isPaused ? 'Resume' : 'Pause',
+                                    'attributes' => [
+                                        'data-bt-action' => $isPaused ? 'resume' : 'pause',
+                                        'data-hash' => $hash,
+                                        'aria-label' => $isPaused ? 'Resume torrent' : 'Pause torrent',
+                                    ],
+                                ]),
+                                Button::render('', [
+                                    'icon' => 'list-ordered',
+                                    'size' => 'icon-sm',
+                                    'variant' => $isSeq ? 'tonal' : 'ghost',
+                                    'tooltip' => $isSeq ? 'Disable Sequential' : 'Enable Sequential',
+                                    'attributes' => [
+                                        'data-bt-action' => 'sequential',
+                                        'data-hash' => $hash,
+                                        'data-next' => $isSeq ? '0' : '1',
+                                        'aria-label' => 'Toggle sequential download',
+                                    ],
+                                ]),
+                                Button::render('', [
+                                    'icon' => 'trash-2',
+                                    'size' => 'icon-sm',
+                                    'variant' => 'ghost',
+                                    'tooltip' => 'Remove Torrent',
+                                    'attributes' => [
+                                        'data-bt-action' => 'remove',
+                                        'data-hash' => $hash,
+                                        'aria-label' => 'Remove torrent',
+                                    ],
+                                ]),
+                            ]) ?>
+                        </div>
+                    <?php endif; ?>
+                </div>
+            <?php endforeach; ?>
+        </div>
+    <?php endif; ?>
+</div>
+
+<?php if ($canManage): ?>
+    <?php
+    $addForm = '<form id="dinkybt-add-form" class="space-y-4">'
+        . Textarea::render('magnet', [
+            'label' => 'Magnet URI',
+            'placeholder' => 'magnet:?xt=urn:btih:...',
+            'rows' => 3,
+        ])
+        . '<div class="space-y-1">'
+        . '<label class="block text-xs font-medium text-[var(--text-secondary)]" for="dinkybt-torrent-file">Or upload .torrent file (max 4 MiB)</label>'
+        . '<input id="dinkybt-torrent-file" name="torrent_file" type="file" accept=".torrent,application/x-bittorrent" class="block w-full text-sm text-[var(--text-secondary)]">'
+        . '</div>'
+        . Input::render('category', [
+            'label' => 'Category (optional)',
+            'placeholder' => 'e.g. linux, movies, tv',
+            'value' => (string)($settings['default_category'] ?? ''),
+        ])
+        . Input::render('tags', [
+            'label' => 'Tags (comma-separated)',
+            'placeholder' => 'private, hd',
+        ])
+        . SwitchControl::render('sequential', [
+            'label' => 'Sequential download',
+            'description' => 'Download pieces in order for streaming preview.',
+        ])
+        . SwitchControl::render('first_last_priority', [
+            'label' => 'Prioritize first & last pieces',
+            'description' => 'Fetch file headers and container footers first.',
+        ])
+        . SwitchControl::render('paused', [
+            'label' => 'Add paused',
+        ])
+        . '<div class="pt-2 flex justify-end gap-2">'
+        . Button::render('Add Torrent', ['type' => 'submit', 'variant' => 'primary', 'icon' => 'plus'])
+        . '</div>'
+        . '</form>';
+    ?>
+    <?= Drawer::render([
+        'id' => 'dinkybt-add-drawer',
+        'title' => 'Add Torrent or Magnet',
+        'description' => 'Queue a download inside dinkybt.',
+        'content' => $addForm,
+    ]) ?>
+<?php endif; ?>
+
+<?php if ($canAdmin): ?>
+    <?php
+    $limitsForm = '<form id="dinkybt-limits-form" class="space-y-4">'
+        . Input::render('download_limit_kib', [
+            'type' => 'number',
+            'label' => 'Global Download Limit (KiB/s, 0 = unlimited)',
+            'value' => (string)(int)floor($downLimitBps / 1024),
+            'min' => '0',
+        ])
+        . Input::render('upload_limit_kib', [
+            'type' => 'number',
+            'label' => 'Global Upload Limit (KiB/s, 0 = unlimited)',
+            'value' => (string)(int)floor($upLimitBps / 1024),
+            'min' => '0',
+        ])
+        . '<div class="pt-2 flex justify-end">'
+        . Button::render('Save Speed Limits', ['type' => 'submit', 'variant' => 'primary'])
+        . '</div>'
+        . '</form>';
+    ?>
+    <?= Drawer::render([
+        'id' => 'dinkybt-limits-drawer',
+        'title' => 'Global Bandwidth Limits',
+        'description' => 'Throttle dinkybt so background transfers never saturate your connection.',
+        'content' => $limitsForm,
+    ]) ?>
+<?php endif; ?>
+
+<script nonce="<?= e(csp_nonce()) ?>">
+(function () {
+    const root = document.getElementById('dinkybt-root');
+    if (!root) return;
+    const csrf = root.dataset.csrf || '';
+
+    async function postJson(url, payload) {
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': csrf,
+                'Accept': 'application/json'
+            },
+            body: JSON.stringify(payload || {})
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+            throw new Error(data.error || ('Request failed (' + res.status + ')'));
+        }
+        return data;
+    }
+
+    const addForm = document.getElementById('dinkybt-add-form');
+    if (addForm) {
+        addForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(addForm);
+            fd.append('csrf_token', csrf);
+            try {
+                const res = await fetch('/torrents/add', {
+                    method: 'POST',
+                    headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
+                    body: fd
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || data.ok === false) {
+                    throw new Error(data.error || 'Failed to add torrent');
+                }
+                window.location.reload();
+            } catch (err) {
+                alert(err.message);
+            }
+        });
+    }
+
+    const limitsForm = document.getElementById('dinkybt-limits-form');
+    if (limitsForm) {
+        limitsForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(limitsForm);
+            try {
+                await postJson('/torrents/limits', {
+                    download_limit_kib: Number(fd.get('download_limit_kib') || 0),
+                    upload_limit_kib: Number(fd.get('upload_limit_kib') || 0)
+                });
+                window.location.reload();
+            } catch (err) {
+                alert(err.message);
+            }
+        });
+    }
+
+    document.querySelectorAll('[data-bt-action]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            const action = btn.dataset.btAction;
+            const hash = btn.dataset.hash;
+            if (!hash) return;
+            try {
+                if (action === 'pause') {
+                    await postJson('/torrents/' + encodeURIComponent(hash) + '/pause', {});
+                } else if (action === 'resume') {
+                    await postJson('/torrents/' + encodeURIComponent(hash) + '/resume', {});
+                } else if (action === 'sequential') {
+                    await postJson('/torrents/' + encodeURIComponent(hash) + '/options', {
+                        sequential: btn.dataset.next === '1'
+                    });
+                } else if (action === 'remove') {
+                    const deleteFiles = window.confirm('Also delete downloaded files from disk? Click Cancel to keep files or OK to delete.');
+                    await postJson('/torrents/' + encodeURIComponent(hash) + '/remove', { delete_files: deleteFiles });
+                }
+                window.location.reload();
+            } catch (err) {
+                alert(err.message);
+            }
+        });
+    });
+})();
+</script>

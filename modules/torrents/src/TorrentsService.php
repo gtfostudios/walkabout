@@ -1,0 +1,484 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WalkaboutExt\Torrents;
+
+use InvalidArgumentException;
+
+final class TorrentsService
+{
+    public const WG_HELPER_PATH = '/usr/libexec/dinkybt/apply-wg-config';
+
+    private TorrentsRepository $repo;
+    private ?DinkyBtClient $clientOverride;
+
+    /** @var (\Closure(string, ?string): array{code: int, stdout: string, stderr: string})|null */
+    private ?\Closure $wgHelperRunner;
+
+    /**
+     * @param (\Closure(string, ?string): array{code: int, stdout: string, stderr: string})|null $wgHelperRunner
+     */
+    public function __construct(
+        ?TorrentsRepository $repo = null,
+        ?DinkyBtClient $client = null,
+        ?\Closure $wgHelperRunner = null
+    ) {
+        $this->repo = $repo ?? new TorrentsRepository();
+        $this->clientOverride = $client;
+        $this->wgHelperRunner = $wgHelperRunner;
+    }
+
+    public function repository(): TorrentsRepository
+    {
+        return $this->repo;
+    }
+
+    public function client(): DinkyBtClient
+    {
+        if ($this->clientOverride !== null) {
+            return $this->clientOverride;
+        }
+        $socketPath = $this->repo->getSetting('socket_path', DinkyBtClient::DEFAULT_SOCKET_PATH);
+        $daemonUrl = $this->repo->getSetting('daemon_url', '');
+        return new DinkyBtClient($socketPath, $daemonUrl);
+    }
+
+    /** @return array<string, string> */
+    public function settings(): array
+    {
+        $stored = $this->repo->allSettings();
+        return [
+            'socket_path' => $stored['socket_path'] ?? DinkyBtClient::DEFAULT_SOCKET_PATH,
+            'daemon_url' => $stored['daemon_url'] ?? '',
+            'default_category' => $stored['default_category'] ?? '',
+            'auto_refresh_secs' => $stored['auto_refresh_secs'] ?? '5',
+        ];
+    }
+
+    /** @param array<string, mixed> $input */
+    public function saveSettings(array $input): void
+    {
+        $socketPath = trim((string)($input['socket_path'] ?? DinkyBtClient::DEFAULT_SOCKET_PATH));
+        if ($socketPath === '' || str_contains($socketPath, "\0") || !str_starts_with($socketPath, '/')) {
+            throw new InvalidArgumentException('Socket path must be an absolute Unix path.');
+        }
+
+        $daemonUrl = trim((string)($input['daemon_url'] ?? ''));
+        if ($daemonUrl !== '') {
+            if (!preg_match('#^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(/.*)?$#i', $daemonUrl)) {
+                throw new InvalidArgumentException('Daemon URL override is restricted to loopback (127.0.0.1 / localhost).');
+            }
+        }
+
+        $defaultCategory = self::sanitizeCategory((string)($input['default_category'] ?? ''));
+        $refresh = max(2, min(60, (int)($input['auto_refresh_secs'] ?? 5)));
+
+        $this->repo->setSetting('socket_path', $socketPath);
+        $this->repo->setSetting('daemon_url', $daemonUrl);
+        $this->repo->setSetting('default_category', $defaultCategory);
+        $this->repo->setSetting('auto_refresh_secs', (string)$refresh);
+    }
+
+    /** @return array<string, mixed> */
+    public function vpnTunnelStatus(): array
+    {
+        if ($this->wgHelperRunner === null && !is_executable(self::WG_HELPER_PATH)) {
+            return [
+                'available' => false,
+                'configured' => false,
+                'netns_active' => false,
+                'netns_state' => 'unavailable',
+                'daemon_state' => 'unavailable',
+                'endpoint' => '',
+                'address' => '',
+                'dns' => '',
+                'peer_public_key' => '',
+                'handshake_age_secs' => null,
+            ];
+        }
+        $res = $this->runWgHelper('--status', null);
+        $decoded = json_decode($res['stdout'], true);
+        if ($res['code'] !== 0 || !is_array($decoded)) {
+            return [
+                'available' => true,
+                'configured' => false,
+                'netns_active' => false,
+                'netns_state' => 'error',
+                'daemon_state' => 'unknown',
+                'endpoint' => '',
+                'address' => '',
+                'dns' => '',
+                'peer_public_key' => '',
+                'handshake_age_secs' => null,
+                'error' => trim($res['stderr']) !== '' ? trim($res['stderr']) : 'Unable to read tunnel status.',
+            ];
+        }
+        $decoded['available'] = true;
+        return $decoded;
+    }
+
+    /**
+     * Validates a ProtonVPN / WireGuard `.conf` and hands it over stdin to the locked-down
+     * privileged helper so `PrivateKey` is never logged, passed in argv, or returned to the UI.
+     *
+     * @return array<string, mixed>
+     */
+    public function saveVpnTunnelConfig(string $rawConfig): array
+    {
+        $normalized = str_replace(["\r\n", "\r"], "\n", trim($rawConfig));
+        if ($normalized === '' || strlen($normalized) > 32768) {
+            throw new InvalidArgumentException('WireGuard configuration must be between 1 byte and 32 KiB.');
+        }
+
+        $hasInterface = false;
+        $hasPeer = false;
+        $hasPrivateKey = false;
+        $hasAddress = false;
+        $hasPublicKey = false;
+        $hasEndpoint = false;
+        $section = '';
+
+        foreach (explode("\n", $normalized) as $idx => $line) {
+            $trimmed = trim($line);
+            if ($trimmed === '' || str_starts_with($trimmed, '#') || str_starts_with($trimmed, ';')) {
+                continue;
+            }
+            if (str_starts_with($trimmed, '[') && str_ends_with($trimmed, ']')) {
+                $section = strtolower(trim(substr($trimmed, 1, -1)));
+                if ($section === 'interface') {
+                    $hasInterface = true;
+                } elseif ($section === 'peer') {
+                    $hasPeer = true;
+                } else {
+                    throw new InvalidArgumentException('Unsupported WireGuard section on line ' . ($idx + 1) . '.');
+                }
+                continue;
+            }
+            if (!str_contains($trimmed, '=') || $section === '') {
+                throw new InvalidArgumentException('Malformed WireGuard directive on line ' . ($idx + 1) . '.');
+            }
+            [$key, $val] = array_map('trim', explode('=', $trimmed, 2));
+            $kl = strtolower($key);
+            if (in_array($kl, ['postup', 'postdown', 'preup', 'predown', 'saveconfig', 'table'], true)) {
+                throw new InvalidArgumentException("Directive '{$key}' is not permitted in isolated netns config.");
+            }
+            if (preg_match('/[\x00-\x1f\x7f`$;&|<>]/', $val) === 1) {
+                throw new InvalidArgumentException("Unsafe characters in '{$key}'.");
+            }
+            if ($section === 'interface' && $kl === 'privatekey') {
+                $hasPrivateKey = true;
+            } elseif ($section === 'interface' && $kl === 'address') {
+                $hasAddress = true;
+            } elseif ($section === 'peer' && $kl === 'publickey') {
+                $hasPublicKey = true;
+            } elseif ($section === 'peer' && $kl === 'endpoint') {
+                $hasEndpoint = true;
+            }
+        }
+
+        if (!$hasInterface || !$hasPrivateKey || !$hasAddress || !$hasPeer || !$hasPublicKey || !$hasEndpoint) {
+            throw new InvalidArgumentException('WireGuard config must include [Interface] (PrivateKey, Address) and [Peer] (PublicKey, Endpoint).');
+        }
+
+        if ($this->wgHelperRunner === null && !is_executable(self::WG_HELPER_PATH)) {
+            throw new \RuntimeException('dinkybt WireGuard helper is not installed on this host.');
+        }
+
+        $res = $this->runWgHelper('--apply', $normalized . "\n");
+        if ($res['code'] !== 0) {
+            $err = trim($res['stderr']) !== '' ? trim($res['stderr']) : 'Failed to apply WireGuard tunnel configuration.';
+            throw new \RuntimeException($err);
+        }
+        $decoded = json_decode($res['stdout'], true);
+        if (!is_array($decoded)) {
+            throw new \RuntimeException('Unexpected response from dinkybt WireGuard helper.');
+        }
+        $decoded['available'] = true;
+        return $decoded;
+    }
+
+    /** @return array{code: int, stdout: string, stderr: string} */
+    private function runWgHelper(string $arg, ?string $stdin): array
+    {
+        if ($this->wgHelperRunner !== null) {
+            return ($this->wgHelperRunner)($arg, $stdin);
+        }
+
+        $cmd = ['sudo', '-n', self::WG_HELPER_PATH, $arg];
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $proc = @proc_open($cmd, $descriptors, $pipes);
+        if (!is_resource($proc)) {
+            return ['code' => 1, 'stdout' => '', 'stderr' => 'Unable to launch WireGuard helper.'];
+        }
+        if ($stdin !== null) {
+            fwrite($pipes[0], $stdin);
+        }
+        fclose($pipes[0]);
+        $stdout = (string)stream_get_contents($pipes[1]);
+        $stderr = (string)stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $code = proc_close($proc);
+        return ['code' => $code, 'stdout' => $stdout, 'stderr' => $stderr];
+    }
+
+    /** @return array{online: bool, error: ?string, summary: array<string, mixed>, torrents: list<array<string, mixed>>} */
+    public function dashboardState(): array
+    {
+        try {
+            $client = $this->client();
+            $summary = $client->summary();
+            $torrents = $client->listTorrents();
+            return [
+                'online' => true,
+                'error' => null,
+                'summary' => $summary,
+                'torrents' => $torrents,
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'online' => false,
+                'error' => $e->getMessage(),
+                'summary' => [],
+                'torrents' => [],
+            ];
+        }
+    }
+
+    /** @return array{online: bool, error: ?string, ipfilter: array<string, mixed>} */
+    public function ipFilterState(): array
+    {
+        try {
+            return [
+                'online' => true,
+                'error' => null,
+                'ipfilter' => $this->client()->ipFilterStatus(),
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'online' => false,
+                'error' => $e->getMessage(),
+                'ipfilter' => [],
+            ];
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function addTorrent(array $input): array
+    {
+        $magnet = trim((string)($input['magnet'] ?? ''));
+        $torrentB64 = trim((string)($input['torrent_b64'] ?? ''));
+
+        if ($magnet === '' && $torrentB64 === '') {
+            throw new InvalidArgumentException('Provide a magnet link or a .torrent file.');
+        }
+        if ($magnet !== '' && !str_starts_with(strtolower($magnet), 'magnet:?')) {
+            throw new InvalidArgumentException('Magnet URI must start with "magnet:?".');
+        }
+        if ($torrentB64 !== '' && base64_decode($torrentB64, true) === false) {
+            throw new InvalidArgumentException('Invalid base64 .torrent payload.');
+        }
+
+        $category = self::sanitizeCategory((string)($input['category'] ?? $this->repo->getSetting('default_category', '')));
+        $tagsRaw = trim((string)($input['tags'] ?? ''));
+        $tags = $tagsRaw === '' ? [] : array_values(array_filter(array_map('trim', explode(',', $tagsRaw))));
+
+        $payload = [
+            'category' => $category !== '' ? $category : null,
+            'tags' => $tags,
+            'paused' => self::toBool($input['paused'] ?? false),
+            'sequential' => self::toBool($input['sequential'] ?? false),
+            'first_last_priority' => self::toBool($input['first_last_priority'] ?? false),
+        ];
+        if ($magnet !== '') {
+            $payload['magnet'] = $magnet;
+        } else {
+            $payload['torrent_b64'] = $torrentB64;
+        }
+
+        return $this->client()->addTorrent($payload);
+    }
+
+    /** @return array<string, mixed> */
+    public function pauseTorrent(string $hash): array
+    {
+        return $this->client()->pauseTorrent(self::validateInfoHash($hash));
+    }
+
+    /** @return array<string, mixed> */
+    public function resumeTorrent(string $hash): array
+    {
+        return $this->client()->resumeTorrent(self::validateInfoHash($hash));
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function updateTorrentOptions(string $hash, array $input): array
+    {
+        $hash = self::validateInfoHash($hash);
+        $patch = [];
+        if (array_key_exists('sequential', $input)) {
+            $patch['sequential'] = self::toBool($input['sequential']);
+        }
+        if (array_key_exists('first_last_priority', $input)) {
+            $patch['first_last_priority'] = self::toBool($input['first_last_priority']);
+        }
+        if (array_key_exists('category', $input)) {
+            $cat = self::sanitizeCategory((string)$input['category']);
+            $patch['category'] = $cat !== '' ? $cat : null;
+        }
+        if (array_key_exists('download_limit_bps', $input)) {
+            $patch['download_limit_bps'] = max(0, (int)$input['download_limit_bps']);
+        }
+        if (array_key_exists('upload_limit_bps', $input)) {
+            $patch['upload_limit_bps'] = max(0, (int)$input['upload_limit_bps']);
+        }
+        return $this->client()->updateTorrentOptions($hash, $patch);
+    }
+
+    /** @return array<string, mixed> */
+    public function removeTorrent(string $hash, bool $deleteFiles): array
+    {
+        return $this->client()->removeTorrent(self::validateInfoHash($hash), $deleteFiles);
+    }
+
+    /** @return array<string, mixed> */
+    public function saveGlobalLimits(int $downloadKib, int $uploadKib): array
+    {
+        $downBps = max(0, $downloadKib) * 1024;
+        $upBps = max(0, $uploadKib) * 1024;
+        return $this->client()->setGlobalLimits($downBps, $upBps);
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function saveFeed(array $input): array
+    {
+        $name = trim((string)($input['name'] ?? ''));
+        $url = trim((string)($input['url'] ?? ''));
+        if ($name === '' || strlen($name) > 80) {
+            throw new InvalidArgumentException('Feed name must be 1–80 characters.');
+        }
+        if (!preg_match('#^https?://[^\s]+$#i', $url)) {
+            throw new InvalidArgumentException('Feed URL must be a valid http(s):// address.');
+        }
+        $refreshHours = max(1, min(168, (int)($input['refresh_hours'] ?? 24)));
+        return $this->client()->saveFeed([
+            'id' => trim((string)($input['id'] ?? '')) !== '' ? trim((string)$input['id']) : null,
+            'name' => $name,
+            'url' => $url,
+            'enabled' => self::toBool($input['enabled'] ?? true),
+            'refresh_interval_secs' => $refreshHours * 3600,
+        ]);
+    }
+
+    /** @return array<string, mixed> */
+    public function toggleFeed(string $id, bool $enabled): array
+    {
+        return $this->client()->toggleFeed(self::validateFeedId($id), $enabled);
+    }
+
+    /** @return array<string, mixed> */
+    public function deleteFeed(string $id): array
+    {
+        return $this->client()->deleteFeed(self::validateFeedId($id));
+    }
+
+    /** @return array<string, mixed> */
+    public function refreshIpFilter(bool $force = true): array
+    {
+        return $this->client()->refreshIpFilter($force);
+    }
+
+    /** @return array<string, mixed> */
+    public function saveIpFilterSettings(bool $applyToTrackers, string $allowlistRaw): array
+    {
+        $cidrs = [];
+        foreach (preg_split('/[\r\n,]+/', $allowlistRaw) ?: [] as $line) {
+            $token = trim($line);
+            if ($token === '' || str_starts_with($token, '#')) {
+                continue;
+            }
+            if (!preg_match('/^[0-9a-fA-F:.\/]+$/', $token)) {
+                throw new InvalidArgumentException('Invalid CIDR/IP allowlist entry: ' . $token);
+            }
+            $cidrs[] = $token;
+        }
+        return $this->client()->saveIpFilterSettings($applyToTrackers, $cidrs);
+    }
+
+    /** @return array<string, mixed> */
+    public function banPeer(string $ip, string $reason, int $durationHours): array
+    {
+        $ip = trim($ip);
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            throw new InvalidArgumentException('Invalid IPv4 or IPv6 address.');
+        }
+        $reason = trim($reason) !== '' ? substr(trim($reason), 0, 160) : 'Manual ban from Walkabout';
+        $secs = max(1, min(24 * 365, $durationHours)) * 3600;
+        return $this->client()->banPeer($ip, $reason, $secs);
+    }
+
+    /** @return array<string, mixed> */
+    public function unbanPeer(string $ipOrCidr): array
+    {
+        $target = trim($ipOrCidr);
+        if ($target === '' || !preg_match('/^[0-9a-fA-F:.\/]+$/', $target)) {
+            throw new InvalidArgumentException('Invalid IP or CIDR target.');
+        }
+        return $this->client()->unbanPeer($target);
+    }
+
+    public static function validateInfoHash(string $hash): string
+    {
+        $clean = strtolower(trim($hash));
+        if (!preg_match('/^[0-9a-f]{40}$/', $clean)) {
+            throw new InvalidArgumentException('Invalid torrent info hash.');
+        }
+        return $clean;
+    }
+
+    public static function validateFeedId(string $id): string
+    {
+        $clean = trim($id);
+        if (!preg_match('/^[a-zA-Z0-9._-]{1,64}$/', $clean)) {
+            throw new InvalidArgumentException('Invalid blocklist feed ID.');
+        }
+        return $clean;
+    }
+
+    public static function sanitizeCategory(string $raw): string
+    {
+        $clean = trim($raw);
+        if ($clean === '') {
+            return '';
+        }
+        if (!preg_match('/^[a-zA-Z0-9_-]{1,40}$/', $clean)) {
+            throw new InvalidArgumentException('Category must use letters, digits, hyphens, or underscores (max 40 chars).');
+        }
+        return $clean;
+    }
+
+    private static function toBool(mixed $value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_int($value) || is_float($value)) {
+            return (int)$value !== 0;
+        }
+        return in_array(strtolower(trim((string)$value)), ['1', 'true', 'yes', 'on'], true);
+    }
+}

@@ -59,6 +59,20 @@
       "description": "RSS, Atom, and JSON feed reader with folders, stars, OPML sync, and optional tucker Rust fetcher."
     },
     {
+      "slug": "torrents",
+      "name": "Torrents",
+      "version": "0.1.0",
+      "status": "stable",
+      "has_os_deps": false,
+      "license": "MIT",
+      "path": "modules/torrents",
+      "tarball_url": "https://github.com/gtfostudios/walkabout/releases/download/modules-v0.2.10/walkabout-module-torrents-0.1.0.tar.gz",
+      "sha256": "054c7e770713417fa30636ac7719740d168af175e86b56bae18e7ea7667a8818",
+      "requires": "services(local): dinkybt; php: pdo, curl",
+      "setup_command": "",
+      "description": "Manage dinkybt BitTorrent transfers, ProtonVPN NAT-PMP status, curated IPFilter blocklists, and behavioral peer banning."
+    },
+    {
       "slug": "vpn",
       "name": "VPN",
       "version": "0.2.6",

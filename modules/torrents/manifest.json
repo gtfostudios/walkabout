@@ -1,0 +1,51 @@
+{
+  "slug": "torrents",
+  "name": "Torrents",
+  "description": "Manage dinkybt BitTorrent transfers, ProtonVPN NAT-PMP status, curated IPFilter blocklists, and behavioral peer banning.",
+  "version": "0.1.0",
+  "status": "stable",
+  "license": "MIT",
+  "enabled": true,
+  "requires": {
+    "core": ">=0.5.0",
+    "php_extensions": ["pdo", "curl"],
+    "extensions": [],
+    "bins": [],
+    "services": {
+      "local": ["dinkybt"],
+      "remote": []
+    }
+  },
+  "namespace": "WalkaboutExt\\Torrents\\",
+  "src_dir": "src",
+  "bootstrap": "bootstrap.php",
+  "routes": "routes.php",
+  "migrations_dir": "migrations",
+  "nav": {
+    "label": "Torrents",
+    "icon": "download-cloud",
+    "url": "/torrents",
+    "order": 48,
+    "privileges": ["torrents_view", "torrents_manage", "torrents_admin"]
+  },
+  "privileges": [
+    {
+      "key": "torrents_view",
+      "label": "View Torrents",
+      "description": "Inspect active downloads, speeds, and VPN/NAT-PMP status."
+    },
+    {
+      "key": "torrents_manage",
+      "label": "Manage Torrents",
+      "description": "Add, pause, resume, configure, and remove torrents."
+    },
+    {
+      "key": "torrents_admin",
+      "label": "Administer dinkybt",
+      "description": "Configure IPFilter blocklists, behavioral bans, speed limits, and daemon connection settings."
+    }
+  ],
+  "uninstall": {
+    "tables": ["torrents_settings"]
+  }
+}

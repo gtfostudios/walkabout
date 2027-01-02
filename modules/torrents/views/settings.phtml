@@ -1,0 +1,206 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Core\Components\Alert;
+use App\Core\Components\Badge;
+use App\Core\Components\Button;
+use App\Core\Components\Card;
+use App\Core\Components\FileUpload;
+use App\Core\Components\Input;
+use App\Core\Components\ModuleHeader;
+use App\Core\Components\Textarea;
+
+/**
+ * dinkybt connection & VPN diagnostics settings (/torrents/settings).
+ *
+ * @var bool $online
+ * @var ?string $daemonError
+ * @var array<string, mixed> $summary
+ * @var array<string, mixed> $vpnStatus
+ * @var array<string, string> $settings
+ * @var string $csrfToken
+ */
+$online = !empty($online);
+$daemonError = is_string($daemonError ?? null) ? $daemonError : null;
+$summary = is_array($summary ?? null) ? $summary : [];
+$vpnStatus = is_array($vpnStatus ?? null) ? $vpnStatus : [];
+$settings = is_array($settings ?? null) ? $settings : [];
+$csrfToken = (string)($csrfToken ?? csrf_token());
+
+$natpmp = is_array($summary['natpmp_lease'] ?? null) ? $summary['natpmp_lease'] : [];
+$vpnConfigured = !empty($vpnStatus['configured']);
+$vpnActive = !empty($vpnStatus['netns_active']);
+$vpnBadge = $vpnActive
+    ? Badge::render('Tunnel Active', ['variant' => 'success'])
+    : ($vpnConfigured
+        ? Badge::render('Configured (Stopped)', ['variant' => 'warning'])
+        : Badge::render('Not Configured', ['variant' => 'neutral']));
+$handshakeAge = isset($vpnStatus['handshake_age_secs']) && is_int($vpnStatus['handshake_age_secs'])
+    ? ($vpnStatus['handshake_age_secs'] . 's ago')
+    : 'none';
+?>
+
+<?= ModuleHeader::render([
+    'title' => 'Torrents Settings',
+    'subtitle' => 'Configure ProtonVPN isolated WireGuard tunnel (wg-torrent) and dinkybt control socket',
+    'icon' => 'settings',
+    'flush' => true,
+]) ?>
+
+<div class="mx-auto max-w-4xl px-4 pb-10 sm:px-6 space-y-6" id="dinkybt-settings-root" data-csrf="<?= e($csrfToken) ?>">
+    <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
+        <?= Button::render('Torrents', ['href' => '/torrents', 'variant' => 'ghost', 'size' => 'sm', 'icon' => 'download-cloud']) ?>
+        <?= Button::render('IPFilter & Bans', ['href' => '/torrents/ipfilter', 'variant' => 'ghost', 'size' => 'sm', 'icon' => 'shield']) ?>
+        <?= Button::render('Settings', ['href' => '/torrents/settings', 'variant' => 'tonal', 'size' => 'sm', 'icon' => 'settings']) ?>
+    </div>
+
+    <?php if (!$online): ?>
+        <?= Alert::render([
+            'variant' => 'warning',
+            'title' => 'dinkybt daemon unreachable',
+            'message' => $daemonError ?: 'Paste a ProtonVPN Plus P2P WireGuard config below to bring up wg-torrent and start dinkybt.',
+        ]) ?>
+    <?php endif; ?>
+
+    <?= Card::render([
+        'title' => 'ProtonVPN WireGuard Tunnel (wg-torrent)',
+        'headerAction' => $vpnBadge,
+        'content' => '<div class="space-y-4">'
+            . '<p class="text-xs text-[var(--text-secondary)]">Generate a Linux WireGuard config on ProtonVPN Plus for a P2P server with <strong>NAT-PMP (Port Forwarding)</strong> and <strong>NetShield (Malware, Ads &amp; Trackers)</strong> enabled. Paste or upload it here; the private key is stored mode <code>0600 root:root</code> inside <code>/etc/dinkybt/wg-torrent.conf</code> and never displayed again.</p>'
+            . '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3">'
+            . '<div><dt class="text-xs text-[var(--text-secondary)]">Endpoint</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($vpnStatus['endpoint'] ?: '—')) . '</dd></div>'
+            . '<div><dt class="text-xs text-[var(--text-secondary)]">Tunnel IP</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($vpnStatus['address'] ?: '—')) . '</dd></div>'
+            . '<div><dt class="text-xs text-[var(--text-secondary)]">Isolated Tunnel DNS</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($vpnStatus['dns'] ?: '10.2.0.1 (default)')) . '</dd></div>'
+            . '<div><dt class="text-xs text-[var(--text-secondary)]">Last Handshake / Daemon</dt><dd class="font-mono text-[var(--text-primary)]">' . e($handshakeAge . ' · ' . (string)($vpnStatus['daemon_state'] ?? 'unknown')) . '</dd></div>'
+            . '</dl>'
+            . '<form id="dinkybt-vpn-form" class="space-y-4">'
+            . Textarea::render('wg_config', [
+                'label' => 'Paste WireGuard .conf',
+                'rows' => 7,
+                'placeholder' => "[Interface]\nPrivateKey = ...\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n\n[Peer]\nPublicKey = ...\nAllowedIPs = 0.0.0.0/0\nEndpoint = x.x.x.x:51820",
+            ])
+            . FileUpload::render('wg_file', [
+                'label' => 'Or Upload .conf File',
+                'accept' => '.conf,.txt',
+            ])
+            . '<div class="flex items-center gap-3">'
+            . Button::render('Apply & Restart Tunnel', ['type' => 'submit', 'variant' => 'primary', 'icon' => 'shield'])
+            . '<span id="dinkybt-vpn-status-msg" class="text-xs text-[var(--text-secondary)]"></span>'
+            . '</div>'
+            . '</form>'
+            . '</div>',
+    ]) ?>
+
+    <?= Card::render([
+        'title' => 'Daemon Control Socket',
+        'content' => '<form id="dinkybt-settings-form" class="space-y-4">'
+            . Input::render('socket_path', [
+                'label' => 'Unix Control Socket Path (Recommended for isolated netns)',
+                'value' => (string)($settings['socket_path'] ?? '/run/dinkybt/control.sock'),
+                'required' => true,
+            ])
+            . Input::render('daemon_url', [
+                'label' => 'Loopback HTTP Override (optional, dev only — leave empty for Unix socket)',
+                'placeholder' => 'http://127.0.0.1:9091',
+                'value' => (string)($settings['daemon_url'] ?? ''),
+            ])
+            . Input::render('default_category', [
+                'label' => 'Default Category',
+                'placeholder' => 'e.g. downloads',
+                'value' => (string)($settings['default_category'] ?? ''),
+            ])
+            . Input::render('auto_refresh_secs', [
+                'type' => 'number',
+                'label' => 'UI Refresh Interval (seconds)',
+                'value' => (string)($settings['auto_refresh_secs'] ?? '5'),
+                'min' => '2',
+                'max' => '60',
+            ])
+            . '<div class="pt-2">' . Button::render('Save Settings', ['type' => 'submit', 'variant' => 'primary']) . '</div>'
+            . '</form>',
+    ]) ?>
+
+    <?php if ($online): ?>
+        <?= Card::render([
+            'title' => 'Live VPN & NAT-PMP Diagnostics',
+            'content' => '<dl class="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">Peer ID</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($summary['peer_id'] ?? '—')) . '</dd></div>'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">Bound Interface</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($summary['bind_interface'] ?? 'unbound')) . '</dd></div>'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">Listen Port</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($summary['listen_port'] ?? '—')) . '</dd></div>'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP External IP</dt><dd class="font-mono text-[var(--text-primary)]">' . e((string)($natpmp['external_ip'] ?? 'not mapped')) . '</dd></div>'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP TCP / UDP Port</dt><dd class="font-mono text-[var(--text-primary)]">'
+                    . e(($natpmp['tcp_port'] ?? '—') . ' / ' . ($natpmp['udp_port'] ?? '—')) . '</dd></div>'
+                . '<div><dt class="text-xs text-[var(--text-secondary)]">NAT-PMP Error</dt><dd class="text-[var(--text-primary)]">' . e((string)($natpmp['error'] ?? 'None')) . '</dd></div>'
+                . '</dl>',
+        ]) ?>
+    <?php endif; ?>
+</div>
+
+<script nonce="<?= e(csp_nonce()) ?>">
+(function () {
+    const root = document.getElementById('dinkybt-settings-root');
+    const form = document.getElementById('dinkybt-settings-form');
+    const vpnForm = document.getElementById('dinkybt-vpn-form');
+    const vpnMsg = document.getElementById('dinkybt-vpn-status-msg');
+    if (!root) return;
+    const csrf = root.dataset.csrf || '';
+
+    if (vpnForm) {
+        vpnForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            if (vpnMsg) vpnMsg.textContent = 'Applying WireGuard tunnel and restarting dinkybt...';
+            const fd = new FormData(vpnForm);
+            fd.append('csrf_token', csrf);
+            try {
+                const res = await fetch('/torrents/settings/vpn', {
+                    method: 'POST',
+                    headers: {
+                        'X-CSRF-Token': csrf,
+                        'Accept': 'application/json'
+                    },
+                    body: fd
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || data.ok === false) {
+                    throw new Error(data.error || 'Failed to apply WireGuard tunnel');
+                }
+                window.location.reload();
+            } catch (err) {
+                if (vpnMsg) vpnMsg.textContent = err.message;
+                alert(err.message);
+            }
+        });
+    }
+
+    if (form) {
+        form.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(form);
+            try {
+                const res = await fetch('/torrents/settings', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': csrf,
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        socket_path: fd.get('socket_path'),
+                        daemon_url: fd.get('daemon_url'),
+                        default_category: fd.get('default_category'),
+                        auto_refresh_secs: Number(fd.get('auto_refresh_secs') || 5)
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || data.ok === false) {
+                    throw new Error(data.error || 'Failed to save settings');
+                }
+                window.location.reload();
+            } catch (err) {
+                alert(err.message);
+            }
+        });
+    }
+})();
+</script>
