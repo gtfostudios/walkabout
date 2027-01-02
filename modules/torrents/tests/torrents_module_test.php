@@ -138,6 +138,21 @@ $added = $service->addTorrent([
 ]);
 assertSame(str_repeat('b', 40), $added['info_hash'], 'add magnet succeeds');
 
+// Bare BitTorrent v1 (40-hex / 32-base32) and v2 (64-hex) info-hashes normalize to magnet URIs and preserve paused=true
+$service->addTorrent(['magnet' => str_repeat('A', 40), 'paused' => true]);
+$lastAddCall = $calls[count($calls) - 1];
+assertSame('magnet:?xt=urn:btih:' . str_repeat('a', 40), $lastAddCall[2]['magnet'] ?? null, '40-hex info-hash normalizes to btih magnet');
+assertSame(true, $lastAddCall[2]['paused'] ?? null, 'paused=true forwarded on addTorrent');
+
+$service->addTorrent(['magnet' => str_repeat('a', 32), 'paused' => '1']);
+$lastAddCall = $calls[count($calls) - 1];
+assertSame('magnet:?xt=urn:btih:' . str_repeat('A', 32), $lastAddCall[2]['magnet'] ?? null, '32-base32 info-hash normalizes to btih magnet');
+assertSame(true, $lastAddCall[2]['paused'] ?? null, 'paused="1" forwarded as true');
+
+$service->addTorrent(['magnet' => str_repeat('F', 64), 'paused' => true]);
+$lastAddCall = $calls[count($calls) - 1];
+assertSame('magnet:?xt=urn:btmh:1220' . str_repeat('f', 64), $lastAddCall[2]['magnet'] ?? null, '64-hex v2 info-hash normalizes to btmh magnet');
+
 $threw = false;
 try {
     $service->addTorrent(['magnet' => 'http://evil.example/file.torrent']);
@@ -365,6 +380,8 @@ assertTrue(!str_contains($indexHtml, '>download-cloud<'), 'index.phtml ModuleHea
 assertTrue(!str_contains($indexHtml, '>arrow-down<') && !str_contains($indexHtml, '>layers<'), 'index.phtml Stat::strip renders SVG icons, not raw slug text');
 assertTrue(str_contains($indexHtml, 'Socket unreachable test error'), 'index.phtml offline Alert renders description');
 assertTrue(str_contains($indexHtml, 'data-dialog-trigger="dinkybt-add-drawer"'), 'index.phtml Add drawer uses data-dialog-trigger');
+assertTrue(str_contains($indexHtml, 'data-can-manage="1"'), 'index.phtml exposes data-can-manage="1" for managers');
+assertTrue(str_contains($indexHtml, "document.addEventListener('paste'") && str_contains($indexHtml, 'paused: true'), 'index.phtml wires global Ctrl+V paste handler adding torrents paused');
 assertTrue(preg_match('/<[^>]*\baria-label="[^"]*"[^>]*\baria-label="/i', $indexHtml) === 0, 'index.phtml has no duplicate aria-label attributes');
 
 $emptyIndexHtml = $renderView($moduleRoot . '/views/index.phtml', [

@@ -337,8 +337,17 @@ final class TorrentsService
         if ($magnet === '' && $torrentB64 === '') {
             throw new InvalidArgumentException('Provide a magnet link or a .torrent file.');
         }
+        // Normalize bare BitTorrent v1 (40-hex / 32-base32) and v2 (64-hex) info-hashes into magnet URIs.
         if ($magnet !== '' && !str_starts_with(strtolower($magnet), 'magnet:?')) {
-            throw new InvalidArgumentException('Magnet URI must start with "magnet:?".');
+            if (preg_match('/^[0-9a-fA-F]{40}$/', $magnet) === 1) {
+                $magnet = 'magnet:?xt=urn:btih:' . strtolower($magnet);
+            } elseif (preg_match('/^[A-Za-z2-7]{32}$/', $magnet) === 1) {
+                $magnet = 'magnet:?xt=urn:btih:' . strtoupper($magnet);
+            } elseif (preg_match('/^[0-9a-fA-F]{64}$/', $magnet) === 1) {
+                $magnet = 'magnet:?xt=urn:btmh:1220' . strtolower($magnet);
+            } else {
+                throw new InvalidArgumentException('Magnet URI must start with "magnet:?" (or be a valid BitTorrent info-hash).');
+            }
         }
         if ($torrentB64 !== '' && base64_decode($torrentB64, true) === false) {
             throw new InvalidArgumentException('Invalid base64 .torrent payload.');

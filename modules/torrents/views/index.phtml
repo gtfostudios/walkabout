@@ -113,7 +113,7 @@ $headerActions = count($headerButtons) > 1
     'actions' => $headerActions,
 ]) ?>
 
-<div class="mx-auto max-w-7xl px-4 pb-10 sm:px-6 space-y-5" id="dinkybt-root" data-csrf="<?= e($csrfToken) ?>" data-refresh-secs="<?= (int)$refreshSecs ?>">
+<div class="mx-auto max-w-7xl px-4 pb-10 sm:px-6 space-y-5" id="dinkybt-root" data-csrf="<?= e($csrfToken) ?>" data-refresh-secs="<?= (int)$refreshSecs ?>" data-can-manage="<?= $canManage ? '1' : '0' ?>">
     <?php if (!$online): ?>
         <?= Alert::render([
             'variant' => 'warning',
@@ -187,7 +187,7 @@ $headerActions = count($headerButtons) > 1
         <?= EmptyState::render([
             'icon' => Icon::render('network', ['size' => 'lg', 'class' => 'text-accent']),
             'title' => 'No torrents queued',
-            'description' => 'Add a magnet URI or upload a .torrent file to start transferring over ProtonVPN.',
+            'description' => 'Add a magnet URI, upload a .torrent file, or press Ctrl+V anywhere on this page to add a torrent paused.',
             'actions' => $canManage ? Button::render('Add Torrent / Magnet', [
                 'variant' => 'tonal',
                 'icon' => Icon::render('plus', ['size' => 'sm']),
@@ -422,6 +422,16 @@ $headerActions = count($headerButtons) > 1
     const root = document.getElementById('dinkybt-root');
     if (!root) return;
     const csrf = root.dataset.csrf || '';
+    const canManage = root.dataset.canManage === '1';
+    const MAX_TORRENT_BYTES = 4 * 1024 * 1024;
+
+    function notify(message, type) {
+        if (typeof window.showToast === 'function') {
+            window.showToast(message, type || 'info', { duration: type === 'error' ? 4 : 3 });
+        } else if (type === 'error') {
+            alert(message);
+        }
+    }
 
     async function postJson(url, payload) {
         const res = await fetch(url, {
@@ -438,6 +448,134 @@ $headerActions = count($headerButtons) > 1
             throw new Error(data.error || ('Request failed (' + res.status + ')'));
         }
         return data;
+    }
+
+    async function uploadTorrentFile(file, paused) {
+        if (file.size <= 0 || file.size > MAX_TORRENT_BYTES) {
+            throw new Error('Torrent file "' + (file.name || 'clipboard.torrent') + '" must be between 1 byte and 4 MiB.');
+        }
+        const fd = new FormData();
+        fd.append('torrent_file', file, file.name || 'clipboard.torrent');
+        if (paused) fd.append('paused', '1');
+        fd.append('csrf_token', csrf);
+        const res = await fetch('/torrents/add', {
+            method: 'POST',
+            headers: { 'X-CSRF-Token': csrf, 'Accept': 'application/json' },
+            body: fd
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+            throw new Error(data.error || 'Failed to add torrent file');
+        }
+        return data;
+    }
+
+    function isEditableTarget(el) {
+        if (!el || !(el instanceof Element)) return false;
+        if (el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) return true;
+        return Boolean(document.querySelector('dialog[open]'));
+    }
+
+    function extractClipboardMagnets(text) {
+        if (!text) return [];
+        const rawMatches = text.match(/magnet:\?[^\s"'<>]+/gi);
+        if (rawMatches && rawMatches.length > 0) {
+            return Array.from(new Set(rawMatches.map((m) => m.trim())));
+        }
+        // Support pasting bare BitTorrent v1 (40-hex / 32-base32) or v2 (64-hex) info-hashes.
+        const magnets = [];
+        for (const rawLine of text.split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (/^[0-9a-f]{40}$/i.test(line)) {
+                magnets.push('magnet:?xt=urn:btih:' + line.toLowerCase());
+            } else if (/^[a-z2-7]{32}$/i.test(line)) {
+                magnets.push('magnet:?xt=urn:btih:' + line.toUpperCase());
+            } else if (/^[0-9a-f]{64}$/i.test(line)) {
+                magnets.push('magnet:?xt=urn:btmh:1220' + line.toLowerCase());
+            }
+        }
+        return Array.from(new Set(magnets));
+    }
+
+    if (canManage) {
+        let pasteBusy = false;
+        document.addEventListener('paste', async (ev) => {
+            if (ev.defaultPrevented || pasteBusy) return;
+            if (isEditableTarget(ev.target) || isEditableTarget(document.activeElement)) return;
+            const cd = ev.clipboardData;
+            if (!cd) return;
+
+            // 1. Check for copied .torrent files in clipboard.
+            const torrentFiles = [];
+            if (cd.files && cd.files.length > 0) {
+                for (const file of Array.from(cd.files)) {
+                    const name = (file.name || '').toLowerCase();
+                    if (name.endsWith('.torrent') || file.type === 'application/x-bittorrent') {
+                        torrentFiles.push(file);
+                    }
+                }
+            } else if (cd.items && cd.items.length > 0) {
+                for (const item of Array.from(cd.items)) {
+                    if (item.kind !== 'file') continue;
+                    const file = item.getAsFile();
+                    if (!file) continue;
+                    const name = (file.name || '').toLowerCase();
+                    if (name.endsWith('.torrent') || file.type === 'application/x-bittorrent') {
+                        torrentFiles.push(file);
+                    }
+                }
+            }
+
+            // 2. Otherwise inspect plain text for magnet URIs or bare BitTorrent info-hashes.
+            const plain = torrentFiles.length === 0 ? String(cd.getData('text/plain') || '').trim() : '';
+            const magnets = torrentFiles.length === 0 ? extractClipboardMagnets(plain) : [];
+
+            if (torrentFiles.length === 0 && magnets.length === 0) {
+                if (/^https?:\/\/\S+\.torrent(\?\S*)?$/i.test(plain)) {
+                    ev.preventDefault();
+                    notify('Remote .torrent URLs are not fetched from the host (VPN isolation). Paste a magnet link, info-hash, or .torrent file.', 'warning');
+                }
+                return;
+            }
+
+            // 3. Queue every pasted torrent in paused state.
+            ev.preventDefault();
+            pasteBusy = true;
+            const total = torrentFiles.length + magnets.length;
+            notify(total > 1 ? ('Adding ' + total + ' torrents (paused)…') : 'Adding torrent (paused)…', 'info');
+
+            let added = 0;
+            const errors = [];
+            try {
+                for (const file of torrentFiles) {
+                    try {
+                        await uploadTorrentFile(file, true);
+                        added++;
+                    } catch (err) {
+                        errors.push(err.message);
+                    }
+                }
+                for (const magnet of magnets) {
+                    try {
+                        await postJson('/torrents/add', { magnet: magnet, paused: true });
+                        added++;
+                    } catch (err) {
+                        errors.push(err.message);
+                    }
+                }
+                if (added > 0) {
+                    const msg = added > 1
+                        ? ('Added ' + added + ' torrents (paused).')
+                        : 'Added torrent (paused).';
+                    notify(errors.length > 0 ? (msg + ' ' + errors.length + ' failed: ' + errors[0]) : msg, errors.length > 0 ? 'warning' : 'success');
+                    window.setTimeout(() => window.location.reload(), errors.length > 0 ? 1500 : 400);
+                } else if (errors.length > 0) {
+                    notify(errors[0], 'error');
+                }
+            } finally {
+                pasteBusy = false;
+            }
+        });
     }
 
     const addForm = document.getElementById('dinkybt-add-form');
